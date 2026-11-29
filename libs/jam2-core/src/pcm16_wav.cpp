@@ -1,6 +1,7 @@
 #include "pcm16_wav.hpp"
 #include "runtime_limits.hpp"
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <limits>
@@ -56,16 +57,17 @@ bool read_exact(std::ifstream& file, std::uint64_t offset, void* destination, st
     return file.gcount() == static_cast<std::streamsize>(size);
 }
 
-InspectResult failure(std::string message)
+ImportInspectResult failure(std::string message)
 {
-    InspectResult result;
+    ImportInspectResult result;
     result.error = std::move(message);
     return result;
 }
 
 } // namespace
 
-InspectResult inspect_pcm16_file(const std::filesystem::path& path, std::uint64_t max_file_bytes) noexcept
+static ImportInspectResult inspect_file(const std::filesystem::path& path,
+    std::uint64_t max_file_bytes, bool strict) noexcept
 {
     try {
         const std::filesystem::path io_path = filesystem_io_path(path);
@@ -97,7 +99,7 @@ InspectResult inspect_pcm16_file(const std::filesystem::path& path, std::uint64_
             return failure("RIFF size does not match the file size");
         }
 
-        InspectResult result;
+        ImportInspectResult result;
         bool have_fmt = false;
         bool have_data = false;
         std::size_t chunk_count = 0;
@@ -126,21 +128,52 @@ InspectResult inspect_pcm16_file(const std::filesystem::path& path, std::uint64_
                 if (have_fmt) {
                     return failure("WAV contains more than one format chunk");
                 }
-                if (chunk_size != 16U) {
+                if (strict && chunk_size != 16U) {
                     return failure("PCM16 WAV format chunk must be exactly 16 bytes");
                 }
-                std::array<std::uint8_t, 16> format{};
-                if (!read_exact(file, payload, format.data(), format.size())) {
+                if (chunk_size < 16U || chunk_size == 17U) {
+                    return failure("WAV format chunk is truncated");
+                }
+                std::array<std::uint8_t, 40> format{};
+                if (!read_exact(file, payload, format.data(), std::min<std::size_t>(chunk_size, format.size()))) {
                     return failure("cannot read WAV format chunk");
                 }
-                const std::uint16_t audio_format = read_le16(format.data());
+                std::uint16_t audio_format = read_le16(format.data());
                 result.info.channels = read_le16(format.data() + 2);
                 result.info.sample_rate = read_le32(format.data() + 4);
                 const std::uint32_t byte_rate = read_le32(format.data() + 8);
                 result.info.block_align = read_le16(format.data() + 12);
                 const std::uint16_t bits_per_sample = read_le16(format.data() + 14);
-                if (audio_format != 1U || bits_per_sample != 16U) {
+                result.info.bits_per_sample = bits_per_sample;
+                result.info.valid_bits_per_sample = bits_per_sample;
+                result.info.canonical_pcm16 = audio_format == 1U && bits_per_sample == 16U && chunk_size == 16U;
+                if (chunk_size >= 18U && read_le16(format.data() + 16) > chunk_size - 18U) {
+                    return failure("WAV format extension is truncated");
+                }
+                if (!strict && audio_format == 0xfffeU) {
+                    constexpr std::array<std::uint8_t, 12> guid_tail{
+                        0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71};
+                    if (chunk_size < 40U || read_le16(format.data() + 16) < 22U ||
+                        !std::equal(guid_tail.begin(), guid_tail.end(), format.begin() + 28) ||
+                        read_le32(format.data() + 24) > 0xffffU) {
+                        return failure("WAV extensible format or subformat is invalid");
+                    }
+                    audio_format = read_le16(format.data() + 24);
+                    result.info.valid_bits_per_sample = read_le16(format.data() + 18);
+                }
+                if (strict && (audio_format != 1U || bits_per_sample != 16U)) {
                     return failure("WAV must be integer PCM16");
+                }
+                if (!((audio_format == 1U && (bits_per_sample == 8U || bits_per_sample == 16U ||
+                          bits_per_sample == 24U || bits_per_sample == 32U)) ||
+                      (audio_format == 3U && bits_per_sample == 32U))) {
+                    return failure("WAV must be integer PCM8/16/24/32 or IEEE float32");
+                }
+                result.info.floating_point = audio_format == 3U;
+                if (result.info.valid_bits_per_sample == 0U ||
+                    result.info.valid_bits_per_sample > bits_per_sample ||
+                    (result.info.floating_point && result.info.valid_bits_per_sample != 32U)) {
+                    return failure("WAV valid sample bit count is inconsistent");
                 }
                 if (result.info.channels == 0U || result.info.channels > 8U) {
                     return failure("WAV channel count is outside the supported range 1..8");
@@ -148,7 +181,7 @@ InspectResult inspect_pcm16_file(const std::filesystem::path& path, std::uint64_
                 if (!limits::valid_sample_rate(static_cast<int>(result.info.sample_rate))) {
                     return failure("WAV sample rate is outside the supported range");
                 }
-                const std::uint32_t expected_align = static_cast<std::uint32_t>(result.info.channels) * 2U;
+                const std::uint32_t expected_align = static_cast<std::uint32_t>(result.info.channels) * (bits_per_sample / 8U);
                 const std::uint64_t expected_rate = static_cast<std::uint64_t>(result.info.sample_rate) * expected_align;
                 if (result.info.block_align != expected_align ||
                     expected_rate > std::numeric_limits<std::uint32_t>::max() ||
@@ -183,6 +216,17 @@ InspectResult inspect_pcm16_file(const std::filesystem::path& path, std::uint64_
     } catch (...) {
         return failure("WAV inspection failed");
     }
+}
+
+InspectResult inspect_pcm16_file(const std::filesystem::path& path, std::uint64_t max_file_bytes) noexcept
+{
+    auto imported = inspect_file(path, max_file_bytes, true);
+    return {imported.info, std::move(imported.error)};
+}
+
+ImportInspectResult inspect_pcm_import_file(const std::filesystem::path& path, std::uint64_t max_file_bytes) noexcept
+{
+    return inspect_file(path, max_file_bytes, false);
 }
 
 } // namespace jam2::wav

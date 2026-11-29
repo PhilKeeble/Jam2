@@ -74,14 +74,46 @@ QByteArray pcm16Wav(int variant)
     return bytes;
 }
 
+QByteArray pcm24Wav(int variant)
+{
+    // Sixteen valid bits in a 24-bit extensible container. The expected
+    // canonical output is exactly pcm16Wav(variant), with no precision loss.
+    const QByteArray pcm16 = pcm16Wav(variant);
+    const quint32 frames = static_cast<quint32>((pcm16.size() - 44) / 2);
+    QByteArray bytes("RIFF", 4);
+    appendU32(bytes, 60U + frames * 3U);
+    bytes.append("WAVEfmt ", 8);
+    appendU32(bytes, 40);
+    appendU16(bytes, 0xfffeU);
+    appendU16(bytes, 1);
+    appendU32(bytes, 48000);
+    appendU32(bytes, 48000 * 3);
+    appendU16(bytes, 3);
+    appendU16(bytes, 24);
+    appendU16(bytes, 22);
+    appendU16(bytes, 16);
+    appendU32(bytes, 0);
+    appendU32(bytes, 1);
+    bytes.append(QByteArray::fromHex("00001000800000aa00389b71"));
+    bytes.append("data", 4);
+    appendU32(bytes, frames * 3U);
+    for (quint32 frame = 0; frame < frames; ++frame) {
+        bytes.append('\0');
+        bytes.append(pcm16.constData() + 44 + frame * 2, 2);
+    }
+    return bytes;
+}
+
 bool writeFixture(
     const QString& folder,
     const QString& name,
     int variant,
     QString& path,
-    QString& hash)
+    QString& hash,
+    bool convertPcm24 = false)
 {
-    const QByteArray bytes = pcm16Wav(variant);
+    const QByteArray canonical = pcm16Wav(variant);
+    const QByteArray bytes = convertPcm24 ? pcm24Wav(variant) : canonical;
     path = QDir(folder).absoluteFilePath(name);
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
@@ -91,7 +123,7 @@ bool writeFixture(
     }
     file.close();
     hash = QString::fromLatin1(
-        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+        QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex());
     return true;
 }
 
@@ -151,30 +183,26 @@ std::optional<QJsonObject> controlState(
     const QString& controlId,
     const QString& requestPrefix)
 {
-    int cursor = 0;
-    for (;;) {
-        const QString requestId = requestPrefix + QLatin1Char('-') + QString::number(cursor);
-        if (!send(process, {
-                {QStringLiteral("type"), QStringLiteral("snapshot")},
-                {QStringLiteral("id"), requestId},
-                {QStringLiteral("cursor"), cursor},
-            })) return std::nullopt;
-        const auto event = receive(process, QStringLiteral("snapshot"));
-        if (!event || event->value(QStringLiteral("id")).toString() != requestId) {
-            fail(QStringLiteral("WAV interruption control snapshot response id mismatch"));
-            return std::nullopt;
-        }
-        for (const QJsonValue& value : event->value(QStringLiteral("controls")).toArray()) {
-            const QJsonObject control = value.toObject();
-            if (control.value(QStringLiteral("test_id")).toString() == controlId) {
-                return control.value(QStringLiteral("state")).toObject();
-            }
-        }
-        cursor = event->value(QStringLiteral("next_cursor")).toInt(-1);
-        if (cursor < 0) break;
+    // Inspect the requested control directly. A full UI page plus the growing
+    // song snapshot can exceed the automation channel's bounded frame budget.
+    if (!send(process, {
+            {QStringLiteral("type"), QStringLiteral("snapshot")},
+            {QStringLiteral("id"), requestPrefix},
+            {QStringLiteral("control"), controlId},
+        })) return std::nullopt;
+    const auto event = receive(process, QStringLiteral("snapshot"));
+    if (!event || event->value(QStringLiteral("id")).toString() != requestPrefix) {
+        fail(QStringLiteral("WAV interruption control snapshot response id mismatch: ") + requestPrefix);
+        return std::nullopt;
     }
-    fail(QStringLiteral("WAV interruption view omitted control ") + controlId);
-    return std::nullopt;
+    const QJsonObject control = event->value(QStringLiteral("control")).toObject();
+    if (!event->value(QStringLiteral("control_found")).toBool() ||
+        control.value(QStringLiteral("test_id")).toString() != controlId ||
+        !control.value(QStringLiteral("state")).isObject()) {
+        fail(QStringLiteral("WAV interruption view omitted control ") + controlId);
+        return std::nullopt;
+    }
+    return control.value(QStringLiteral("state")).toObject();
 }
 
 void printState(std::size_t peer, const QJsonObject& state)
@@ -633,7 +661,7 @@ int main(int argc, char* argv[])
         !writeFixture(fixtureFolder.path(), QStringLiteral("replacement-old.wav"), 20,
             paths[9], hashes[9]) ||
         !writeFixture(fixtureFolder.path(), QStringLiteral("replacement-new.wav"), 21,
-            paths[10], hashes[10])) {
+            paths[10], hashes[10], true)) {
         return 1;
     }
 
@@ -1499,6 +1527,11 @@ int main(int argc, char* argv[])
         !verifyExactFiles(coordinator, states, expectedHashes) ||
         !verifyNoPartials(coordinator)) return 1;
 
+    QFile originalPcm24(paths[10]);
+    if (!originalPcm24.open(QIODevice::ReadOnly) || originalPcm24.readAll() != pcm24Wav(21)) {
+        fail(QStringLiteral("PCM24 lane import changed or removed the original source WAV"));
+        return 1;
+    }
     if (!shutDown(coordinator) || !verifyNoPartials(coordinator)) return 1;
     if (failures != 0) return 1;
     coordinator.markSuccessful();

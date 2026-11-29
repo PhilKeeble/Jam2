@@ -22,6 +22,7 @@
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -384,8 +385,9 @@ std::vector<std::int16_t> jam2::gui::trim_loopback_silence_pcm16(
     return input;
 }
 
-std::vector<std::int16_t> jam2::gui::resample_pcm16_interleaved(
-    std::span<const std::int16_t> input,
+template <typename Sample>
+static std::vector<Sample> resampleInterleaved(
+    std::span<const Sample> input,
     int channels,
     int sourceSampleRate,
     int targetSampleRate)
@@ -419,7 +421,7 @@ std::vector<std::int16_t> jam2::gui::resample_pcm16_interleaved(
     const std::size_t outputFrames = std::max<std::size_t>(
         1,
         static_cast<std::size_t>(std::llround(exactOutputFrames)));
-    std::vector<std::int16_t> output(
+    std::vector<Sample> output(
         outputFrames * static_cast<std::size_t>(channels));
 
     constexpr int kHalfTaps = 16;
@@ -500,14 +502,29 @@ std::vector<std::int16_t> jam2::gui::resample_pcm16_interleaved(
             const double sample = std::abs(weightSum) > 1.0e-12
                 ? weightedSample / weightSum
                 : 0.0;
-            output[
-                outputIndex * static_cast<std::size_t>(channels) +
-                static_cast<std::size_t>(channel)] =
-                static_cast<std::int16_t>(std::lrint(
+            const std::size_t destination = outputIndex * static_cast<std::size_t>(channels) +
+                static_cast<std::size_t>(channel);
+            if constexpr (std::is_same_v<Sample, std::int16_t>) {
+                output[destination] = static_cast<std::int16_t>(std::lrint(
                     std::clamp(sample, -32768.0, 32767.0)));
+            } else {
+                output[destination] = sample;
+            }
         }
     }
     return output;
+}
+
+std::vector<double> jam2::gui::resample_f64_interleaved(
+    std::span<const double> input, int channels, int sourceSampleRate, int targetSampleRate)
+{
+    return resampleInterleaved(input, channels, sourceSampleRate, targetSampleRate);
+}
+
+std::vector<std::int16_t> jam2::gui::resample_pcm16_interleaved(
+    std::span<const std::int16_t> input, int channels, int sourceSampleRate, int targetSampleRate)
+{
+    return resampleInterleaved(input, channels, sourceSampleRate, targetSampleRate);
 }
 
 std::vector<std::int16_t> jam2::gui::resample_pcm16_mono(

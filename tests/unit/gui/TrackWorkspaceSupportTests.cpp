@@ -1,6 +1,7 @@
 #include "TrackWorkspaceSupport.hpp"
 #include "ConcurrentLooperMerge.hpp"
 #include "LooperAssetMaterializer.hpp"
+#include "pcm16_wav.hpp"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -12,9 +13,11 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -283,6 +286,198 @@ void testResampledStagingAndRepair(const QString& root)
             repaired.stagedPath == first.stagedPath &&
             readBytes(repaired.stagedPath) == convertedBytes,
         "resampling must atomically repair a corrupt hash-named conversion");
+}
+
+QByteArray importWav(int bits, const QVector<quint32>& samples,
+    bool floating = false, bool extensible = false, int validBits = 0,
+    int sampleRate = 48000, int channels = 1)
+{
+    QByteArray format;
+    appendLe16(format, extensible ? 0xfffeU : floating ? 3U : 1U);
+    appendLe16(format, static_cast<quint16>(channels));
+    appendLe32(format, static_cast<quint32>(sampleRate));
+    appendLe32(format, static_cast<quint32>(sampleRate * channels * (bits / 8)));
+    appendLe16(format, static_cast<quint16>(channels * (bits / 8)));
+    appendLe16(format, static_cast<quint16>(bits));
+    if (extensible) {
+        appendLe16(format, 22U);
+        appendLe16(format, static_cast<quint16>(validBits == 0 ? bits : validBits));
+        appendLe32(format, 0U);
+        appendLe32(format, floating ? 3U : 1U);
+        format.append(QByteArray::fromHex("00001000800000aa00389b71"));
+    }
+    QByteArray audio;
+    for (quint32 sample : samples) {
+        for (int byte = 0; byte < bits / 8; ++byte) {
+            audio.append(static_cast<char>((sample >> (byte * 8)) & 0xffU));
+        }
+    }
+    QByteArray bytes("RIFF", 4);
+    appendLe32(bytes, static_cast<quint32>(20 + format.size() + audio.size() + (audio.size() & 1)));
+    bytes.append("WAVEfmt ", 8);
+    appendLe32(bytes, static_cast<quint32>(format.size()));
+    bytes.append(format);
+    bytes.append("data", 4);
+    appendLe32(bytes, static_cast<quint32>(audio.size()));
+    bytes.append(audio);
+    if (audio.size() & 1) bytes.append('\0');
+    return bytes;
+}
+
+qint16 outputSample(const QByteArray& wav, int sample)
+{
+    const auto offset = 44 + sample * 2;
+    const quint16 raw = static_cast<unsigned char>(wav.at(offset)) |
+        (static_cast<quint16>(static_cast<unsigned char>(wav.at(offset + 1))) << 8U);
+    return static_cast<qint16>(raw);
+}
+
+void testImportConversion(const QString& root)
+{
+    struct Case { int bits; QVector<quint32> samples; bool floating; bool extensible; int validBits; };
+    const QVector<Case> cases{
+        {8, {0, 128, 255}, false, false, 8},
+        {16, {0x8000, 0, 0x7fff}, false, true, 16},
+        {24, {0x800000, 0, 0x7fffff}, false, false, 24},
+        {24, {0x800000, 0, 0x7fffff}, false, true, 24},
+        {32, {0x80000000, 0, 0x7fffffff}, false, false, 32},
+        {32, {0x80000000, 0, 0x7fffff00}, false, true, 24},
+        {32, {std::bit_cast<quint32>(-1.0F), 0, std::bit_cast<quint32>(1.0F)}, true, false, 32},
+        {32, {std::bit_cast<quint32>(-1.0F), 0, std::bit_cast<quint32>(1.0F)}, true, true, 32},
+    };
+    int index = 0;
+    for (const auto& item : cases) {
+        const QByteArray sourceBytes = importWav(item.bits, item.samples,
+            item.floating, item.extensible, item.validBits);
+        const QString source = QDir(root).filePath(QStringLiteral("convert-input/%1.wav").arg(index));
+        const QString workspace = QDir(root).filePath(QStringLiteral("convert-workspace/%1").arg(index++));
+        writeBytes(source, sourceBytes);
+        const auto first = stagePcm16Asset(source, workspace, 48000);
+        require(first.error.isEmpty() && first.formatConverted && !first.resampled && first.stagedFileCreated,
+            "supported source format must convert into a new PCM16 asset: " + first.error.toStdString());
+        require(readBytes(source) == sourceBytes && first.stagedPath != source &&
+            first.stagedPath == QDir(workspace).filePath("imported/" + first.sha256 + ".wav"),
+            "conversion must retain the original and use the managed imported directory");
+        const auto metadata = readWavMetadata(first.stagedPath);
+        const QByteArray output = readBytes(first.stagedPath);
+        require(metadata.bitsPerSample == 16 && metadata.frames == 3 && metadata.channels == 1 &&
+            metadata.sampleRate == 48000 && metadata.sha256 == sha256(output) &&
+            first.sourceBitsPerSample == item.bits && first.sourceValidBitsPerSample == item.validBits &&
+            first.sourceFloatingPoint == item.floating && first.clippedSamples == 0 && first.nonFiniteSamples == 0,
+            "output must pass strict validation and expose accurate conversion metadata");
+        const int positive = item.bits == 8 ? 32512 : 32767;
+        require(std::abs(static_cast<int>(outputSample(output, 0)) + 32768) <= 1 &&
+            std::abs(static_cast<int>(outputSample(output, 1))) <= 1 &&
+            std::abs(static_cast<int>(outputSample(output, 2)) - positive) <= 1,
+            "conversion must preserve unsigned bias, signed endpoints, and zero within one dither LSB");
+        const auto repeated = stagePcm16Asset(source, workspace, 48000);
+        require(repeated.error.isEmpty() && !repeated.stagedFileCreated &&
+            repeated.stagedPath == first.stagedPath && readBytes(repeated.stagedPath) == output,
+            "dither and stored output must be deterministic across repeated imports");
+        writeBytes(first.stagedPath, QByteArrayLiteral("corrupt"));
+        const auto repaired = stagePcm16Asset(source, workspace, 48000);
+        require(repaired.error.isEmpty() && repaired.stagedFileCreated &&
+            readBytes(repaired.stagedPath) == output && readBytes(source) == sourceBytes,
+            "conversion must atomically repair its stored copy without changing the source");
+        require(first.conversionLog().contains("output_format=pcm16") &&
+            first.conversionLog().contains("clipped_samples=0"), "conversion log must expose technical results");
+    }
+
+    // Extended WAVEFORMATEX PCM16 headers also need canonicalization.
+    QByteArray extended = importWav(16, {0x8000, 0, 0x7fff});
+    extended.insert(36, QByteArray(2, '\0'));
+    extended[16] = 18;
+    extended[4] = static_cast<char>(extended.size() - 8);
+    const QString extendedSource = QDir(root).filePath("extended-pcm16.wav");
+    writeBytes(extendedSource, extended);
+    const auto extendedAsset = stagePcm16Asset(extendedSource, QDir(root).filePath("extended-workspace"));
+    require(extendedAsset.error.isEmpty() && extendedAsset.formatConverted &&
+        outputSample(readBytes(extendedAsset.stagedPath), 0) == -32768 &&
+        outputSample(readBytes(extendedAsset.stagedPath), 2) == 32767,
+        "extended PCM16 headers must canonicalize without changing samples");
+
+    const QString source = QDir(root).filePath("float-special.wav");
+    const auto floatBits = [](float value) { return std::bit_cast<quint32>(value); };
+    const QByteArray special = importWav(32, {floatBits(-2), floatBits(2),
+        floatBits(std::numeric_limits<float>::quiet_NaN()), floatBits(std::numeric_limits<float>::infinity())}, true);
+    writeBytes(source, special);
+    const auto asset = stagePcm16Asset(source, QDir(root).filePath("float-workspace"));
+    require(asset.error.isEmpty() && asset.clippedSamples == 2 && asset.nonFiniteSamples == 2 &&
+        outputSample(readBytes(asset.stagedPath), 0) <= -32767 &&
+        outputSample(readBytes(asset.stagedPath), 1) >= 32766 && readBytes(source) == special,
+        "float conversion must saturate peaks, replace nonfinite samples, and report both counts");
+
+    QVector<quint32> stereo;
+    for (int frame = 0; frame < 441; ++frame) {
+        stereo.append(0x400000);
+        stereo.append(0xc00000);
+    }
+    const QByteArray stereoBytes = importWav(24, stereo, false, false, 24, 44100, 2);
+    const QString stereoPath = QDir(root).filePath("stereo-pcm24.wav");
+    writeBytes(stereoPath, stereoBytes);
+    const auto converted = stagePcm16Asset(stereoPath, QDir(root).filePath("stereo-workspace"), 48000);
+    require(converted.error.isEmpty() && converted.resampled && converted.formatConverted &&
+        converted.metadata.frames == 480 && converted.metadata.channels == 2 &&
+        converted.metadata.sampleRate == 48000 && readBytes(stereoPath) == stereoBytes,
+        "conversion and resampling must preserve channel count, source file, and duration");
+    const QByteArray output = readBytes(converted.stagedPath);
+    for (int frame = 0; frame < 480; ++frame) {
+        require(std::abs(outputSample(output, frame * 2) - 16384) <= 1 &&
+            std::abs(outputSample(output, frame * 2 + 1) + 16384) <= 1,
+            "high precision resampling must retain separate channels before final quantization");
+    }
+
+    // Even a source named like the output hash must never be overwritten.
+    const QString collisionRoot = QDir(root).filePath("collision-workspace");
+    const QString collision = QDir(collisionRoot).filePath("imported/" + extendedAsset.sha256 + ".wav");
+    writeBytes(collision, extended);
+    const auto rejected = stagePcm16Asset(collision, collisionRoot);
+    require(!rejected.error.isEmpty() && rejected.stagedPath.isEmpty() &&
+        !rejected.stagedFileCreated && readBytes(collision) == extended,
+        "a conversion destination matching the original must fail without overwriting it");
+
+    const QString blocked = QDir(root).filePath("conversion-blocked-workspace");
+    writeBytes(blocked, QByteArrayLiteral("not a directory"));
+    const auto failed = stagePcm16Asset(stereoPath, blocked, 48000);
+    require(!failed.error.isEmpty() && !failed.stagedFileCreated && failed.stagedPath.isEmpty() &&
+        readBytes(stereoPath) == stereoBytes, "failed destination creation must retain the original and publish no asset");
+}
+
+void testInvalidImportFormats(const QString& root)
+{
+    QVector<QByteArray> invalid;
+    auto wrongGuid = importWav(32, {0, 0}, false, true, 24);
+    wrongGuid[59] = 0;
+    invalid.append(wrongGuid);
+    auto wrongValidBits = importWav(24, {0, 0}, false, true, 25);
+    invalid.append(wrongValidBits);
+    auto compressed = importWav(16, {0, 0});
+    compressed[20] = 6;
+    invalid.append(compressed);
+    auto wrongAlign = importWav(24, {0, 0});
+    wrongAlign[32] = 2;
+    invalid.append(wrongAlign);
+    auto truncated = importWav(32, {0, 0}, true);
+    truncated.chop(1);
+    invalid.append(truncated);
+    auto badExtension = importWav(32, {0, 0}, false, true, 24);
+    badExtension[36] = 23;
+    invalid.append(badExtension);
+    invalid.append(importWav(24, {}));
+    int index = 0;
+    for (const auto& bytes : invalid) {
+        const QString source = QDir(root).filePath(QStringLiteral("invalid-import/%1.wav").arg(index++));
+        const QString workspace = QDir(root).filePath(QStringLiteral("invalid-workspace/%1").arg(index));
+        writeBytes(source, bytes);
+        const auto rejected = stagePcm16Asset(source, workspace, 48000);
+        require(!rejected.error.isEmpty() && rejected.stagedPath.isEmpty() &&
+            !rejected.stagedFileCreated && !QFileInfo::exists(workspace) && readBytes(source) == bytes,
+            "invalid source must fail before staging, leaving its original bytes untouched");
+    }
+    const QString source = QDir(root).filePath("strict-pcm24.wav");
+    writeBytes(source, importWav(24, {0, 0}));
+    requireThrows([&] { (void)readWavMetadata(source); },
+        "managed/shared asset validation must continue rejecting unconverted PCM24");
 }
 
 void testStagingBoundaryValidation(const QString& root)
@@ -835,6 +1030,8 @@ int main(int argc, char** argv)
         testTrackSidecarJson(root.path());
         testExactStagingAndRepair(root.path());
         testResampledStagingAndRepair(root.path());
+        testImportConversion(root.path());
+        testInvalidImportFormats(root.path());
         testStagingBoundaryValidation(root.path());
         testTransactionalAssetMaterialization(root.path());
         testSynchronizedSongStructure();

@@ -253,7 +253,7 @@ The Track tab can:
 
 - Manage the fixed Banks A-D. Chord, beat, lyric, and looper editors all show
   one locally selected bank at a time without changing the live bank.
-- Add PCM16 WAV lanes to the selected bank.
+- Add integer PCM8/16/24/32 or IEEE float32 WAV lanes to the selected bank. Imports create a managed PCM16 copy; the original file is untouched.
 - Add empty lanes and arm a lane for recording. Perform input takes are recorded
   by the persistent engine through typed in-process commands; loopback takes
   are recorded by the GUI.
@@ -326,7 +326,7 @@ The bottom mixer keeps its sections side by side. Its meters and
 sliders shorten as the window narrows, while gain values and **Monitor input**
 retain space for their text.
 
-Perform prepared-cache playback uses the engine's ASIO/CoreAudio output path. Imported PCM16 WAVs are resampled offline to the active project rate before Jam2 stores and prepares its managed copy.
+Perform prepared-cache playback uses the engine's ASIO/CoreAudio output path. Imported WAVs (including WAVEFORMATEXTENSIBLE PCM/float headers) are converted offline to PCM16 and resampled to the active project rate before Jam2 stores and prepares its managed copy in the workspace's `imported` directory. The original file is untouched. Higher-precision imports use deterministic dither at the final 16-bit conversion; float peaks outside full scale are clamped, and nonfinite samples become silence. Import logs report source/output format, sample rates, frame counts, clipped samples, and nonfinite samples. Existing file-size and channel limits apply, and format conversion has a 512 MiB worker-memory limit.
 
 The Performance bank strip launches a bank. While Global Play is running, a
 shared launch first prepares the target on every participating peer, then the

@@ -15,6 +15,8 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -290,6 +292,81 @@ QByteArray pcm16Bytes(const std::vector<std::int16_t>& samples)
 #endif
 }
 
+std::vector<double> readImportSamples(const QString& path,
+    const jam2::wav::PcmImportInfo& info, quint64& nonFiniteSamples)
+{
+    const std::size_t bytesPerSample = info.bits_per_sample / 8U;
+    std::vector<double> samples(static_cast<std::size_t>(info.data_bytes / bytesPerSample));
+    QFile source(path);
+    if (!source.open(QIODevice::ReadOnly) || !source.seek(static_cast<qint64>(info.data_offset))) {
+        throw std::runtime_error("could not open WAV sample data for conversion");
+    }
+    std::array<unsigned char, 16384> bytes{};
+    std::size_t cursor = 0;
+    while (cursor < samples.size()) {
+        const std::size_t count = std::min(samples.size() - cursor, bytes.size() / bytesPerSample);
+        const qint64 byteCount = static_cast<qint64>(count * bytesPerSample);
+        if (source.read(reinterpret_cast<char*>(bytes.data()), byteCount) != byteCount) {
+            throw std::runtime_error("failed while reading WAV sample data for conversion");
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            std::uint32_t raw = 0;
+            for (std::size_t byte = 0; byte < bytesPerSample; ++byte) {
+                raw |= static_cast<std::uint32_t>(bytes[index * bytesPerSample + byte]) << (byte * 8U);
+            }
+            double value = 0;
+            if (info.floating_point) {
+                value = static_cast<double>(std::bit_cast<float>(raw)) * 32768.0;
+                if (!std::isfinite(value)) {
+                    value = 0;
+                    ++nonFiniteSamples;
+                }
+            } else {
+                const unsigned unusedBits = info.bits_per_sample - info.valid_bits_per_sample;
+                raw &= ~((std::uint32_t{1} << unusedBits) - 1U);
+                const std::int64_t midpoint = std::int64_t{1} << (info.bits_per_sample - 1U);
+                const std::int64_t signedValue = info.bits_per_sample == 8U
+                    ? static_cast<std::int64_t>(raw) - midpoint
+                    : (raw & static_cast<std::uint32_t>(midpoint)) != 0
+                        ? static_cast<std::int64_t>(raw) - midpoint * 2
+                        : static_cast<std::int64_t>(raw);
+                value = static_cast<double>(signedValue) * (32768.0 / static_cast<double>(midpoint));
+            }
+            samples[cursor + index] = value;
+        }
+        cursor += count;
+    }
+    return samples;
+}
+
+std::vector<std::int16_t> quantizeImportSamples(const std::vector<double>& samples,
+    bool dither, const QString& sourceHash, quint64& clippedSamples)
+{
+    // Content-seeded TPDF dither makes repeated imports byte-identical. Apply
+    // only at the final reduction to 16 bits, after any sample-rate conversion.
+    std::uint32_t state = sourceHash.left(8).toUInt(nullptr, 16);
+    if (state == 0) state = 0x6d2b79f5U;
+    const auto uniform = [&state] {
+        state ^= state << 13U;
+        state ^= state >> 17U;
+        state ^= state << 5U;
+        return static_cast<double>(state) / 4294967296.0;
+    };
+    std::vector<std::int16_t> output(samples.size());
+    for (std::size_t index = 0; index < samples.size(); ++index) {
+        double value = samples[index];
+        if (value < -32768.0 || value > 32768.0) ++clippedSamples;
+        value = std::clamp(value, -32768.0, 32767.0);
+        if (dither) {
+            const double first = uniform();
+            value += first - uniform();
+        }
+        output[index] = static_cast<std::int16_t>(
+            std::clamp(std::round(value), -32768.0, 32767.0));
+    }
+    return output;
+}
+
 bool isManagedPracticeReference(const LooperLane& lane)
 {
     return !lane.referenceKind.isEmpty() ||
@@ -301,6 +378,19 @@ bool isManagedPracticeReference(const LooperLane& lane)
 }
 
 } // namespace
+
+QString StagedPcm16Asset::conversionLog() const
+{
+    if (!formatConverted && !resampled) return {};
+    return QStringLiteral("WAV import converted %1: source_format=%2 source_bits=%3 source_valid_bits=%4 "
+        "output_format=pcm16 channels=%5 source_rate=%6 target_rate=%7 source_frames=%8 "
+        "output_frames=%9 clipped_samples=%10 nonfinite_samples=%11")
+        .arg(QFileInfo(sourcePath).fileName())
+        .arg(sourceFloatingPoint ? QStringLiteral("float") : QStringLiteral("pcm"))
+        .arg(sourceBitsPerSample).arg(sourceValidBitsPerSample).arg(metadata.channels)
+        .arg(sourceSampleRate).arg(metadata.sampleRate).arg(sourceFrames).arg(metadata.frames)
+        .arg(clippedSamples).arg(nonFiniteSamples);
+}
 
 WavMetadata readWavMetadata(const QString& path)
 {
@@ -360,23 +450,28 @@ StagedPcm16Asset stagePcm16Asset(
         result.error = QStringLiteral("requested WAV sample rate is outside the supported range");
         return result;
     }
+    const auto inspected = jam2::wav::inspect_pcm_import_file(nativeFilePath(result.sourcePath));
+    if (!inspected) {
+        result.error = QString::fromStdString(inspected.error);
+        return result;
+    }
+    result.sourceSampleRate = static_cast<int>(inspected.info.sample_rate);
+    result.sourceFrames = static_cast<qint64>(inspected.info.frames);
+    result.sourceBitsPerSample = inspected.info.bits_per_sample;
+    result.sourceValidBitsPerSample = inspected.info.valid_bits_per_sample;
+    result.sourceFloatingPoint = inspected.info.floating_point;
+    result.formatConverted = !inspected.info.canonical_pcm16;
+    result.resampled = expectedSampleRate > 0 && result.sourceSampleRate != expectedSampleRate;
+    const int outputSampleRate = expectedSampleRate > 0 ? expectedSampleRate : result.sourceSampleRate;
     try {
-        result.metadata = readWavMetadata(result.sourcePath);
+        result.sha256 = sha256FileHex(result.sourcePath);
+        if (result.sha256.isEmpty()) throw std::runtime_error("failed to hash source WAV");
     } catch (const std::exception& error) {
         result.error = QString::fromUtf8(error.what());
         return result;
     }
-    if (result.metadata.dataBytes <= 0) {
-        result.error = QStringLiteral("WAV contains no audio frames");
-        return result;
-    }
-    result.sourceSampleRate = result.metadata.sampleRate;
-    result.sourceFrames = result.metadata.frames;
-    if (expectedSampleRate > 0 && result.metadata.sampleRate != expectedSampleRate) {
+    if (result.formatConverted || result.resampled) {
         try {
-            const jam2::wav::InspectResult inspected =
-                jam2::wav::inspect_pcm16_file(nativeFilePath(result.sourcePath));
-            if (!inspected) throw std::runtime_error(inspected.error);
             const std::uint64_t bytesPerFrame =
                 static_cast<std::uint64_t>(inspected.info.channels) * sizeof(std::int16_t);
             const std::uint64_t maximumDataBytes = std::min<std::uint64_t>(
@@ -384,26 +479,39 @@ StagedPcm16Asset stagePcm16Asset(
                 jam2::wav::kDefaultMaxFileBytes - 44ULL);
             const std::uint64_t maximumOutputFrames = maximumDataBytes / bytesPerFrame;
             const long double exactOutputFrames =
-                static_cast<long double>(inspected.info.frames) *
-                static_cast<long double>(expectedSampleRate) /
-                static_cast<long double>(inspected.info.sample_rate);
+                static_cast<long double>(inspected.info.frames) * outputSampleRate /
+                inspected.info.sample_rate;
             if (!std::isfinite(exactOutputFrames) ||
                 exactOutputFrames > static_cast<long double>(maximumOutputFrames) + 0.499L) {
-                throw std::length_error("resampled WAV exceeds the managed file-size limit");
+                throw std::length_error("converted WAV exceeds the managed file-size limit");
             }
             const std::uint64_t expectedOutputFrames = std::max<std::uint64_t>(
-                1ULL,
-                static_cast<std::uint64_t>(std::llround(exactOutputFrames)));
-            std::vector<std::int16_t> sourceSamples =
-                readPcm16Samples(result.sourcePath, inspected.info);
-            std::vector<std::int16_t> converted =
-                jam2::gui::resample_pcm16_interleaved(
-                    sourceSamples,
-                    static_cast<int>(inspected.info.channels),
-                    static_cast<int>(inspected.info.sample_rate),
-                    expectedSampleRate);
+                1ULL, static_cast<std::uint64_t>(std::llround(exactOutputFrames)));
+            std::vector<std::int16_t> converted;
+            if (result.formatConverted) {
+                constexpr std::uint64_t maxWorkingBytes = 512ULL * 1024ULL * 1024ULL;
+                const std::uint64_t inputSamples = inspected.info.frames * inspected.info.channels;
+                const std::uint64_t outputSamples = expectedOutputFrames * inspected.info.channels;
+                const std::uint64_t workingBytes = inputSamples * sizeof(double) +
+                    outputSamples * (sizeof(std::int16_t) + (result.resampled ? sizeof(double) : 0U));
+                if (workingBytes > maxWorkingBytes) {
+                    throw std::length_error("WAV conversion exceeds the 512 MiB worker-memory limit");
+                }
+                auto samples = readImportSamples(result.sourcePath, inspected.info, result.nonFiniteSamples);
+                if (result.resampled) {
+                    samples = jam2::gui::resample_f64_interleaved(samples,
+                        inspected.info.channels, result.sourceSampleRate, outputSampleRate);
+                }
+                converted = quantizeImportSamples(samples,
+                    inspected.info.floating_point || inspected.info.valid_bits_per_sample > 16U || result.resampled,
+                    result.sha256, result.clippedSamples);
+            } else {
+                const auto sourceSamples = readPcm16Samples(result.sourcePath, inspected.info);
+                converted = jam2::gui::resample_pcm16_interleaved(sourceSamples,
+                    inspected.info.channels, result.sourceSampleRate, outputSampleRate);
+            }
             if (converted.size() != expectedOutputFrames * inspected.info.channels) {
-                throw std::runtime_error("resampler produced an unexpected frame count");
+                throw std::runtime_error("WAV conversion produced an unexpected frame count");
             }
 
             const std::uint64_t dataBytes64 =
@@ -415,7 +523,7 @@ StagedPcm16Asset stagePcm16Asset(
             const std::uint32_t dataBytes = static_cast<std::uint32_t>(dataBytes64);
             const QByteArray header = pcm16WavHeader(
                 inspected.info.channels,
-                static_cast<std::uint32_t>(expectedSampleRate),
+                static_cast<std::uint32_t>(outputSampleRate),
                 dataBytes);
             const QByteArray audioBytes = pcm16Bytes(converted);
             QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -424,6 +532,12 @@ StagedPcm16Asset stagePcm16Asset(
             result.sha256 = QString::fromLatin1(hash.result().toHex());
             result.stagedPath = QDir(trimmedStagingFolder).absoluteFilePath(
                 assetFolder + QLatin1Char('/') + result.sha256 + QStringLiteral(".wav"));
+            if (samePath(result.sourcePath, result.stagedPath) ||
+                (QFileInfo::exists(result.stagedPath) &&
+                 samePath(QFileInfo(result.sourcePath).canonicalFilePath(),
+                          QFileInfo(result.stagedPath).canonicalFilePath()))) {
+                throw std::runtime_error("conversion destination would replace the original WAV");
+            }
             if (!QDir().mkpath(QFileInfo(result.stagedPath).absolutePath())) {
                 throw std::runtime_error("could not create the WAV staging folder");
             }
@@ -440,7 +554,7 @@ StagedPcm16Asset stagePcm16Asset(
             }
 
             result.metadata.audioFormat = 1;
-            result.metadata.sampleRate = expectedSampleRate;
+            result.metadata.sampleRate = outputSampleRate;
             result.metadata.channels = static_cast<int>(inspected.info.channels);
             result.metadata.bitsPerSample = 16;
             result.metadata.dataBytes = static_cast<qint64>(dataBytes);
@@ -449,22 +563,29 @@ StagedPcm16Asset stagePcm16Asset(
             result.metadata.durationMs = static_cast<int>(
                 std::min<std::uint64_t>(
                     static_cast<std::uint64_t>(result.metadata.frames) * 1000ULL /
-                        static_cast<std::uint64_t>(expectedSampleRate),
+                        static_cast<std::uint64_t>(outputSampleRate),
                     std::numeric_limits<int>::max()));
             result.metadata.sha256 = result.sha256;
-            result.resampled = true;
             return result;
         } catch (const std::exception& error) {
             result.stagedPath.clear();
             result.sha256.clear();
-            result.error = QStringLiteral("could not resample WAV from %1 Hz to %2 Hz: %3")
+            result.error = QStringLiteral("could not convert WAV from %1 Hz to %2 Hz: %3")
                 .arg(result.sourceSampleRate)
-                .arg(expectedSampleRate)
+                .arg(outputSampleRate)
                 .arg(QString::fromUtf8(error.what()));
             return result;
         }
     }
-    result.sha256 = result.metadata.sha256;
+    result.metadata.audioFormat = 1;
+    result.metadata.sampleRate = result.sourceSampleRate;
+    result.metadata.channels = inspected.info.channels;
+    result.metadata.bitsPerSample = 16;
+    result.metadata.dataBytes = static_cast<qint64>(inspected.info.data_bytes);
+    result.metadata.frames = result.sourceFrames;
+    result.metadata.durationMs = static_cast<int>(std::min<std::uint64_t>(
+        inspected.info.frames * 1000ULL / inspected.info.sample_rate, std::numeric_limits<int>::max()));
+    result.metadata.sha256 = result.sha256;
     const QString managedFolder = QDir(trimmedStagingFolder).absoluteFilePath(assetFolder);
     if (assetFolder == QStringLiteral("recorded") &&
         samePath(sourceInfo.absolutePath(), managedFolder)) {

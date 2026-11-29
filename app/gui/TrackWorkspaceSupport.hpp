@@ -65,6 +65,13 @@ struct StagedPcm16Asset {
     int sourceSampleRate = 0;
     qint64 sourceFrames = 0;
     bool resampled = false;
+    bool formatConverted = false;
+    int sourceBitsPerSample = 0;
+    int sourceValidBitsPerSample = 0;
+    bool sourceFloatingPoint = false;
+    quint64 clippedSamples = 0;
+    quint64 nonFiniteSamples = 0;
+    QString conversionLog() const;
     // True only when this call committed new bytes at stagedPath. Reusing an
     // already-valid content-addressed file or its owned recording source is
     // false, allowing abandoned async work to clean up without deleting reuse.

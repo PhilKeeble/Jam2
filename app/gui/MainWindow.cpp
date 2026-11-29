@@ -8893,14 +8893,8 @@ void MainWindow::addLooperWavs()
                     }
                     continue;
                 }
-                if (asset.resampled) {
-                    appendLog(QStringLiteral(
-                        "WAV import resampled %1: source_rate=%2 target_rate=%3 source_frames=%4 output_frames=%5")
-                        .arg(QFileInfo(asset.sourcePath).fileName())
-                        .arg(asset.sourceSampleRate)
-                        .arg(asset.metadata.sampleRate)
-                        .arg(asset.sourceFrames)
-                        .arg(asset.metadata.frames));
+                if (!asset.conversionLog().isEmpty()) {
+                    appendLog(asset.conversionLog());
                 }
                 registerTransientTrackWav(asset.stagedPath);
                 looperWaveformCache_.remove(asset.stagedPath);
@@ -8985,14 +8979,8 @@ bool MainWindow::importWavIntoLooperLane(int laneIndex, const QString& sourcePat
             if (bankIndex < 0 || bankIndex >= looperProject_.banks().size()) {
                 return;
             }
-            if (result->resampled) {
-                appendLog(QStringLiteral(
-                    "WAV import resampled %1: source_rate=%2 target_rate=%3 source_frames=%4 output_frames=%5")
-                    .arg(QFileInfo(result->sourcePath).fileName())
-                    .arg(result->sourceSampleRate)
-                    .arg(result->metadata.sampleRate)
-                    .arg(result->sourceFrames)
-                    .arg(result->metadata.frames));
+            if (!result->conversionLog().isEmpty()) {
+                appendLog(result->conversionLog());
             }
             int laneIndex = -1;
             LooperLane candidate;

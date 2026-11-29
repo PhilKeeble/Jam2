@@ -12,6 +12,11 @@
 
 namespace jam2::gui {
 
+// Offline conversion: retain precision until the final PCM16 quantization.
+std::vector<double> resample_f64_interleaved(
+    std::span<const double> input, int channels,
+    int sourceSampleRate, int targetSampleRate);
+
 std::vector<std::int16_t> resample_pcm16_interleaved(
     std::span<const std::int16_t> input,
     int channels,

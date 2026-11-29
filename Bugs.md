@@ -53,11 +53,13 @@ My discussion priorities would be socket recovery and cleanup during interface c
 
 James had periods where the bass sounded bit crushed, but i cant identify why in the logs 
 
-james couldnmt import a wav from moises
+james couldnmt import a wav from moises - should be fixed
 
 ## Bugs - MacOS
 
 When open it sometimes hangs
+
+NEED TO ADD SECONDARY INPUT OPTIONS
 
 # TEST
 
