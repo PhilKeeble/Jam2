@@ -41,6 +41,7 @@ endif()
 add_library(jam2_core STATIC
     src/audio_clock.cpp
     src/audio_device_processing.cpp
+    src/audio_device_recovery.cpp
     src/duplex_processing.cpp
     src/wasapi_processing.cpp
     src/coreaudio_device_setup.cpp

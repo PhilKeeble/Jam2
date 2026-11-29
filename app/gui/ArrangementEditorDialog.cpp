@@ -269,12 +269,15 @@ void ArrangementEditorDialog::refreshRowControlIds()
 
 void ArrangementEditorDialog::selectEditorRow(const QWidget* editor)
 {
-    for (int row = 0; row < table_->rowCount(); ++row) {
-        if (table_->cellWidget(row, 0) == editor || table_->cellWidget(row, 1) == editor) {
-            table_->setCurrentCell(row, 0);
-            return;
-        }
-    }
+    for (int row = 0; row < table_->rowCount(); ++row)
+        for (int column = 0; column < table_->columnCount(); ++column)
+            if (table_->cellWidget(row, column) == editor) {
+                // Keep selection on the editor receiving focus. Redirecting to
+                // Section from a repeats FocusIn re-enters Qt focus handling.
+                if (table_->currentRow() != row || table_->currentColumn() != column)
+                    table_->setCurrentCell(row, column);
+                return;
+            }
 }
 
 ArrangementStep ArrangementEditorDialog::stepAt(int row) const

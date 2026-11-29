@@ -786,7 +786,8 @@ public:
                 "receive_service_budget_yields,receive_work_packet_limit,receive_service_limit_us,"
                 "telemetry_service_samples,telemetry_service_sum_us,telemetry_service_max_us,"
                 "mix_delivery_gap_hold_us,mix_rebuffer_required_episodes,mix_rebuffer_window_us,mix_rebuffer_window_episode_count,mix_rebuffer_events,mix_rebuffer_cancellations,mix_rebuffer_goal_frames,"
-                "secondary_input_enabled,secondary_input_failed,secondary_input_error,secondary_input_depth_frames,secondary_input_target_frames,secondary_input_capacity_frames,secondary_input_correction_ppm,secondary_input_source_age_us,secondary_input_callbacks,secondary_input_underrun_frames,secondary_input_overrun_frames,secondary_input_discontinuities\n";
+                "secondary_input_enabled,secondary_input_failed,secondary_input_error,secondary_input_depth_frames,secondary_input_target_frames,secondary_input_capacity_frames,secondary_input_correction_ppm,secondary_input_source_age_us,secondary_input_callbacks,secondary_input_underrun_frames,secondary_input_overrun_frames,secondary_input_discontinuities,"
+                "audio_device_recovery_state,audio_device_callback_age_us,audio_device_recovery_events,audio_device_reopen_attempts,audio_device_recovery_completions,audio_device_recovery_duration_us,audio_device_software_clock_frames,audio_device_callback_timeout_ms,audio_device_retry_min_ms,audio_device_retry_max_ms,audio_device_recovery_error\n";
     }
 
     explicit operator bool() const { return out_.is_open(); }
@@ -1393,6 +1394,12 @@ public:
              << ',' << secondary.capacity_frames << ',' << secondary.correction_ppm << ',' << secondary.source_age_us
              << ',' << secondary.callbacks << ',' << secondary.underrun_frames << ',' << secondary.overrun_frames
              << ',' << secondary.discontinuities;
+        const auto& recovery = audio.device_status;
+        out_ << ',' << jam2::audio::device_recovery_state_name(recovery.recovery_state)
+             << ',' << recovery.callback_age_us << ',' << recovery.recovery_events << ',' << recovery.reopen_attempts
+             << ',' << recovery.recovery_completions << ',' << recovery.recovery_duration_us << ',' << recovery.software_clock_frames
+             << ',' << recovery.callback_timeout_ms << ',' << recovery.retry_min_ms << ',' << recovery.retry_max_ms
+             << ',' << csv_escape(recovery.recovery_error.data());
         out_ << '\n';
         if (row_type == "final") {
             out_.flush();
@@ -1975,6 +1982,12 @@ public:
         set(566, secondary.capacity_frames); set(567, secondary.correction_ppm); set(568, secondary.source_age_us);
         set(569, secondary.callbacks); set(570, secondary.underrun_frames); set(571, secondary.overrun_frames);
         set(572, secondary.discontinuities);
+        const auto& recovery = audio.device_status;
+        set(573, jam2::audio::device_recovery_state_name(recovery.recovery_state));
+        set(574, recovery.callback_age_us); set(575, recovery.recovery_events); set(576, recovery.reopen_attempts);
+        set(577, recovery.recovery_completions); set(578, recovery.recovery_duration_us); set(579, recovery.software_clock_frames);
+        set(580, recovery.callback_timeout_ms); set(581, recovery.retry_min_ms); set(582, recovery.retry_max_ms);
+        set(583, recovery.recovery_error.data());
         periodic_row_.clear();
         periodic_row_.reserve(8192);
         for (std::size_t i = 0; i < fields.size(); ++i) {
@@ -1989,7 +2002,7 @@ private:
     Context context_;
     std::filesystem::path path_;
     std::ofstream out_;
-    std::array<std::string, 573> periodic_fields_;
+    std::array<std::string, 584> periodic_fields_;
     std::string periodic_row_;
 };
 

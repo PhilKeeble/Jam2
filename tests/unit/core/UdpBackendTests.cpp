@@ -60,6 +60,21 @@ void exchange(jam2::UdpBackend backend,jam2::UdpServiceClass service) {
 int main() {
     try {
         jam2::NetworkRuntime network;
+        jam2::UdpSocket bound;
+        bound.bind({"127.0.0.1",0});
+        const auto endpoint=bound.local_endpoint();
+        require(endpoint.port && bound.bound_endpoint().port==endpoint.port,
+            "socket recovery did not retain its OS-assigned bound port");
+        jam2::UdpSocket moved(std::move(bound)), assigned;
+        assigned=std::move(moved);
+        require(assigned.bound_endpoint().host==endpoint.host && assigned.bound_endpoint().port==endpoint.port,
+            "socket ownership move lost the endpoint needed for recreation");
+#if defined(_WIN32)
+        require(jam2::udp_socket_requires_recreation(WSAEINVAL) &&
+            jam2::udp_socket_requires_recreation(WSAENETDOWN) &&
+            !jam2::udp_socket_requires_recreation(WSAEMSGSIZE) &&
+            !jam2::udp_socket_requires_recreation(WSAEACCES), "socket recovery error classification changed");
+#endif
         for (bool invalidBackend : {false,true}) {
             bool rejected=false;
             try { jam2::UdpSocket invalid(invalidBackend ? static_cast<jam2::UdpBackend>(99) : jam2::UdpBackend::Bsd,

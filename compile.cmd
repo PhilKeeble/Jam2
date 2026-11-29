@@ -63,11 +63,14 @@ if /I "%~1"=="--hardware-profile" (
     goto parse_arguments
 )
 echo ERROR: Unknown compile option: %~1
-echo Supported options: --tests secondary-input, --tests delivery, --tests coreaudio, --tests wasapi, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH
+echo Supported options: --tests recovery, --tests secondary-input, --tests delivery, --tests coreaudio, --tests wasapi, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH
 exit /b 2
 
 :arguments_ready
-if /I "%JAM2_TEST_SUITE%"=="secondary-input" (
+if /I "%JAM2_TEST_SUITE%"=="recovery" (
+    set "JAM2_TEST_TARGET=jam2_tests_recovery"
+    set "JAM2_TEST_LABEL=route-recovery"
+) else if /I "%JAM2_TEST_SUITE%"=="secondary-input" (
     set "JAM2_TEST_TARGET=jam2_tests_secondary_input"
     set "JAM2_TEST_LABEL=secondary-input"
 ) else if /I "%JAM2_TEST_SUITE%"=="delivery" (
@@ -107,7 +110,7 @@ if /I "%JAM2_TEST_SUITE%"=="secondary-input" (
     set "JAM2_TEST_TARGET=jam2_tests_all"
 ) else if not "%JAM2_TEST_SUITE%"=="" (
     echo ERROR: Test suite "%JAM2_TEST_SUITE%" is not implemented yet.
-    echo Available suites: delivery, coreaudio, wasapi, unit, plugin, hardware, gui, jam-sync, shared-content, performance, network, full
+    echo Available suites: recovery, delivery, coreaudio, wasapi, unit, plugin, hardware, gui, jam-sync, shared-content, performance, network, full
     exit /b 2
 )
 if "%JAM2_TEST_SHOW_GUI%"=="1" (

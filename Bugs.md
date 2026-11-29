@@ -26,6 +26,10 @@ cant manually sync when auto is on - wanted it when open jamjar didnt sync
 
 jamtaster didnt use GPU when it was avaialble
 
+trimming in track view restarts track, seeking?, more daw like? 
+
+in the 3 pooper jam, jacks wifi network caused me and james to have higher latency between eachother when it shouldnt have needed too. It should have only increased latency between jack and me for example.
+
 ## Bugs Global
 
 
@@ -54,6 +58,19 @@ My discussion priorities would be socket recovery and cleanup during interface c
 James had periods where the bass sounded bit crushed, but i cant identify why in the logs 
 
 james couldnmt import a wav from moises - should be fixed
+
+removing audio interface caused crash
+
+Jack COmputer Crash
+- be in jam
+- pull headphones so that focusrite usb disconnected
+- tried to close original jam but didnt fully
+- opened a second jam and tried to join
+- then close dialogue of first jam
+- computer crash with STOP CODE. MEMORY_MANAGEMENT (0x1A)
+
+
+Crash on arrangement when clicking repeats number
 
 ## Bugs - MacOS
 

@@ -964,6 +964,12 @@ void print_periodic_stream_stats(
               << " wasapi_capture_resets=" << audio.device_status.capture_resets
               << " wasapi_invalid_timestamps=" << audio.device_status.invalid_timestamps
               << " audio_device_error=" << audio.device_status.error
+              << " audio_device_recovery_state=" << jam2::audio::device_recovery_state_name(audio.device_status.recovery_state)
+              << " audio_device_callback_age_us=" << audio.device_status.callback_age_us
+              << " audio_device_recovery_events=" << audio.device_status.recovery_events
+              << " audio_device_reopen_attempts=" << audio.device_status.reopen_attempts
+              << " audio_device_recovery_completions=" << audio.device_status.recovery_completions
+              << " audio_device_software_clock_frames=" << audio.device_status.software_clock_frames
               << " driver_output_ready="
               << jam2::audio::driver_output_ready_status_text(
                      audio.driver_output_ready_status)

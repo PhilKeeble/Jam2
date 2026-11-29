@@ -60,6 +60,7 @@ struct UdpMultiplexTransport::Impl {
         quint64 nextBootstrap = 0;
         quint64 deadline = 0, nextAction = 0;
         std::atomic<quint64> lastReceive{0};
+        std::atomic<int> socketError{0};
         quint64 lastKernelAudioArrivalUs = 0; // Runtime reader owns this under receiverMutex.
         jam2::ReceiveReadinessEvidence readEvidence;
         std::atomic<bool> stalledNotified{false}, mediaStarted{false}, readable{false};
@@ -184,6 +185,15 @@ struct UdpMultiplexTransport::Impl {
     quint64 nextRegister = 0, nextJoin = 0, nextMember = 0, memberDeadline = 0, joinDeadline = 0, lastBudget = 0;
     double controlBudget = 4096, assetBudget = 4096;
     Snapshot counters;
+    struct SocketRepair {
+        std::weak_ptr<jam2::UdpSocket> retired;
+        jam2::Endpoint local;
+        std::vector<std::shared_ptr<Link>> links;
+        bool signal = false;
+        quint64 nextAttempt = 0;
+    };
+    std::vector<SocketRepair> socketRepairs;
+    std::atomic<int> signalSocketError{0};
     bool immediateSendWork = false;
     std::atomic<quint64> audioDrops{0};
     jam2::UdpWaitDiagnostics runtimeWaitDiagnostics, workerWaitDiagnostics;
@@ -338,9 +348,18 @@ struct UdpMultiplexTransport::Impl {
     void sendBootstrap(const std::shared_ptr<jam2::UdpSocket>& socket,const jam2::ResolvedUdpEndpoint& destination,
         PeerBootstrapMessage message)
     {
+        if (!socket) return;
         message.session=session; message.sender=config.localToken;
         const auto packet=encodePeerBootstrap(message,key);
-        if (!packet.isEmpty() && socket->send_to(destination,view(packet)).outcome==jam2::UdpSendOutcome::Sent) ++counters.signalPacketsSent;
+        if (!packet.isEmpty()) {
+            const auto result = socket->send_to(destination,view(packet));
+            if (result.outcome == jam2::UdpSendOutcome::Sent) ++counters.signalPacketsSent;
+            else if (jam2::udp_socket_requires_recreation(result.error_code)) {
+                if (socket == signalSocket) signalSocketError = result.error_code;
+                for (const auto& [peer, link] : links) { (void)peer;
+                    if (link->socket == socket) requestSocketRepair(link, result.error_code); }
+            }
+        }
     }
     PeerBootstrapMessage bootstrapMessage(PeerBootstrapKind kind,const std::shared_ptr<Link>& link) const
     {
@@ -596,8 +615,12 @@ struct UdpMultiplexTransport::Impl {
                 if (!initial.link->readable.load(std::memory_order_acquire)) continue;
                 markReceivePhase(jam2::ReceiveServicePhase::SocketRead);
                 jam2::UdpSocket::ReceiveAttemptTiming attempt;
-                const auto packet = routeSocket->recv_from_for(buffer, 0, nullptr,
-                    receiveTimestamps ? &attempt : nullptr);
+                std::optional<jam2::UdpSocket::ReceivedDatagram> packet;
+                try { packet = routeSocket->recv_from_for(buffer, 0, nullptr, receiveTimestamps ? &attempt : nullptr); }
+                catch (const jam2::UdpSocketError& error) {
+                    if (!jam2::udp_socket_requires_recreation(error.code())) throw;
+                    requestSocketRepair(initial.link, error.code()); return {};
+                }
                 markReceivePhase(jam2::ReceiveServicePhase::Classification);
                 if (!packet) {
                     if (attempt.would_block) initial.link->readEvidence = {attempt.begin_us,attempt.end_us,0};
@@ -651,7 +674,12 @@ struct UdpMultiplexTransport::Impl {
             waited = true;
             markReceivePhase(jam2::ReceiveServicePhase::SocketWait);
             if (routes->sockets.empty()) audioWake.waitFor(deadline-now,captureWake);
-            else jam2::UdpSocket::waitForDatagrams(routes->sockets,deadline-now,captureWake);
+            else try { jam2::UdpSocket::waitForDatagrams(routes->sockets,deadline-now,captureWake); }
+            catch (const jam2::UdpSocketError& error) {
+                if (!jam2::udp_socket_requires_recreation(error.code())) throw;
+                for (const auto& route : routes->routes) requestSocketRepair(route.link, error.code());
+                return {};
+            }
             markReceivePhase(jam2::ReceiveServicePhase::ReceiveDispatch);
         }
     }
@@ -677,10 +705,15 @@ struct UdpMultiplexTransport::Impl {
     }
     void send(const std::shared_ptr<jam2::UdpSocket>& socket, const rv::Message& object)
     {
+        if (!socket) return;
         const auto packet = rv::encode(object);
         if (packet.isEmpty()) { ++counters.sendErrors; return; }
-        if (socket->send_to(server, view(packet)).outcome == jam2::UdpSendOutcome::Sent) ++counters.signalPacketsSent;
-        else ++counters.sendErrors;
+        const auto result = socket->send_to(server, view(packet));
+        if (result.outcome == jam2::UdpSendOutcome::Sent) ++counters.signalPacketsSent;
+        else {
+            ++counters.sendErrors;
+            if (jam2::udp_socket_requires_recreation(result.error_code)) signalSocketError = result.error_code;
+        }
     }
     void receiveSignalBytes(const QByteArray& bytes, quint64 now)
     {
@@ -692,6 +725,69 @@ struct UdpMultiplexTransport::Impl {
         if (receiveTimestamps) socket.set_receive_timestamps(true);
         if (config.socketBuffers.sendBytes) socket.set_send_buffer_size(*config.socketBuffers.sendBytes);
         if (config.socketBuffers.receiveBytes) socket.set_recv_buffer_size(*config.socketBuffers.receiveBytes);
+    }
+    void requestSocketRepair(const std::shared_ptr<Link>& link, int error) noexcept {
+        link->socketError.store(error, std::memory_order_release);
+        commandWake->notify();
+    }
+    jam2::UdpSendResult observeSend(const std::shared_ptr<Link>& link, jam2::UdpSendResult result) noexcept {
+        if (result.outcome == jam2::UdpSendOutcome::Fatal && jam2::udp_socket_requires_recreation(result.error_code)) {
+            requestSocketRepair(link, result.error_code);
+            result.outcome = jam2::UdpSendOutcome::Unreachable;
+        }
+        return result;
+    }
+    void repairSockets(quint64 now) {
+        const auto beginRepair = [&](const std::shared_ptr<jam2::UdpSocket>& failed, int error) {
+            if (!failed) return;
+            SocketRepair repair;
+            repair.local = failed->bound_endpoint(); repair.retired = failed;
+            repair.signal = failed == signalSocket;
+            ++counters.socketRecoveryRequests; counters.lastSocketRecoveryError = error;
+            // Receiver ownership and immutable route lifetimes prevent closing
+            // a socket under a read or a native sender. Wait for old references
+            // to drain before rebinding its port, without waiting on audio.
+            std::lock_guard reader(receiverMutex);
+            for (auto* collection : {&links, &retainedLinks})
+                for (auto& [peer, link] : *collection) {
+                    (void)peer;
+                    if (link->socket == failed) {
+                        link->readable.store(false, std::memory_order_release);
+                        repair.links.push_back(link); link->socket.reset(); link->socketError = 0;
+                    }
+                }
+            if (repair.signal) signalSocket.reset();
+            publishReadRoutes(); socketRepairs.push_back(std::move(repair));
+        };
+        if (const int error = signalSocketError.exchange(0); error && signalSocket) {
+            auto failed = signalSocket; beginRepair(failed, error);
+        }
+        for (auto* collection : {&links, &retainedLinks})
+            for (auto& [peer, link] : *collection) {
+                (void)peer;
+                const int error = link->socketError.exchange(0);
+                if (error && link->socket) { auto failed = link->socket; beginRepair(failed, error); }
+            }
+        for (auto it = socketRepairs.begin(); it != socketRepairs.end();) {
+            if (!it->retired.expired() || now < it->nextAttempt) { ++it; continue; }
+            try {
+                auto replacement = std::make_shared<jam2::UdpSocket>(*config.backend, config.service);
+                replacement->bind(it->local); configureSocket(*replacement);
+                for (const auto& link : it->links) {
+                    if (link->phase == Phase::Active) replacement->activate_peer(link->remote);
+                    link->socket = replacement;
+                }
+                if (it->signal) signalSocket = replacement;
+                ++counters.socketRecreations;
+                publishReadRoutes(); it = socketRepairs.erase(it);
+                log(QStringLiteral("UDP socket recreated; retained authenticated identity and bound port"));
+            } catch (const std::exception& error) {
+                ++counters.socketRecoveryFailures;
+                it->nextAttempt = now + counters.socketRecoveryRetryMs * 1000;
+                log(QStringLiteral("UDP socket recreation waiting: %1").arg(QString::fromUtf8(error.what())));
+                ++it;
+            }
+        }
     }
     std::shared_ptr<jam2::UdpSocket> candidate()
     {
@@ -1003,7 +1099,7 @@ struct UdpMultiplexTransport::Impl {
         // budget or impose a second, hidden WAV throughput cap.
         const bool limited = !assetChannel || config.assetBytesPerSecond != 0;
         if (limited && budget < charge) { ++counters.budgetDeferrals; return false; }
-        if (link->socket->send_to(link->remote, view(packet)).outcome != jam2::UdpSendOutcome::Sent) { ++counters.sendErrors; return false; }
+        if (!link->socket || observeSend(link, link->socket->send_to(link->remote, view(packet))).outcome != jam2::UdpSendOutcome::Sent) { ++counters.sendErrors; return false; }
         if (limited) budget -= charge;
         (asset ? counters.assetBytesSent : counters.controlBytesSent) += static_cast<quint64>(packet.size());
         return true;
@@ -1017,13 +1113,13 @@ struct UdpMultiplexTransport::Impl {
             std::lock_guard intent(link->intentMutex);
             link->intentUsed=true;
             if (!link->allowIntentReceipts) {
-                const auto result=socket->send_to(endpoint,packet); if (result.outcome==jam2::UdpSendOutcome::Sent) ++nativeSent; return result;
+                const auto result=observeSend(link,socket->send_to(endpoint,packet)); if (result.outcome==jam2::UdpSendOutcome::Sent) ++nativeSent; return result;
             }
             const bool same=link->intentSent && std::equal(payload.begin(),payload.end(),link->lastIntent.begin());
             if (same && link->intentAcknowledged) { ++intentRepeatsSuppressed; return {}; }
             if (!same) { std::copy(payload.begin(),payload.end(),link->lastIntent.begin()); link->intentSent=true; link->intentAcknowledged=false; }
         }
-        const auto result=socket->send_to(endpoint,packet);
+        const auto result=observeSend(link,socket->send_to(endpoint,packet));
         if (result.outcome==jam2::UdpSendOutcome::Sent) ++nativeSent;
         return result;
     }
@@ -1133,7 +1229,15 @@ struct UdpMultiplexTransport::Impl {
                 const bool traceWorker=config.receiveModel==ReceiveModel::QueuedWorker;
                 if (traceWorker) markReceivePhase(jam2::ReceiveServicePhase::SocketRead);
                 jam2::UdpSocket::ReceiveAttemptTiming attempt;
-                const auto received=socket->recv_from_for(buffer,0,nullptr,receiveTimestamps ? &attempt : nullptr);
+                std::optional<jam2::UdpSocket::ReceivedDatagram> received;
+                try { received=socket->recv_from_for(buffer,0,nullptr,receiveTimestamps ? &attempt : nullptr); }
+                catch (const jam2::UdpSocketError& error) {
+                    if (!jam2::udp_socket_requires_recreation(error.code())) throw;
+                    if (socket == signalSocket) signalSocketError = error.code();
+                    for (const auto& [peer, link] : links) { (void)peer;
+                        if (link->socket == socket) requestSocketRepair(link, error.code()); }
+                    return;
+                }
                 if (traceWorker) markReceivePhase(jam2::ReceiveServicePhase::Classification);
                 if (!received) {
                     if (traceWorker && attempt.would_block) for (const auto* group : {&links,&retainedLinks})
@@ -1455,7 +1559,10 @@ struct UdpMultiplexTransport::Impl {
                     previousCycle = now;
                     updateReceiverOwnership();
                     if (config.receiveModel==ReceiveModel::QueuedWorker) markReceivePhase(jam2::ReceiveServicePhase::Maintenance);
-                    processCommands(now); processIngress(); readSockets(now,scratch); timers(now,scratch); publishReadRoutes();
+                    repairSockets(now);
+                    processCommands(now); processIngress(); readSockets(now,scratch);
+                    if (signalSocket) timers(now,scratch);
+                    publishReadRoutes();
                     if (ingressPending() || immediateSendWork) wait = 0;
                     if (immediateSendWork) ++counters.workerSendRepolls;
                     const bool signalOwned=signalRuntimeOwned();
@@ -1473,7 +1580,16 @@ struct UdpMultiplexTransport::Impl {
                     if (scratch.capacity() != previousCapacity) ++counters.workerWorkspaceGrowths;
                 }
                 if (config.receiveModel==ReceiveModel::QueuedWorker) markReceivePhase(jam2::ReceiveServicePhase::SocketWait);
-                jam2::UdpSocket::waitForAny(sockets, wait, &commandWake->signal);
+                try { jam2::UdpSocket::waitForAny(sockets, wait, &commandWake->signal); }
+                catch (const jam2::UdpSocketError& error) {
+                    if (!jam2::udp_socket_requires_recreation(error.code())) throw;
+                    std::lock_guard lock(mutex);
+                    for (const auto& socket : keepAlive) {
+                        if (socket == signalSocket) signalSocketError = error.code();
+                        for (const auto& [peer, link] : links) { (void)peer;
+                            if (link->socket == socket) requestSocketRepair(link, error.code()); }
+                    }
+                }
             }
             // Stop wakes the receiver; wait for its final bounded socket wait
             // before the worker resumes reading active sockets for close/leave.
@@ -1537,7 +1653,7 @@ UdpMultiplexTransport::UdpMultiplexTransport(QObject* parent) : QObject(parent) 
 UdpMultiplexTransport::~UdpMultiplexTransport() { stop(); }
 bool UdpMultiplexTransport::start(const Config& config, QString& error)
 {
-    stop(); error.clear();
+    stop(); impl_.reset(); error.clear();
     try {
         impl_ = std::make_unique<Impl>(this, config);
         impl_->worker = std::thread([state = impl_.get()] { state->run(); });
@@ -1576,7 +1692,7 @@ bool UdpMultiplexTransport::setReceiveTimestamps(bool enabled)
     if (impl_->stopping) throw std::runtime_error("UDP multiplex transport has stopped");
     // The signal socket can also be a media socket. Future candidates inherit
     // the option through configureSocket; existing physical epochs retain it.
-    impl_->signalSocket->set_receive_timestamps(enabled);
+    if (impl_->signalSocket) impl_->signalSocket->set_receive_timestamps(enabled);
     for (const auto* links : {&impl_->links, &impl_->retainedLinks})
         for (const auto& [peer, link] : *links) {
             (void)peer;
@@ -1607,6 +1723,19 @@ bool UdpMultiplexTransport::recoverPeer(const QString& peer)
 { return impl_ && impl_->enqueue({Impl::CommandKind::Recover, peer, {}, {}}); }
 bool UdpMultiplexTransport::prepareRecovery(const QString& peer)
 { return impl_ && impl_->enqueue({Impl::CommandKind::PrepareRecovery, peer, {}, {}}); }
+bool UdpMultiplexTransport::recoverSocket(quint64 peer, int error) noexcept
+{
+    if (!impl_ || impl_->stopping || !jam2::udp_socket_requires_recreation(error)) return false;
+    if (!peer) {
+        impl_->signalSocketError.store(error, std::memory_order_release);
+        impl_->commandWake->notify(); return true;
+    }
+    const auto routes = std::atomic_load_explicit(&impl_->readRoutes, std::memory_order_acquire);
+    for (const auto& route : routes->routes) if (route.peer == peer) {
+        impl_->requestSocketRepair(route.link, error); return true;
+    }
+    return false;
+}
 bool UdpMultiplexTransport::openStream(const QString& peer, UdpMuxChannel channel)
 {
     return impl_ && impl_->enqueue({Impl::CommandKind::Open, peer, {}, {}, channel});
@@ -1675,7 +1804,7 @@ UdpMultiplexTransport::Snapshot UdpMultiplexTransport::snapshot() const
     result.classificationSamples = impl_->classificationSamples.load(); result.classificationSumNs = impl_->classificationSumNs.load();
     result.classificationMaxNs = impl_->classificationMaxNs.load();
     result.receiveTimestamps = impl_->receiveTimestamps;
-    result.backend=*impl_->config.backend; result.service=impl_->signalSocket->service_class();
+    result.backend=*impl_->config.backend; result.service=impl_->config.service;
     result.waitMode=impl_->config.waitMode;
     result.runtimeWait=impl_->runtimeWaitDiagnostics.snapshot();
     result.workerWait=impl_->workerWaitDiagnostics.snapshot();

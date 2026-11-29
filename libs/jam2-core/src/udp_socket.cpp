@@ -122,6 +122,16 @@ UdpSendOutcome classify_send_error(int error) noexcept
 
 } // namespace
 
+bool udp_socket_requires_recreation(int error) noexcept
+{
+#if defined(_WIN32)
+    return error == WSAENETDOWN || error == WSAENETRESET || error == WSAENOTSOCK ||
+        error == WSAESHUTDOWN || error == WSAEINVAL;
+#else
+    return error == ENETDOWN || error == ENETRESET || error == EBADF;
+#endif
+}
+
 ResolvedUdpEndpoint resolve_udp_endpoint(const Endpoint& endpoint)
 {
     return resolved_from_sockaddr(to_sockaddr(endpoint));
@@ -220,7 +230,8 @@ UdpSocket::~UdpSocket()
 
 UdpSocket::UdpSocket(UdpSocket&& other) noexcept
     : receive_timestamps_(other.receive_timestamps_), requested_backend_(other.requested_backend_),
-      connected_peer_(other.connected_peer_), connected_endpoint_(other.connected_endpoint_)
+      connected_peer_(other.connected_peer_), connected_endpoint_(other.connected_endpoint_),
+      bound_endpoint_(std::move(other.bound_endpoint_))
 #if defined(__APPLE__)
     , network_framework_(std::move(other.network_framework_))
 #endif
@@ -256,6 +267,7 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept
         receive_timestamps_ = other.receive_timestamps_;
         requested_backend_ = other.requested_backend_;
         connected_peer_ = other.connected_peer_; connected_endpoint_ = other.connected_endpoint_;
+        bound_endpoint_ = std::move(other.bound_endpoint_);
 #if defined(__APPLE__)
         network_framework_ = std::move(other.network_framework_);
 #endif
@@ -276,6 +288,7 @@ void UdpSocket::bind(const Endpoint& endpoint)
     if (::bind(handle_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
         throw std::runtime_error("failed to bind UDP socket: " + socket_error_text());
     }
+    bound_endpoint_ = local_endpoint();
 }
 
 void UdpSocket::set_receive_timestamps(bool enabled)
@@ -369,13 +382,13 @@ void UdpSocket::waitForAny(std::span<const UdpSocket* const> sockets,
         if (!count) return;
         const DWORD result = WSAWaitForMultipleEvents(static_cast<DWORD>(count),
             events.data(), FALSE, static_cast<DWORD>(timeout_ms), FALSE);
-        if (result == WSA_WAIT_FAILED) throw std::runtime_error("UDP link wait failed: " + socket_error_text());
+        if (result == WSA_WAIT_FAILED) throw UdpSocketError("UDP link wait failed", last_socket_error());
         if (result == WSA_WAIT_TIMEOUT) return;
         for (std::size_t index = 0; index < sockets.size(); ++index) {
             if (WSAWaitForMultipleEvents(1, &events[index], FALSE, 0, FALSE) == WSA_WAIT_EVENT_0) {
                 WSANETWORKEVENTS received{};
                 if (WSAEnumNetworkEvents(sockets[index]->handle_, events[index], &received) != 0)
-                    throw std::runtime_error("UDP link event failed: " + socket_error_text());
+                    throw UdpSocketError("UDP link event failed", last_socket_error());
             }
         }
         if (command_wake && WSAWaitForMultipleEvents(1, &command_wake->event_, FALSE, 0, FALSE) == WSA_WAIT_EVENT_0)
@@ -387,7 +400,7 @@ void UdpSocket::waitForAny(std::span<const UdpSocket* const> sockets,
     reads.reserve(sockets.size());
     for (const auto* socket : sockets) reads.push_back({socket->handle_, POLLRDNORM, 0});
     if (WSAPoll(reads.data(), static_cast<ULONG>(reads.size()), (std::min)(timeout_ms, 2)) == SOCKET_ERROR)
-        throw std::runtime_error("UDP link poll failed: " + socket_error_text());
+        throw UdpSocketError("UDP link poll failed", last_socket_error());
     if (command_wake) command_wake->waitFor(0);
 #else
     std::vector<pollfd> reads;
@@ -395,7 +408,7 @@ void UdpSocket::waitForAny(std::span<const UdpSocket* const> sockets,
     for (const auto* socket : sockets) reads.push_back({socket->handle_, POLLIN, 0});
     if (command_wake) reads.push_back({command_wake->read_handle_, POLLIN, 0});
     const int result = poll(reads.data(), reads.size(), timeout_ms);
-    if (result < 0 && errno != EINTR) throw std::runtime_error("UDP link poll failed: " + socket_error_text());
+    if (result < 0 && errno != EINTR) throw UdpSocketError("UDP link poll failed", last_socket_error());
     if (result > 0 && command_wake && (reads.back().revents & POLLIN) != 0) command_wake->consume();
 #endif
 #endif
@@ -436,7 +449,7 @@ void UdpSocket::waitForDatagrams(std::span<const UdpSocket* const> sockets,
 #else
         if (errno == EINTR) return;
 #endif
-        throw std::runtime_error("UDP runtime receive wait failed: " + socket_error_text());
+        throw UdpSocketError("UDP runtime receive wait failed", last_socket_error());
     }
 #if !defined(_WIN32)
     if (result > 0 && capture_wake && FD_ISSET(capture_wake->read_handle_, &reads)) capture_wake->consume();
@@ -875,7 +888,7 @@ std::optional<UdpSocket::ReceivedDatagram> UdpSocket::recv_from_for(
         }
         errno = read_error;
 #endif
-        throw std::runtime_error("UDP receive failed: " + socket_error_text());
+        throw UdpSocketError("UDP receive failed", last_socket_error());
     }
 #if !defined(_WIN32)
     if ((message.msg_flags & MSG_TRUNC) != 0) {

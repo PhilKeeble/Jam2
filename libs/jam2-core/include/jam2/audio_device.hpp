@@ -720,6 +720,17 @@ struct StreamInfo {
     RecoveryPaddingPolicy recovery_padding_policy = RecoveryPaddingPolicy::LearnedCushion;
 };
 
+enum class DeviceRecoveryState : std::uint8_t { Running, WaitingForDevice, Reopening, Stopped };
+inline const char* device_recovery_state_name(DeviceRecoveryState state) noexcept {
+    switch (state) {
+    case DeviceRecoveryState::Running: return "running";
+    case DeviceRecoveryState::WaitingForDevice: return "waiting-for-device";
+    case DeviceRecoveryState::Reopening: return "reopening";
+    case DeviceRecoveryState::Stopped: return "stopped";
+    }
+    return "unknown";
+}
+
 struct DeviceStreamStatus {
     bool failed = false;
     long error = 0;
@@ -731,6 +742,12 @@ struct DeviceStreamStatus {
     std::size_t capture_queued_frames = 0;
     std::size_t render_padding_frames = 0;
     int capture_correction_ppm = 0;
+    DeviceRecoveryState recovery_state = DeviceRecoveryState::Running;
+    std::uint64_t callback_age_us = 0;
+    std::uint64_t recovery_events = 0, reopen_attempts = 0, recovery_completions = 0;
+    std::uint64_t recovery_duration_us = 0, software_clock_frames = 0;
+    std::uint32_t callback_timeout_ms = 0, retry_min_ms = 0, retry_max_ms = 0;
+    std::array<char, 192> recovery_error{};
 };
 
 struct CallbackTimingStats {

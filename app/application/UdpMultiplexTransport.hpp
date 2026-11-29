@@ -81,6 +81,9 @@ public:
         quint64 audioPacketsSent = 0, audioPacketsReceived = 0, audioQueueDrops = 0;
         quint64 assetBytesSent = 0, controlBytesSent = 0, invalidMuxPackets = 0;
         quint64 assetBytesReceived = 0, controlBytesReceived = 0, budgetDeferrals = 0, sendErrors = 0;
+        quint64 socketRecoveryRequests = 0, socketRecreations = 0, socketRecoveryFailures = 0;
+        int lastSocketRecoveryError = 0;
+        quint64 socketRecoveryRetryMs = 500;
         quint64 workerLoopGapMaxUs = 0, workerServiceMaxUs = 0, workerLockWaitMaxUs = 0;
         quint64 linkRepairSilenceMs = 0;
         quint64 controlBytesPerSecond = 0, assetBytesPerSecond = 0;
@@ -127,6 +130,9 @@ public:
     bool openStream(const QString& peer, UdpMuxChannel channel);
     bool recoverPeer(const QString& peer);
     bool prepareRecovery(const QString& peer);
+    // Also used by the native send-error path. Preserves authenticated streams
+    // and the bound port; repair only the physical socket owning this peer.
+    bool recoverSocket(quint64 peer, int socketError) noexcept;
     std::optional<jam2::Endpoint> peerEndpoint(quint64 peerId) const;
     std::optional<jam2::Endpoint> observedEndpoint(const QString& peer) const;
     QString coordinatorToken() const;

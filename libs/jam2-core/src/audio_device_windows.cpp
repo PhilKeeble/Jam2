@@ -2,6 +2,8 @@
 #include "recording_calibration.hpp"
 #include "audio_device_processing.hpp"
 #include "duplex_processing.hpp"
+#include "audio_device_recovery.hpp"
+#include "asio_driver_lease.hpp"
 #include "wasapi_device.hpp"
 #include "audio_ring.hpp"
 
@@ -16,6 +18,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -245,14 +248,17 @@ struct DuplexContext : processing::DuplexProcessingState {
     std::vector<const std::int32_t*> native_input_pointers;
     IASIO* driver = nullptr;
     processing::DriverOutputReadyState output_ready;
+    std::atomic<bool> processing_enabled{false};
+    std::atomic<std::uint64_t> physical_callbacks{0};
+    std::atomic<long> device_error{0};
 };
 
 // Separate callback entry points keep a capture-only ASIO driver from ever
 // publishing the primary engine clock or touching its capture/playback rings.
 class AsioSecondaryInput final : public SecondaryInputStream {
 public:
-    AsioSecondaryInput(const SecondaryInputConfig& config, int rate, ComRuntime com, AsioDriver driver)
-        : SecondaryInputStream(config, rate), config_(config), com_(std::move(com)), driver_(std::move(driver)), rate_(rate) {}
+    AsioSecondaryInput(const SecondaryInputConfig& config, int rate, AsioDriverLease lease, ComRuntime com, AsioDriver driver)
+        : SecondaryInputStream(config, rate), config_(config), lease_(std::move(lease)), com_(std::move(com)), driver_(std::move(driver)), rate_(rate) {}
     ~AsioSecondaryInput() override {
         if (started_) {
             const auto error = driver_.get()->stop();
@@ -326,6 +332,7 @@ private:
     }
     inline static AsioSecondaryInput* active_ = nullptr;
     SecondaryInputConfig config_;
+    AsioDriverLease lease_;
     ComRuntime com_;
     AsioDriver driver_;
     std::vector<ASIOBufferInfo> buffers_;
@@ -336,24 +343,47 @@ private:
     bool created_ = false, started_ = false;
 };
 
-DuplexContext* g_duplex_context = nullptr;
+std::atomic<DuplexContext*> g_duplex_context{nullptr};
+std::atomic<unsigned> g_duplex_callbacks{0};
 
-void asio_sample_rate_changed(ASIOSampleRate)
+struct AsioCallbackScope {
+    AsioCallbackScope() noexcept { g_duplex_callbacks.fetch_add(1); }
+    ~AsioCallbackScope() { g_duplex_callbacks.fetch_sub(1); }
+};
+
+void asio_sample_rate_changed(ASIOSampleRate rate)
 {
+    AsioCallbackScope scope;
+    if (auto* context = g_duplex_context.load(); context && std::abs(rate - context->sample_rate) > 1.0)
+        context->device_error.store(ASE_InvalidMode);
 }
 
-long asio_message(long selector, long, void*, double*)
+long asio_message(long selector, long value, void*, double*)
 {
-    if (selector == kAsioSelectorSupported || selector == kAsioEngineVersion) {
-        return 2;
+    if (selector == kAsioSelectorSupported)
+        return value == kAsioResetRequest || value == kAsioResyncRequest || value == kAsioEngineVersion;
+    if (selector == kAsioEngineVersion) return 2;
+    if (selector == kAsioResetRequest || selector == kAsioResyncRequest) {
+        AsioCallbackScope scope;
+        if (auto* context = g_duplex_context.load()) context->device_error.store(ASE_InvalidMode);
+        return 1;
     }
     return 0;
 }
 
 void duplex_buffer_switch(long double_buffer_index, ASIOBool)
 {
-    auto* context = g_duplex_context;
+    AsioCallbackScope scope;
+    auto* context = g_duplex_context.load();
     if (!context || !context->capture || !context->playback) return;
+    context->physical_callbacks.fetch_add(1, std::memory_order_relaxed);
+    if (!context->processing_enabled.load()) {
+        for (auto* output : context->outputs)
+            if (output && output->buffers[double_buffer_index])
+                std::memset(output->buffers[double_buffer_index], 0,
+                    static_cast<std::size_t>(context->buffer_size) * sizeof(std::int32_t));
+        return;
+    }
     const auto began = processing::callback_now_us();
     processing::observe_callback_interval(context->callback_intervals, began,
         static_cast<std::size_t>(context->buffer_size), context->sample_rate);
@@ -388,9 +418,10 @@ ASIOTime* duplex_buffer_switch_time_info(ASIOTime* params, long double_buffer_in
     return params;
 }
 
-class WindowsDeviceStream final : public DeviceStream {
+class WindowsDeviceStream final : public RecoverableDeviceStream {
 public:
     WindowsDeviceStream(
+        AsioDriverLease lease,
         ComRuntime com,
         AsioDriver driver,
         DeviceInfo device,
@@ -407,7 +438,7 @@ public:
         OutputRecorder* recorder,
         TrackTakeRecorder* track_take_recorder,
         double sample_rate)
-        : com_(std::move(com)),
+        : lease_(std::move(lease)), com_(std::move(com)),
           driver_(std::move(driver)),
           device_(std::move(device)),
           buffers_(std::move(buffers)),
@@ -442,15 +473,40 @@ public:
 
     ~WindowsDeviceStream() override
     {
+        (void)closeDevice();
+    }
+
+    long closeDevice() noexcept override {
+        suspendProcessing();
+        auto* expected = &context_;
+        g_duplex_context.compare_exchange_strong(expected, nullptr);
+        while (g_duplex_callbacks.load()) std::this_thread::yield();
+        long failure = 0;
         if (started_) {
-            (void)driver_.get()->stop();
+            const auto result = driver_.get()->stop(); started_ = false;
+            if (result != ASE_OK && result != ASE_SUCCESS) failure = result;
         }
         if (created_) {
-            (void)driver_.get()->disposeBuffers();
+            const auto result = driver_.get()->disposeBuffers(); created_ = false;
+            if (result != ASE_OK && result != ASE_SUCCESS) failure = result;
         }
-        if (g_duplex_context == &context_) {
-            g_duplex_context = nullptr;
-        }
+        return failure;
+    }
+    void suspendProcessing() noexcept override {
+        context_.processing_enabled.store(false);
+        while (g_duplex_callbacks.load()) std::this_thread::yield();
+    }
+    void resumeProcessing() noexcept override {
+        context_.engine_frame_counter = context_.control->engine_frame_counter.load(std::memory_order_acquire);
+        context_.callback_generation = context_.control->audio_callback_generation.load(std::memory_order_acquire) & ~1ULL;
+        context_.processing_enabled.store(true);
+    }
+    std::uint64_t hardwareCallbacks() const noexcept override {
+        return context_.physical_callbacks.load(std::memory_order_relaxed);
+    }
+    DeviceStreamStatus status() const noexcept override {
+        DeviceStreamStatus value; value.error = context_.device_error.load(std::memory_order_relaxed);
+        value.failed = value.error != 0; return value;
     }
 
     WindowsDeviceStream(const WindowsDeviceStream&) = delete;
@@ -463,7 +519,9 @@ public:
         callbacks_.asioMessage = asio_message;
         callbacks_.bufferSwitchTimeInfo = duplex_buffer_switch_time_info;
 
-        g_duplex_context = &context_;
+        DuplexContext* expected = nullptr;
+        if (!g_duplex_context.compare_exchange_strong(expected, &context_))
+            throw std::runtime_error("A primary ASIO driver is already active");
         require_asio_ok(
             driver_.get()->createBuffers(buffers_.data(), static_cast<long>(buffers_.size()), buffer_size_, &callbacks_),
             "ASIO createBuffers");
@@ -549,6 +607,7 @@ public:
     }
 
 private:
+    AsioDriverLease lease_;
     ComRuntime com_;
     AsioDriver driver_;
     DeviceInfo device_;
@@ -679,6 +738,7 @@ DeviceTestResult test_device(int id)
         throw std::runtime_error("selected ASIO device has no CLSID");
     }
 
+    AsioDriverLease lease(device.clsid);
     ComRuntime com;
     wchar_t wide_clsid[64]{};
     const int converted = MultiByteToWideChar(
@@ -766,6 +826,7 @@ std::unique_ptr<SecondaryInputStream> start_secondary_input(const SecondaryInput
         return device.backend == "ASIO" && stable_device_id(device) == config.device_id;
     });
     if (selected == devices.end()) throw std::runtime_error("Selected secondary ASIO device is unavailable");
+    AsioDriverLease lease(selected->clsid);
     ComRuntime com;
     wchar_t wideClsid[64]{};
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, selected->clsid.c_str(), -1,
@@ -779,13 +840,13 @@ std::unique_ptr<SecondaryInputStream> start_secondary_input(const SecondaryInput
     if (FAILED(hr) || !raw) throw std::runtime_error("Open secondary ASIO driver failed: " + hresult_text(hr));
     AsioDriver driver(raw);
     if (driver.get()->init(GetConsoleWindow()) != ASIOTrue) throw std::runtime_error("Secondary ASIO driver initialization failed");
-    auto stream = std::make_unique<AsioSecondaryInput>(config, rate, std::move(com), std::move(driver));
+    auto stream = std::make_unique<AsioSecondaryInput>(config, rate, std::move(lease), std::move(com), std::move(driver));
     stream->start(rate);
     return stream;
 }
 
-std::unique_ptr<DeviceStream> start_duplex_stream(
-    int id,
+static std::unique_ptr<RecoverableDeviceStream> open_asio_stream(
+    const std::string& driver_id,
     double requested_sample_rate,
     long buffer_size,
     InputChannels requested_input_channels,
@@ -796,23 +857,19 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
     std::size_t playback_prefill_frames,
     StreamControl& control,
     OutputRecorder* recorder,
-    TrackTakeRecorder* track_take_recorder,
-    const WasapiConfig& wasapi,
-    const CoreAudioConfig& coreaudio)
+    TrackTakeRecorder* track_take_recorder)
 {
-    if (!coreaudio.output_device_uid.empty()) throw std::runtime_error("CoreAudio is only available on macOS");
-    if (!wasapi.output_endpoint_id.empty()) return start_wasapi_stream(
-        id, requested_sample_rate, buffer_size, wasapi, capture_ring, pitch_ring,
-        playback_ring, playback_prefill_frames, control, recorder, track_take_recorder);
     const auto devices = list_devices();
-    if (id < 0 || static_cast<std::size_t>(id) >= devices.size()) {
-        throw std::runtime_error("audio device id is out of range");
-    }
-    const DeviceInfo& device = devices[static_cast<std::size_t>(id)];
+    const auto found = std::find_if(devices.begin(), devices.end(), [&](const DeviceInfo& device) {
+        return device.backend == "ASIO" && stable_device_id(device) == driver_id;
+    });
+    if (found == devices.end()) throw std::runtime_error("Selected ASIO driver is unavailable");
+    const DeviceInfo& device = *found;
     if (device.clsid.empty()) {
         throw std::runtime_error("selected ASIO device has no CLSID");
     }
 
+    AsioDriverLease lease(device.clsid);
     ComRuntime com;
     wchar_t wide_clsid[64]{};
     const int converted = MultiByteToWideChar(
@@ -928,6 +985,7 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
     }
 
     auto stream = std::make_unique<WindowsDeviceStream>(
+        std::move(lease),
         std::move(com),
         std::move(driver),
         device,
@@ -946,6 +1004,29 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
         current_rate);
     stream->start();
     return stream;
+}
+
+std::unique_ptr<DeviceStream> start_duplex_stream(
+    int id, double rate, long frames, InputChannels input_channels, ChannelSelection channels,
+    MonoRingBuffer& capture, MonoRingBuffer& pitch, MonoRingBuffer& playback,
+    std::size_t prefill, StreamControl& control, OutputRecorder* recorder,
+    TrackTakeRecorder* takes, const WasapiConfig& wasapi, const CoreAudioConfig& coreaudio)
+{
+    if (!coreaudio.output_device_uid.empty()) throw std::runtime_error("CoreAudio is only available on macOS");
+    if (!wasapi.output_endpoint_id.empty()) return start_wasapi_stream(
+        id, rate, frames, wasapi, capture, pitch, playback, prefill, control, recorder, takes);
+    const auto devices = list_devices();
+    if (id < 0 || static_cast<std::size_t>(id) >= devices.size())
+        throw std::runtime_error("audio device id is out of range");
+    const auto driver_id = stable_device_id(devices[static_cast<std::size_t>(id)]);
+    return start_recovering_device_stream([=, &capture, &pitch, &playback, &control]() mutable {
+        auto stream = open_asio_stream(driver_id, rate, frames, input_channels, channels,
+            capture, pitch, playback, prefill, control, recorder, takes);
+        // An automatic initial selection becomes the actual working quantum.
+        // Reattachment must preserve it rather than adopt a new driver default.
+        if (frames <= 0) frames = stream->info().buffer_size;
+        return stream;
+    }, control, capture, pitch, playback, prefill, recorder, takes);
 }
 
 } // namespace jam2::audio

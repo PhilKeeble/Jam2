@@ -12,6 +12,7 @@
 #include <QUdpSocket>
 #include <QtEndian>
 #include <array>
+#include <cerrno>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -94,7 +95,8 @@ int main(int argc,char** argv)
         QString error;
         { UdpMultiplexTransport invalid; auto bad=creator; bad.socketBuffers.sendBytes=0;
           require(!invalid.start(bad,error) && !invalid.snapshot().running,"invalid socket buffer configuration retained resources"); }
-        require(peers[0]->start(creator,error),error.toUtf8().constData());
+        const bool started=peers[0]->start(creator,error);
+        require(started,error.toUtf8().constData());
         QElapsedTimer ready; ready.start();
         while (!peers[0]->bootstrapEndpoint() && ready.elapsed()<3000) { QCoreApplication::processEvents(); QThread::msleep(1); }
         const auto actual=peers[0]->bootstrapEndpoint(); require(bool(actual),"forwarded creator port not ready");
@@ -205,8 +207,50 @@ int main(int argc,char** argv)
         const auto finalEndpoint=peers[0]->bootstrapEndpoint();
         require(finalEndpoint && finalEndpoint->host==actual->host && finalEndpoint->port==actual->port,"creator forwarded port changed");
         audioPaths.clear(); sendAudio(); until([&] { return audioPaths.size()==12; },"native audio paths not restored after recovery");
+        // Reproduce an invalid socket following an adapter change through the
+        // same owner recovery entry used by native send/receive errors.
+#if defined(_WIN32)
+        const int socketError = WSAEINVAL, invalidPacket = WSAEMSGSIZE;
+#else
+        const int socketError = EBADF, invalidPacket = EMSGSIZE;
+#endif
+        for (int recovering : {1, 0, 1}) {
+            std::array<UdpMultiplexTransport::Snapshot,4> before;
+            for (int i=0;i<4;++i) before[i]=peers[i]->snapshot();
+            require(!peers[recovering]->recoverSocket(id(recovering ? 0 : 1),invalidPacket),
+                "invalid packet errors must not be disguised as interface recovery");
+            require(peers[recovering]->recoverSocket(id(recovering ? 0 : 1),socketError),
+                "interface loss did not schedule physical socket recovery");
+            until([&] { return peers[recovering]->snapshot().socketRecreations > before[recovering].socketRecreations; },
+                "interface socket was not recreated");
+            audioPaths.clear(); sendAudio();
+            until([&] { return audioPaths.size()==12; }, "socket recreation failed to restore twelve exact audio paths");
+            for (int i=0;i<4;++i) {
+                const auto after=peers[i]->snapshot();
+                require(after.running && after.links.size()==3,"socket loss changed membership or stopped the transport");
+                for (const auto& prior : before[i].links) {
+                    const auto found=std::find_if(after.links.begin(),after.links.end(),[&](const auto& link) { return link.peer==prior.peer; });
+                    require(found!=after.links.end() && found->phase==UdpMultiplexTransport::LinkPhase::Active &&
+                        found->local.host==prior.local.host && found->local.port==prior.local.port &&
+                        found->controlStream==prior.controlStream && found->introduction==prior.introduction,
+                        "socket recovery replaced an authenticated identity, stream or bound port");
+                }
+                if (i!=recovering) require(after.socketRecreations==before[i].socketRecreations,
+                    "one interface failure recreated another participant's socket");
+            }
+        }
+        require(authenticated.size()==3 && failures==0,"interface recovery created a ghost or repeated admission");
+        require(peers[0]->recoverSocket(id(1),socketError),"schedule creator recovery before shutdown");
         for (int i=0;i<4;++i) if (attached[i]) peers[i]->receiverDetached();
         for (int i=3;i>=0;--i) peers[i]->stop();
+        // A cancelled repair must release its old socket before a new session
+        // binds the same explicitly forwarded creator port.
+        creator.bindPort=actual->port;
+        const bool restarted=peers[0]->start(creator,error);
+        require(restarted,error.toUtf8().constData());
+        until([&] { return peers[0]->snapshot().registered; },"restart after cancelled socket recovery did not register");
+        require(peers[0]->snapshot().links.empty(),"cancelled recovery leaked old peer membership into restart");
+        peers[0]->stop();
         std::cout << "four-peer direct multiplex: named authentication, no rendezvous, twelve native paths and isolated socket rotation passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

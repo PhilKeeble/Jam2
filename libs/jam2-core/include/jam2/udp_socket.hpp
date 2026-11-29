@@ -9,6 +9,8 @@
 #include <optional>
 #include <memory>
 #include <span>
+#include <stdexcept>
+#include <string>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -36,6 +38,17 @@ struct ResolvedUdpEndpoint {
 };
 
 ResolvedUdpEndpoint resolve_udp_endpoint(const Endpoint& endpoint);
+// Errors which can follow an interface disappearing. Invalid packet sizes,
+// access failures and connected-flow endpoint mismatches remain fatal.
+bool udp_socket_requires_recreation(int error) noexcept;
+class UdpSocketError : public std::runtime_error {
+public:
+    UdpSocketError(const char* operation, int code)
+        : std::runtime_error(std::string(operation) + " (socket error " + std::to_string(code) + ")"), code_(code) {}
+    int code() const noexcept { return code_; }
+private:
+    int code_;
+};
 Endpoint format_udp_endpoint(const ResolvedUdpEndpoint& endpoint);
 
 enum class UdpSendOutcome : std::uint8_t {
@@ -138,6 +151,9 @@ public:
     // This is a no-op for the default BSD backend.
     void activate_peer(const ResolvedUdpEndpoint& endpoint);
     Endpoint local_endpoint() const;
+    // Retained at bind time, including an assigned ephemeral port. Recovery
+    // cannot query getsockname on a socket which the OS has invalidated.
+    const Endpoint& bound_endpoint() const noexcept { return bound_endpoint_; }
     // Discover the outbound interface without sending a probe or connecting this media socket.
     Endpoint local_endpoint_for(const ResolvedUdpEndpoint& destination) const;
     static void waitForAny(std::span<const UdpSocket* const> sockets,
@@ -171,6 +187,7 @@ private:
     UdpBackend requested_backend_ = UdpBackend::Bsd;
     bool connected_peer_ = false;
     ResolvedUdpEndpoint connected_endpoint_{};
+    Endpoint bound_endpoint_;
 #if defined(__APPLE__)
     std::unique_ptr<NetworkFrameworkUdp> network_framework_;
 #endif

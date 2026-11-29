@@ -25,6 +25,21 @@ function(jam2_configure_test_target target)
     endif()
 endfunction()
 
+# Focused ownership/recovery regressions; no physical device is opened.
+add_executable(jam2_device_recovery_tests EXCLUDE_FROM_ALL unit/core/AudioDeviceRecoveryTests.cpp)
+target_link_libraries(jam2_device_recovery_tests PRIVATE jam2_core)
+jam2_configure_test_target(jam2_device_recovery_tests)
+add_test(NAME jam2_device_recovery_healthy COMMAND $<TARGET_FILE:jam2_device_recovery_tests>)
+add_test(NAME jam2_device_recovery_unplug COMMAND $<TARGET_FILE:jam2_device_recovery_tests> --unplug)
+add_test(NAME jam2_device_recovery_long_unplug COMMAND $<TARGET_FILE:jam2_device_recovery_tests> --long-unplug)
+add_test(NAME jam2_device_recovery_small_blocks COMMAND $<TARGET_FILE:jam2_device_recovery_tests> --small-blocks)
+add_test(NAME jam2_device_recovery_slow_driver COMMAND $<TARGET_FILE:jam2_device_recovery_tests> --slow-driver)
+set_tests_properties(jam2_device_recovery_healthy jam2_device_recovery_unplug PROPERTIES LABELS "unit;core;route-recovery;secondary-input" TIMEOUT 20)
+set_tests_properties(jam2_device_recovery_long_unplug PROPERTIES LABELS "unit;core;route-recovery;secondary-input" TIMEOUT 45)
+set_tests_properties(jam2_device_recovery_small_blocks PROPERTIES LABELS "unit;core;route-recovery;secondary-input" TIMEOUT 20)
+set_tests_properties(jam2_device_recovery_slow_driver PROPERTIES LABELS "unit;core;route-recovery;secondary-input" TIMEOUT 20)
+add_custom_target(jam2_tests_recovery DEPENDS jam2_device_recovery_tests)
+
 add_executable(jam2_bootstrap_wire_tests EXCLUDE_FROM_ALL
     unit/application/BootstrapWireTests.cpp
     "${CMAKE_SOURCE_DIR}/app/application/ControlProtocol.cpp"
@@ -2912,6 +2927,41 @@ if(WIN32)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 add_dependencies(jam2_tests_network jam2_send_pacing_tests)
+
+add_executable(jam2_arrangement_editor_dialog_tests EXCLUDE_FROM_ALL
+    unit/gui/ArrangementEditorDialogTests.cpp
+    "${CMAKE_SOURCE_DIR}/app/gui/ArrangementEditorDialog.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GuiControlContract.cpp")
+jam2_configure_test_target(jam2_arrangement_editor_dialog_tests)
+target_include_directories(jam2_arrangement_editor_dialog_tests PRIVATE "${CMAKE_SOURCE_DIR}/app/gui")
+target_link_libraries(jam2_arrangement_editor_dialog_tests PRIVATE Qt6::Widgets)
+add_test(NAME jam2_arrangement_editor_dialog_units COMMAND $<TARGET_FILE:jam2_arrangement_editor_dialog_tests>)
+set_tests_properties(jam2_arrangement_editor_dialog_units PROPERTIES LABELS "unit;gui;route-recovery" TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(WIN32)
+    set_tests_properties(jam2_arrangement_editor_dialog_units PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
+endif()
+add_dependencies(jam2_tests_recovery jam2_arrangement_editor_dialog_tests)
+add_dependencies(jam2_tests_recovery jam2_udp_direct_four_peer_tests jam2_audio_device_processing_tests jam2_secondary_input_tests)
+set_property(TEST jam2_udp_direct_four_peer_integration jam2_udp_stun_four_peer_integration
+    jam2_audio_device_processing_units jam2_secondary_input_units APPEND PROPERTY LABELS route-recovery)
+add_dependencies(jam2_tests_recovery jam2_audio_flow_interaction_tests)
+add_dependencies(jam2_tests_recovery jam2_udp_backend_tests)
+set_property(TEST jam2_udp_backend_units APPEND PROPERTY LABELS route-recovery)
+add_dependencies(jam2_tests_recovery jam2_cli_boundary_tests)
+set_property(TEST jam2_cli_boundary_units APPEND PROPERTY LABELS route-recovery)
+set_property(TEST jam2_secondary_input_four_peer APPEND PROPERTY LABELS route-recovery)
+if(WIN32)
+    add_executable(jam2_asio_driver_lease_tests EXCLUDE_FROM_ALL unit/core/AsioDriverLeaseTests.cpp)
+    jam2_configure_test_target(jam2_asio_driver_lease_tests)
+    target_link_libraries(jam2_asio_driver_lease_tests PRIVATE jam2_core Qt6::Core)
+    add_test(NAME jam2_asio_driver_lease_units COMMAND $<TARGET_FILE:jam2_asio_driver_lease_tests>)
+    set_tests_properties(jam2_asio_driver_lease_units PROPERTIES LABELS "unit;core;route-recovery" TIMEOUT 15
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_dependencies(jam2_tests_recovery jam2_asio_driver_lease_tests)
+    add_dependencies(jam2_tests_unit jam2_asio_driver_lease_tests)
+endif()
+add_dependencies(jam2_tests_unit jam2_device_recovery_tests jam2_arrangement_editor_dialog_tests)
+add_dependencies(jam2_tests_gui jam2_arrangement_editor_dialog_tests)
 add_dependencies(jam2_tests_all jam2_send_pacing_tests)
 add_dependencies(jam2_tests_all jam2_receive_budget_tests)
 add_test(NAME jam2_csv_serialization_performance COMMAND $<TARGET_FILE:jam2_cli_boundary_tests> --csv-performance)
