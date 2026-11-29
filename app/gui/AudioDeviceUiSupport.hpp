@@ -17,6 +17,11 @@ class QWidget;
 class QFormLayout;
 class QLineEdit;
 class QLabel;
+class QPushButton;
+class QGroupBox;
+class QSpinBox;
+class QDialog;
+class QScrollArea;
 
 namespace jam2::gui {
 
@@ -40,6 +45,7 @@ struct AudioDeviceTestRequest {
     int outputDeviceId = -1;
     std::optional<int> inputDeviceId;
     bool separate = false;
+    std::optional<int> secondaryDeviceId;
 };
 struct AudioDeviceTestReport {
     QString text;
@@ -63,9 +69,29 @@ public:
     void addBufferControl(QComboBox* buffer, QFormLayout* form);
     void clearBufferControls() { buffers_.clear(); }
     AudioDevicePreference preference(AudioDevicePreference original) const;
+    void setDialogResizeCallback(std::function<void()> callback);
 private:
     void populate(const QString& selectedId);
     void updateView();
+    void setSecondaryVisible(bool visible);
+    void populateSecondary(const QString& selected = {});
+    void applySecondary(const jam2::audio::SecondaryInputConfig& config);
+    QFormLayout* inputsForm_;
+    struct MovedInputRow { int row; QWidget* label; QWidget* field; };
+    QVector<MovedInputRow> movedInputRows_;
+    QWidget* inputPair_;
+    QFormLayout* primaryInputForm_;
+    QGroupBox* secondaryBox_;
+    QPushButton* addSecondary_;
+    QComboBox* secondaryDriver_;
+    QComboBox* secondaryDevice_;
+    QLineEdit* secondaryChannels_;
+    QComboBox* secondaryBuffer_;
+    QSpinBox* secondaryTarget_;
+    QSpinBox* secondaryCapacity_;
+    QSpinBox* secondaryCorrection_;
+    bool secondaryVisible_ = false;
+    std::function<void()> resizeDialog_;
     QFormLayout* form_;
     QComboBox* device_;
     QComboBox* driver_;
@@ -88,6 +114,10 @@ private:
     QString coreOutputId_, coreInputId_;
 };
 
+// The owning dialog supplies its normal width; audio topology changes only
+// adjust width, leaving scroll position, height and vertical scrolling intact.
+void fitAudioDialogToContent(QDialog& dialog, QScrollArea& scroll, int normalWidth);
+
 QString audioDevicePreferenceKey(const jam2::audio::DeviceInfo& device);
 bool storeSelectedDevicePreference(
     AudioDevicePreference& preference,
@@ -100,7 +130,8 @@ bool storeSelectedDevicePreference(
 QString audioDeviceCapabilitiesText(
     const jam2::audio::DeviceTestResult& capabilities);
 QString audioDeviceRuntimeText(const jam2::audio::StreamInfo& stream,
-    const jam2::audio::DeviceStreamStatus& status);
+    const jam2::audio::DeviceStreamStatus& status,
+    const jam2::audio::SecondaryInputStatus& secondary = {});
 void showAudioDeviceTestMessage(QWidget* parent, const QString& text);
 
 } // namespace jam2::gui

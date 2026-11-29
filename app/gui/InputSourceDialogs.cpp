@@ -1,12 +1,14 @@
 #include "InputSourceDialogs.hpp"
 
 #include "GuiControlContract.hpp"
+#include "GuiPresentation.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFrame>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -21,6 +23,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QSlider>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -53,7 +56,7 @@ void AudioInputSourcesDialog::run(
     layout->setSpacing(14);
     auto* intro = new QLabel(QStringLiteral(
         "These are the input channels selected when the audio engine opened. "
-        "Choose which sources enter My Send, set their mix, or combine any two "
+        "Choose which sources enter My Send, adjust their volume, or combine any two "
         "available mono inputs by assigning an explicit left and right channel."), content);
     intro->setWordWrap(true);
     layout->addWidget(intro);
@@ -112,12 +115,26 @@ void AudioInputSourcesDialog::run(
                     if (callbacks.setIncluded) callbacks.setIncluded(slot, value);
                 });
             controls->addSpacing(16);
-            controls->addWidget(new QLabel(QStringLiteral("Send Mix"), tile));
-            auto* level = new QSpinBox(tile);
+            auto* volumeLabel = new QLabel(QStringLiteral("Volume"), tile);
+            controls->addWidget(volumeLabel);
+            auto* level = new QSlider(Qt::Horizontal, tile);
             level->setRange(0, 200);
-            level->setSuffix(QStringLiteral("%"));
+            level->setSingleStep(1);
+            level->setPageStep(10);
+            level->setTickInterval(100);
+            level->setTickPosition(QSlider::TicksBelow);
+            level->setMinimumWidth(220);
             level->setValue(source.levelPpm / 10000);
-            level->setToolTip(QStringLiteral("Source level before the mono My Send mix"));
+            level->setAccessibleName(QStringLiteral("%1 volume").arg(title));
+            volumeLabel->setBuddy(level);
+            level->setToolTip(QStringLiteral(
+                "Source volume before the My Send mix. 0% is silent, "
+                "100% is the original level, and 200% is twice the amplitude."));
+            applyJamSliderStyle(level);
+            auto* levelValue = new QLabel(QStringLiteral("%1%").arg(level->value()), tile);
+            levelValue->setMinimumWidth(levelValue->fontMetrics().horizontalAdvance(QStringLiteral("200%")));
+            levelValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            levelValue->setObjectName(QStringLiteral("performance.audio-input-dialog.source.%1.level-value").arg(source.slot));
             registerGuiControl(
                 *level,
                 QStringLiteral("performance.audio-input-dialog.source.%1.level")
@@ -125,12 +142,13 @@ void AudioInputSourcesDialog::run(
                 QStringLiteral("performance.audio-input-source-routing"),
                 GuiControlAvailability::Modal,
                 QStringLiteral("performance.audio-input-dialog.source"));
-            controls->addWidget(level);
-            QObject::connect(level, qOverload<int>(&QSpinBox::valueChanged), &dialog,
-                [&callbacks, slot = source.slot](int percent) {
+            controls->addWidget(level, 1);
+            controls->addWidget(levelValue);
+            QObject::connect(level, &QSlider::valueChanged, &dialog,
+                [&callbacks, levelValue, slot = source.slot](int percent) {
+                    levelValue->setText(QStringLiteral("%1%").arg(percent));
                     if (callbacks.setLevel) callbacks.setLevel(slot, percent * 10000);
                 });
-            controls->addStretch(1);
             if (source.stereo) {
                 auto* ungroup = new QPushButton(
                     QStringLiteral("Ungroup to Mono Inputs"), tile);

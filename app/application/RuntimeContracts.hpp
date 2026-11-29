@@ -139,6 +139,7 @@ struct Jam2RuntimeOptions {
     std::optional<int> audio_device_id;
     jam2::audio::WasapiConfig wasapi;
     jam2::audio::CoreAudioConfig coreaudio;
+    jam2::audio::SecondaryInputConfig secondary_input;
     bool headless_audio = false;
     int headless_clock_drift_ppm = 0;
     // Local tuning can differ from the creator-owned session profile.

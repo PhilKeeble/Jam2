@@ -92,9 +92,12 @@ bool ApplicationRuntime::ensureEngine(
         ++engine_restarts_;
     }
     try {
+        const auto secondaryChannels = requested.secondary_input.enabled() ? requested.secondary_input.channels.size() : 0U;
+        if (secondaryChannels && requested.channels.input.size() + secondaryChannels > jam2::audio::kMaximumInputSources)
+            throw std::runtime_error("Primary and secondary inputs together support up to 16 selected channels");
         input_source_router_ = std::make_unique<jam2::audio::InputSourceRouter>(
-            8192U, requested.channels.input.size());
-        for (std::size_t index = 0; index < requested.channels.input.size() &&
+            8192U, requested.channels.input.size() + secondaryChannels);
+        for (std::size_t index = 0; index < requested.channels.input.size() + secondaryChannels &&
              index < jam2::audio::kMaximumInputSources; ++index) {
             jam2::audio::InputSourceConfiguration source;
             source.kind = jam2::audio::InputSourceKind::Audio;

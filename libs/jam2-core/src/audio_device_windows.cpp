@@ -247,6 +247,95 @@ struct DuplexContext : processing::DuplexProcessingState {
     processing::DriverOutputReadyState output_ready;
 };
 
+// Separate callback entry points keep a capture-only ASIO driver from ever
+// publishing the primary engine clock or touching its capture/playback rings.
+class AsioSecondaryInput final : public SecondaryInputStream {
+public:
+    AsioSecondaryInput(const SecondaryInputConfig& config, int rate, ComRuntime com, AsioDriver driver)
+        : SecondaryInputStream(config, rate), config_(config), com_(std::move(com)), driver_(std::move(driver)), rate_(rate) {}
+    ~AsioSecondaryInput() override {
+        if (started_) {
+            const auto error = driver_.get()->stop();
+            if (error != ASE_OK && error != ASE_SUCCESS) buffer_.fail(error);
+        }
+        if (created_) {
+            const auto error = driver_.get()->disposeBuffers();
+            if (error != ASE_OK && error != ASE_SUCCESS) buffer_.fail(error);
+        }
+        if (active_ == this) active_ = nullptr;
+    }
+    void start(int rate) {
+        if (active_) throw std::runtime_error("A secondary ASIO driver is already active");
+        long inputs = 0, outputs = 0;
+        require_asio_ok(driver_.get()->getChannels(&inputs, &outputs), "Secondary ASIO getChannels");
+        buffers_.resize(config_.channels.size()); pointers_.resize(buffers_.size());
+        for (std::size_t i = 0; i < buffers_.size(); ++i) {
+            const auto channel = config_.channels[i];
+            if (channel >= inputs) throw std::runtime_error("Secondary ASIO input channel is out of range");
+            ASIOChannelInfo info{}; info.channel = channel; info.isInput = ASIOTrue;
+            require_asio_ok(driver_.get()->getChannelInfo(&info), "Secondary ASIO getChannelInfo");
+            if (info.type != ASIOSTInt32LSB) throw std::runtime_error("Secondary ASIO supports Int32LSB input only");
+            buffers_[i].isInput = ASIOTrue; buffers_[i].channelNum = channel;
+        }
+        require_asio_ok(driver_.get()->canSampleRate(rate), "Secondary ASIO sample rate support");
+        require_asio_ok(driver_.get()->setSampleRate(rate), "Secondary ASIO setSampleRate");
+        ASIOSampleRate actual = 0;
+        require_asio_ok(driver_.get()->getSampleRate(&actual), "Secondary ASIO getSampleRate");
+        if (std::abs(actual - rate) > 1.) throw std::runtime_error("Secondary ASIO sample rate mismatch");
+        long minimum = 0, maximum = 0, preferred = 0, granularity = 0;
+        require_asio_ok(driver_.get()->getBufferSize(&minimum, &maximum, &preferred, &granularity), "Secondary ASIO getBufferSize");
+        frames_ = config_.buffer_frames > 0 ? config_.buffer_frames : preferred;
+        if (frames_ < minimum || frames_ > maximum || frames_ > 65536)
+            throw std::runtime_error("Secondary ASIO buffer size is outside the driver range");
+        callbacks_.bufferSwitch = switch_buffer;
+        callbacks_.bufferSwitchTimeInfo = switch_time;
+        callbacks_.sampleRateDidChange = rate_changed;
+        callbacks_.asioMessage = message;
+        active_ = this;
+        require_asio_ok(driver_.get()->createBuffers(buffers_.data(), static_cast<long>(buffers_.size()), frames_, &callbacks_),
+            "Secondary ASIO createBuffers");
+        created_ = true;
+        require_asio_ok(driver_.get()->start(), "Secondary ASIO start"); started_ = true;
+    }
+private:
+    static void switch_buffer(long index, ASIOBool) noexcept {
+        auto* self = active_;
+        if (!self) return;
+        for (std::size_t i = 0; i < self->buffers_.size(); ++i)
+            self->pointers_[i] = static_cast<const std::int32_t*>(self->buffers_[i].buffers[index]);
+        // ASIO's reported input latency precedes callback delivery. The bridge
+        // publishes callback-age diagnostics when precise driver timestamps are unavailable.
+        const auto now = processing::callback_now_us();
+        const auto blockUs = static_cast<std::uint64_t>(self->frames_) * 1000000ULL / self->rate_;
+        self->buffer_.push(self->pointers_, self->frames_, now >= blockUs ? now - blockUs : 0);
+    }
+    static ASIOTime* switch_time(ASIOTime* time, long index, ASIOBool direct) noexcept {
+        switch_buffer(index, direct); return time;
+    }
+    static void rate_changed(ASIOSampleRate rate) noexcept {
+        if (active_ && std::abs(rate - active_->rate_) > 1.) active_->buffer_.fail(ASE_InvalidMode);
+    }
+    static long message(long selector, long value, void*, double*) noexcept {
+        if (selector == kAsioSelectorSupported)
+            return value == kAsioResetRequest || value == kAsioResyncRequest || value == kAsioEngineVersion;
+        if (selector == kAsioResetRequest || selector == kAsioResyncRequest) {
+            if (active_) active_->buffer_.fail(ASE_InvalidMode);
+            return 1;
+        }
+        return selector == kAsioEngineVersion ? 2 : 0;
+    }
+    inline static AsioSecondaryInput* active_ = nullptr;
+    SecondaryInputConfig config_;
+    ComRuntime com_;
+    AsioDriver driver_;
+    std::vector<ASIOBufferInfo> buffers_;
+    std::vector<const std::int32_t*> pointers_;
+    ASIOCallbacks callbacks_{};
+    long frames_ = 0;
+    int rate_ = 48000;
+    bool created_ = false, started_ = false;
+};
+
 DuplexContext* g_duplex_context = nullptr;
 
 void asio_sample_rate_changed(ASIOSampleRate)
@@ -666,6 +755,33 @@ DeviceTestResult test_device(int id)
         capabilities.buffer_size_supported[index] = supported;
     }
     return capabilities;
+}
+
+std::unique_ptr<SecondaryInputStream> start_secondary_input(const SecondaryInputConfig& config, int rate)
+{
+    if (config.backend == SecondaryInputBackend::Wasapi) return start_wasapi_secondary_input(config, rate);
+    if (config.backend != SecondaryInputBackend::Asio) throw std::invalid_argument("Select a secondary input driver");
+    const auto devices = list_devices();
+    const auto selected = std::find_if(devices.begin(), devices.end(), [&](const DeviceInfo& device) {
+        return device.backend == "ASIO" && stable_device_id(device) == config.device_id;
+    });
+    if (selected == devices.end()) throw std::runtime_error("Selected secondary ASIO device is unavailable");
+    ComRuntime com;
+    wchar_t wideClsid[64]{};
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, selected->clsid.c_str(), -1,
+        wideClsid, static_cast<int>(std::size(wideClsid))) <= 0)
+        throw std::runtime_error("Invalid secondary ASIO driver ID");
+    CLSID clsid{};
+    const auto converted = CLSIDFromString(wideClsid, &clsid);
+    if (FAILED(converted)) throw std::runtime_error("Invalid secondary ASIO CLSID: " + hresult_text(converted));
+    IASIO* raw = nullptr;
+    const auto hr = CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, clsid, reinterpret_cast<void**>(&raw));
+    if (FAILED(hr) || !raw) throw std::runtime_error("Open secondary ASIO driver failed: " + hresult_text(hr));
+    AsioDriver driver(raw);
+    if (driver.get()->init(GetConsoleWindow()) != ASIOTrue) throw std::runtime_error("Secondary ASIO driver initialization failed");
+    auto stream = std::make_unique<AsioSecondaryInput>(config, rate, std::move(com), std::move(driver));
+    stream->start(rate);
+    return stream;
 }
 
 std::unique_ptr<DeviceStream> start_duplex_stream(

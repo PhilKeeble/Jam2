@@ -13,6 +13,15 @@ void prepare_duplex_processing(DuplexProcessingState& state, std::size_t frames,
     state.buffer_size = static_cast<long>(frames);
     state.sample_rate = rate;
     state.capture_scratch.resize(frames);
+    if (state.control && state.control->secondary_input) {
+        const auto count = state.control->secondary_input->channel_count();
+        state.secondary_scratch.resize(count * frames);
+        state.secondary_outputs.resize(count);
+        state.combined_inputs.resize(inputs + count);
+        for (std::size_t i = 0; i < count; ++i)
+            state.secondary_outputs[i] = state.secondary_scratch.data() + i * frames;
+        inputs += count;
+    }
     state.input_source_pointers.resize(inputs);
     state.input_peak_scratch.resize(inputs);
     state.input_downmix.configure(inputs, rate, frames);
@@ -36,6 +45,15 @@ void process_duplex_block(DuplexProcessingState& state,
     if (frames == 0 || frames > state.capture_scratch.size()) return;
     context->buffer_size = static_cast<long>(frames);
     const std::uint64_t callback_start_us = processing::callback_now_us();
+    if (context->control && context->control->secondary_input) {
+        const auto nativeCount = inputs.size();
+        if (nativeCount + context->secondary_outputs.size() != context->combined_inputs.size()) return;
+        std::copy(inputs.begin(), inputs.end(), context->combined_inputs.begin());
+        context->control->secondary_input->pull(context->secondary_outputs, frames, callback_start_us);
+        for (std::size_t i = 0; i < context->secondary_outputs.size(); ++i)
+            context->combined_inputs[nativeCount + i] = context->secondary_outputs[i];
+        inputs = context->combined_inputs;
+    }
     processing::publish_callback_begin(
         context->control,
         context->callback_generation);

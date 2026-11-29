@@ -63,11 +63,14 @@ if /I "%~1"=="--hardware-profile" (
     goto parse_arguments
 )
 echo ERROR: Unknown compile option: %~1
-echo Supported options: --tests delivery, --tests coreaudio, --tests wasapi, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH
+echo Supported options: --tests secondary-input, --tests delivery, --tests coreaudio, --tests wasapi, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH
 exit /b 2
 
 :arguments_ready
-if /I "%JAM2_TEST_SUITE%"=="delivery" (
+if /I "%JAM2_TEST_SUITE%"=="secondary-input" (
+    set "JAM2_TEST_TARGET=jam2_tests_secondary_input"
+    set "JAM2_TEST_LABEL=secondary-input"
+) else if /I "%JAM2_TEST_SUITE%"=="delivery" (
     set "JAM2_TEST_TARGET=jam2_tests_delivery"
     set "JAM2_TEST_LABEL=delivery"
 ) else if /I "%JAM2_TEST_SUITE%"=="coreaudio" (

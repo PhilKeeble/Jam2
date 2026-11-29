@@ -112,6 +112,21 @@ void loadAudio(QSettings& settings, AudioDevicePreference& value)
     value.outputChannels = settings.value(QStringLiteral("output_channels"), value.outputChannels).toString();
     value.sampleRate = settings.value(QStringLiteral("sample_rate"), value.sampleRate).toInt();
     value.bufferSize = settings.value(QStringLiteral("buffer_size"), value.bufferSize).toInt();
+    auto& secondary = value.secondaryInput;
+    const int backend = settings.value(QStringLiteral("secondary/backend"), 0).toInt();
+    secondary.backend = backend == 1 ? jam2::audio::SecondaryInputBackend::Wasapi :
+        backend == 2 ? jam2::audio::SecondaryInputBackend::Asio : jam2::audio::SecondaryInputBackend::None;
+    secondary.device_id = settings.value(QStringLiteral("secondary/device_id")).toString().toStdString();
+    secondary.channels = {0};
+    if (settings.contains(QStringLiteral("secondary/channels"))) {
+        secondary.channels.clear();
+        for (const auto& channel : settings.value(QStringLiteral("secondary/channels")).toList())
+            secondary.channels.push_back(channel.toInt());
+    }
+    secondary.buffer_frames = settings.value(QStringLiteral("secondary/buffer_frames"), 64).toInt();
+    secondary.target_ms = settings.value(QStringLiteral("secondary/target_ms"), 20).toInt();
+    secondary.capacity_ms = settings.value(QStringLiteral("secondary/capacity_ms"), 200).toInt();
+    secondary.maximum_correction_ppm = settings.value(QStringLiteral("secondary/maximum_correction_ppm"), 2000).toInt();
 }
 
 void saveAudio(QSettings& settings, const AudioDevicePreference& value)
@@ -128,6 +143,16 @@ void saveAudio(QSettings& settings, const AudioDevicePreference& value)
     settings.setValue(QStringLiteral("output_channels"), value.outputChannels);
     settings.setValue(QStringLiteral("sample_rate"), value.sampleRate);
     settings.setValue(QStringLiteral("buffer_size"), value.bufferSize);
+    const auto& secondary = value.secondaryInput;
+    settings.setValue(QStringLiteral("secondary/backend"), static_cast<int>(secondary.backend));
+    settings.setValue(QStringLiteral("secondary/device_id"), QString::fromStdString(secondary.device_id));
+    QVariantList secondaryChannels;
+    for (int channel : secondary.channels) secondaryChannels.append(channel);
+    settings.setValue(QStringLiteral("secondary/channels"), secondaryChannels);
+    settings.setValue(QStringLiteral("secondary/buffer_frames"), static_cast<int>(secondary.buffer_frames));
+    settings.setValue(QStringLiteral("secondary/target_ms"), secondary.target_ms);
+    settings.setValue(QStringLiteral("secondary/capacity_ms"), secondary.capacity_ms);
+    settings.setValue(QStringLiteral("secondary/maximum_correction_ppm"), secondary.maximum_correction_ppm);
 }
 
 LocalTuningPreference profileTuning(std::string_view name)

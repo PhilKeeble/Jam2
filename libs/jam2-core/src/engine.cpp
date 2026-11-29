@@ -561,6 +561,7 @@ struct Engine::Impl {
     std::unique_ptr<PitchAnalyzer> pitch_analyzer;
     std::unique_ptr<audio::MonoRingBuffer> playback_ring;
     std::unique_ptr<audio::DeviceStream> stream;
+    std::unique_ptr<audio::SecondaryInputStream> secondary_stream;
     audio::StreamInfo stream_info;
     std::shared_ptr<audio::RecordingCalibrationCapture> recording_calibration;
     FixedQueue<EngineCommand, Engine::kCommandCapacity> commands;
@@ -1245,6 +1246,22 @@ void Engine::start(const EngineConfig& requested)
 
         auto& control = *impl_->control;
         control.input_source_router = impl_->config.input_source_router;
+        if (impl_->config.secondary_input.enabled()) {
+            if (impl_->config.backend != EngineAudioBackend::Device)
+                throw std::runtime_error("Secondary input requires a native primary device");
+            const auto& secondary = impl_->config.secondary_input;
+            if (secondary.backend == audio::SecondaryInputBackend::Wasapi &&
+                secondary.device_id == impl_->config.wasapi.input_endpoint_id)
+                throw std::runtime_error("Primary and secondary input must use different devices");
+            if (secondary.backend == audio::SecondaryInputBackend::Asio && impl_->config.wasapi.output_endpoint_id.empty()) {
+                const auto devices = audio::list_devices();
+                for (const auto& device : devices)
+                    if (device.id == impl_->config.audio_device_id && audio::stable_device_id(device) == secondary.device_id)
+                        throw std::runtime_error("Primary and secondary ASIO inputs must use different drivers");
+            }
+            impl_->secondary_stream = audio::start_secondary_input(secondary, impl_->config.sample_rate);
+            control.secondary_input = &impl_->secondary_stream->buffer();
+        }
         const auto pattern = impl_->config.metronome_pattern;
         control.prepared_source = impl_->prepared_source.get();
         control.metronome_enabled.store(impl_->config.metronome_enabled, std::memory_order_relaxed);
@@ -1349,6 +1366,7 @@ void Engine::start(const EngineConfig& requested)
                 impl_->config.coreaudio);
         }
         impl_->stream_info = impl_->stream != nullptr ? impl_->stream->info() : audio::StreamInfo{};
+        impl_->stream_info.secondary_input = impl_->config.secondary_input;
         const double active_rate = impl_->stream_info.sample_rate;
         if (active_rate > 0.0 &&
             std::abs(active_rate - static_cast<double>(impl_->config.sample_rate)) > 1.0) {
@@ -1361,6 +1379,7 @@ void Engine::start(const EngineConfig& requested)
         impl_->set_lifecycle(EngineLifecycle::Local);
     } catch (...) {
         impl_->stream.reset();
+        impl_->secondary_stream.reset();
         impl_->pitch_analyzer.reset();
         impl_->playback_ring.reset();
         impl_->pitch_ring.reset();
@@ -1417,6 +1436,8 @@ void Engine::join() noexcept
         impl_->control->pitch_analysis_enabled.store(false, std::memory_order_release);
     }
     impl_->stream.reset();
+    impl_->secondary_stream.reset();
+    if (impl_->control) impl_->control->secondary_input = nullptr;
     if (impl_->recording_calibration) impl_->recording_calibration->cancel();
     if (impl_->pitch_analyzer != nullptr) {
         impl_->pitch_analyzer->stop();
@@ -1644,6 +1665,8 @@ EngineSnapshot Engine::snapshot() const noexcept
         result.playback_prefilled = impl_->stream->playback_prefilled();
         result.callback_timing = impl_->stream->callback_timing_stats();
         result.device_status = impl_->stream->status();
+        if (impl_->secondary_stream)
+            result.secondary_input_status = impl_->secondary_stream->buffer().status();
     }
     if (impl_->recorder != nullptr) {
         const auto recording = impl_->recorder->snapshot();

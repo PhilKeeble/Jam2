@@ -967,6 +967,7 @@ bool engine_restart_required(
         active.audio_device_id != requested.audio_device_id ||
         active.wasapi != requested.wasapi ||
         active.coreaudio != requested.coreaudio ||
+        active.secondary_input != requested.secondary_input ||
         active.sample_rate != requested.sample_rate ||
         active.audio_buffer_frames != requested.audio_buffer_frames ||
         active.headless_clock_drift_ppm != requested.headless_clock_drift_ppm ||
@@ -992,6 +993,7 @@ jam2::EngineConfig make_engine_config_impl(const Options& options, bool leader_a
     config.audio_device_id = options.audio_device_id.value_or(-1);
     config.wasapi = options.wasapi;
     config.coreaudio = options.coreaudio;
+    config.secondary_input = options.secondary_input;
     config.sample_rate = options.sample_rate;
     config.audio_buffer_frames = options.headless_audio && options.audio_buffer_size <= 0
         ? static_cast<long>(options.frame_size)

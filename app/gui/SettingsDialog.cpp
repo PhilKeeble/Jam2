@@ -1208,7 +1208,8 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
         settingsNavigation->addItem(title);
         settingsPages->addWidget(page);
     };
-    addSettingsPage(QStringLiteral("Audio"), makeScrollTab(audioContent));
+    auto* audioScroll = makeScrollTab(audioContent);
+    addSettingsPage(QStringLiteral("Audio"), audioScroll);
     addSettingsPage(QStringLiteral("Create Connection"), makeScrollTab(connectionContent));
     addSettingsPage(QStringLiteral("Create Defaults"), makeScrollTab(createContent));
     addSettingsPage(QStringLiteral("Join Defaults"), makeScrollTab(joinContent));
@@ -1513,6 +1514,13 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
         }
     }
 
+    const auto fitAudioWidth = [&dialog, audioScroll, settingsWidth] {
+        jam2::gui::fitAudioDialogToContent(dialog, *audioScroll, settingsWidth);
+    };
+    localControls->setDialogResizeCallback(fitAudioWidth);
+    networkAudio.controls->setDialogResizeCallback(fitAudioWidth);
+    createJamAudio.controls->setDialogResizeCallback(fitAudioWidth);
+    joinJamAudio.controls->setDialogResizeCallback(fitAudioWidth);
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;
 
     UserPreferences updated = preferences_;

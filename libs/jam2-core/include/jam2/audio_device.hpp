@@ -15,6 +15,7 @@
 #include "audio_ring.hpp"
 #include "audio_clock.hpp"
 #include "input_source.hpp"
+#include "secondary_input.hpp"
 #include "metronome.hpp"
 #include "playback_tempo.hpp"
 #include "output_recorder.hpp"
@@ -392,6 +393,7 @@ inline constexpr int kPlaybackReleaseReturnRampMs = 50;
 class RecordingCalibrationCapture;
 
 struct StreamControl {
+    SecondaryInputBuffer* secondary_input = nullptr; // Engine-owned; primary callback is the sole reader.
     std::atomic<bool> metronome_enabled{false};
     std::atomic<bool> metronome_transport_gated{false};
     std::atomic<bool> transport_playback_active{false};
@@ -677,6 +679,7 @@ struct ChannelSelection {
 ChannelSelection automatic_wasapi_channels(const WasapiConfig& config, std::span<const DeviceInfo> devices);
 
 struct StreamInfo {
+    SecondaryInputConfig secondary_input;
     DeviceInfo device;
     double sample_rate = 0.0;
     long buffer_size = 0;

@@ -3141,6 +3141,14 @@ QJsonObject MainWindow::automationPerformanceSnapshot() const
         {QStringLiteral("wasapi_invalid_timestamps"), static_cast<qint64>(engine.device_status.invalid_timestamps)},
         {QStringLiteral("audio_device_failed"), engine.device_status.failed},
         {QStringLiteral("audio_device_error"), static_cast<qint64>(engine.device_status.error)},
+        {QStringLiteral("secondary_input_enabled"), engine.secondary_input_status.enabled},
+        {QStringLiteral("secondary_input_failed"), engine.secondary_input_status.failed},
+        {QStringLiteral("secondary_input_error"), static_cast<qint64>(engine.secondary_input_status.error)},
+        {QStringLiteral("secondary_input_depth_frames"), static_cast<qint64>(engine.secondary_input_status.queued_frames)},
+        {QStringLiteral("secondary_input_correction_ppm"), engine.secondary_input_status.correction_ppm},
+        {QStringLiteral("secondary_input_underrun_frames"), static_cast<qint64>(engine.secondary_input_status.underrun_frames)},
+        {QStringLiteral("secondary_input_overrun_frames"), static_cast<qint64>(engine.secondary_input_status.overrun_frames)},
+        {QStringLiteral("secondary_input_source_age_us"), static_cast<qint64>(engine.secondary_input_status.source_age_us)},
         {QStringLiteral("network_capture_enabled"), engine.network_capture_enabled},
         {QStringLiteral("network_capture_ready"), engine.network_capture_ready},
         {QStringLiteral("network_playback_enabled"), engine.network_playback_enabled},
@@ -4254,6 +4262,7 @@ void MainWindow::showSettingsDialog()
         localInitial.backend != updated.localAudio.backend ||
         localInitial.stableId != updated.localAudio.stableId ||
         localInitial.wasapiInputId != updated.localAudio.wasapiInputId ||
+        localInitial.secondaryInput != updated.localAudio.secondaryInput ||
         localInitial.deviceSetup != updated.localAudio.deviceSetup ||
         localInitial.coreAudioInputId != updated.localAudio.coreAudioInputId ||
         localInitial.sampleRate != updated.localAudio.sampleRate ||
@@ -4498,7 +4507,8 @@ void MainWindow::updateStatsDisplay(const ConnectionDiagnosticsSnapshot* stats)
     diagnosisLabel_->setText(labels.diagnosis);
     if (diagnosticIncomingAudioValue_) {
         const auto device = jam2::gui::audioDeviceRuntimeText(
-            jam2_.engineColdSnapshot().stream, jam2_.engineSnapshot().device_status);
+            jam2_.engineColdSnapshot().stream, jam2_.engineSnapshot().device_status,
+            jam2_.engineSnapshot().secondary_input_status);
         diagnosticIncomingAudioValue_->setText(labels.incomingBreakdown +
             (device.isEmpty() ? QString{} : QStringLiteral("<br><br>") + device));
     }
@@ -9145,6 +9155,13 @@ bool MainWindow::showLaneRecordingDialog(
                     : static_cast<int>(source.secondChannel + 1);
                 name = QStringLiteral("Inputs %1 + %2 (plugin output -> mono)")
                     .arg(firstNumber).arg(secondNumber);
+            }
+            if (sourceOptions.secondary_input.enabled()) {
+                name = QString::fromStdString(jam2::audio::input_channel_label(source.firstChannel,
+                    sourceOptions.channel_selection.input, sourceOptions.secondary_input));
+                if (source.secondChannel != jam2::audio::kNoInputChannel)
+                    name += QStringLiteral(" + ") + QString::fromStdString(jam2::audio::input_channel_label(
+                        source.secondChannel, sourceOptions.channel_selection.input, sourceOptions.secondary_input));
             }
             if (!source.name.isEmpty()) name += QStringLiteral(" - %1").arg(source.name);
             input.inputSources.push_back({name, static_cast<qulonglong>(slot)});
@@ -14420,10 +14437,8 @@ void MainWindow::showAudioInputSources()
 
         const auto options = runtimeOptions();
         const auto inputName = [&options](std::size_t channel) {
-            const int number = channel < options.channel_selection.input.size()
-                ? options.channel_selection.input[channel] + 1
-                : static_cast<int>(channel + 1);
-            return QStringLiteral("Input %1").arg(number);
+            return QString::fromStdString(jam2::audio::input_channel_label(
+                channel, options.channel_selection.input, options.secondary_input));
         };
 
         const auto* current = jam2_.inputSourceRouter();
@@ -14697,10 +14712,8 @@ void MainWindow::showInputPlugins()
         };
         const auto options = runtimeOptions();
         const auto inputName = [&options](std::size_t channel) {
-            const int number = channel < options.channel_selection.input.size()
-                ? options.channel_selection.input[channel] + 1
-                : static_cast<int>(channel + 1);
-            return QStringLiteral("Input %1").arg(number);
+            return QString::fromStdString(jam2::audio::input_channel_label(
+                channel, options.channel_selection.input, options.secondary_input));
         };
 
         const auto* current = jam2_.inputSourceRouter();
@@ -15066,6 +15079,7 @@ Jam2RuntimeOptions MainWindow::runtimeOptions() const
         options.audio_buffer_size = tuning.bufferSize;
     }
     options.profile_name = tuning.profile.toStdString();
+    if (!automationHeadlessAudio_) options.secondary_input = sessionRuntimeDraft_.audio.secondaryInput;
     options.session_profile_name = options.profile_name;
     if (!automationHeadlessAudio_ && sessionRuntimeDraft_.audio.backend == QStringLiteral("WASAPI")) {
         options.wasapi.output_endpoint_id = sessionRuntimeDraft_.audio.stableId.toStdString();

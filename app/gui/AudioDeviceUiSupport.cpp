@@ -14,6 +14,11 @@
 #include <QLineEdit>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QGroupBox>
+#include <QSpinBox>
+#include <QToolButton>
+#include <QScrollArea>
+#include <QTimer>
 
 #include <algorithm>
 #include <stdexcept>
@@ -22,6 +27,7 @@ namespace jam2::gui {
 
 bool audioDeviceUsesInput(const AudioDevicePreference& preference)
 {
+    if (preference.secondaryInput.enabled()) return true;
     if (preference.backend == QStringLiteral("WASAPI")) return !preference.wasapiInputId.isEmpty();
     return preference.backend != QStringLiteral("CoreAudio") ||
         preference.deviceSetup == jam2::audio::AudioDeviceSetup::SingleDevice || !preference.coreAudioInputId.isEmpty();
@@ -121,6 +127,70 @@ AudioDeviceControls::AudioDeviceControls(QFormLayout* form, QComboBox* device,
     if (bufferSize) buffers_.push_back({bufferSize, form_,
         preference.bufferSize > 0 && preference.backend != QStringLiteral("WASAPI") ? preference.bufferSize : 64,
         preference.backend == QStringLiteral("WASAPI")});
+    inputsForm_ = form_;
+    inputPair_ = new QWidget(device->parentWidget());
+    auto* pairLayout = new QHBoxLayout(inputPair_);
+    pairLayout->setContentsMargins(0, 0, 0, 0);
+    auto* primaryBox = new QGroupBox(QStringLiteral("Primary input"), inputPair_);
+    primaryInputForm_ = new QFormLayout(primaryBox);
+    secondaryBox_ = new QGroupBox(QStringLiteral("Secondary input"), inputPair_);
+    pairLayout->addWidget(primaryBox, 1, Qt::AlignTop);
+    pairLayout->addWidget(secondaryBox_, 1, Qt::AlignTop);
+    auto* secondaryForm = new QFormLayout(secondaryBox_);
+    secondaryDriver_ = new QComboBox(secondaryBox_);
+    secondaryDriver_->addItem(QStringLiteral("WASAPI"), static_cast<int>(jam2::audio::SecondaryInputBackend::Wasapi));
+    secondaryDriver_->addItem(QStringLiteral("ASIO"), static_cast<int>(jam2::audio::SecondaryInputBackend::Asio));
+    secondaryDevice_ = new QComboBox(secondaryBox_);
+    secondaryDevice_->setMinimumContentsLength(20);
+    secondaryDevice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    secondaryChannels_ = new QLineEdit(QStringLiteral("1"), secondaryBox_);
+    secondaryBuffer_ = new QComboBox(secondaryBox_);
+    for (auto frames : jam2::audio::kTestBufferSizes) secondaryBuffer_->addItem(QString::number(frames), static_cast<int>(frames));
+    secondaryBuffer_->setCurrentIndex(1);
+    secondaryForm->addRow(QStringLiteral("Driver"), secondaryDriver_);
+    secondaryForm->addRow(QStringLiteral("Device"), secondaryDevice_);
+    secondaryForm->addRow(QStringLiteral("Input channels"), secondaryChannels_);
+    secondaryForm->addRow(QStringLiteral("Buffer size"), secondaryBuffer_);
+    auto* note = new QLabel(QStringLiteral("Secondary Input intended for communication only. Inputs intended for recording should route through your audio interface"), secondaryBox_);
+    note->setWordWrap(true); note->setTextFormat(Qt::PlainText);
+    note->setMinimumWidth(240);
+    secondaryForm->addRow(note);
+    auto* detailsButton = new QToolButton(secondaryBox_);
+    detailsButton->setText(QStringLiteral("Buffer details")); detailsButton->setCheckable(true);
+    auto* details = new QWidget(secondaryBox_);
+    auto* detailsForm = new QFormLayout(details); detailsForm->setContentsMargins(0, 0, 0, 0);
+    const auto makeSpin = [&](int minimum, int maximum, int value) {
+        auto* spin = new QSpinBox(details); spin->setRange(minimum, maximum); spin->setValue(value); return spin;
+    };
+    secondaryTarget_ = makeSpin(1, 500, 20);
+    secondaryCapacity_ = makeSpin(2, 2000, 200);
+    secondaryCorrection_ = makeSpin(0, 5000, 2000);
+    secondaryTarget_->setSuffix(QStringLiteral(" ms")); secondaryCapacity_->setSuffix(QStringLiteral(" ms"));
+    secondaryCorrection_->setSuffix(QStringLiteral(" ppm"));
+    detailsForm->addRow(QStringLiteral("Queue target"), secondaryTarget_);
+    detailsForm->addRow(QStringLiteral("Queue capacity"), secondaryCapacity_);
+    detailsForm->addRow(QStringLiteral("Correction limit"), secondaryCorrection_);
+    secondaryForm->addRow(detailsButton); secondaryForm->addRow(details); details->hide();
+    QObject::connect(detailsButton, &QToolButton::toggled, details, &QWidget::setVisible);
+    auto* remove = new QPushButton(QStringLiteral("Remove secondary input"), secondaryBox_);
+    secondaryForm->addRow(remove);
+    addSecondary_ = new QPushButton(QStringLiteral("+ Add secondary input"), device->parentWidget());
+    int inputRow = 0; form_->getWidgetPosition(inputChannels_, &inputRow, &role);
+    form_->insertRow(inputRow + 1, QString(), addSecondary_);
+    inputPair_->hide();
+    addSecondary_->setVisible(!coreAudioHost);
+    for (const auto& item : {std::pair<QWidget*, QString>{addSecondary_, QStringLiteral("add-secondary-input")},
+        {remove, QStringLiteral("secondary.remove")}, {secondaryDriver_, QStringLiteral("secondary.driver")},
+        {secondaryDevice_, QStringLiteral("secondary.device")}, {secondaryChannels_, QStringLiteral("secondary.input-channels")},
+        {secondaryBuffer_, QStringLiteral("secondary.buffer-size")}, {secondaryTarget_, QStringLiteral("secondary.target-ms")},
+        {secondaryCapacity_, QStringLiteral("secondary.capacity-ms")}, {secondaryCorrection_, QStringLiteral("secondary.correction-ppm")},
+        {detailsButton, QStringLiteral("secondary.details")}, {note, QStringLiteral("secondary.note")}}) {
+        item.first->setObjectName(prefix + QLatin1Char('.') + item.second);
+        registerGuiControl(*item.first, item.first->objectName(), QStringLiteral("application.audio-secondary-input"), GuiControlAvailability::Modal);
+    }
+    QObject::connect(addSecondary_, &QPushButton::clicked, this, [this] { populateSecondary(); setSecondaryVisible(true); });
+    QObject::connect(remove, &QPushButton::clicked, this, [this] { setSecondaryVisible(false); });
+    QObject::connect(secondaryDriver_, &QComboBox::currentIndexChanged, this, [this] { populateSecondary(); });
     applyPreference(preference, selectedId);
     QObject::connect(driver_, &QComboBox::currentIndexChanged, this, [this] { populate({}); });
     QObject::connect(deviceSetup_, &QComboBox::currentIndexChanged, this, [this] { populate({}); });
@@ -156,6 +226,13 @@ AudioDeviceTestRequest AudioDeviceControls::testRequest() const
                 break;
             }
     }
+    if (secondaryVisible_) {
+        request.secondaryDeviceId = -1;
+        const auto backend = secondaryDriver_->currentText();
+        for (const auto& choice : choices_)
+            if (choice.backend == backend && choice.stableId == secondaryDevice_->currentData().toString())
+                request.secondaryDeviceId = choice.id.toInt();
+    }
     return request;
 }
 
@@ -181,6 +258,7 @@ void AudioDeviceControls::applyPreference(const AudioDevicePreference& preferenc
     device_->setPlaceholderText(QStringLiteral("Select an available audio device"));
     inputChannels_->setText(preference.inputChannels); outputChannels_->setText(preference.outputChannels);
     populate(selected);
+    applySecondary(preference.secondaryInput);
 }
 
 void AudioDeviceControls::addBufferControl(QComboBox* buffer, QFormLayout* form)
@@ -192,7 +270,104 @@ void AudioDeviceControls::addBufferControl(QComboBox* buffer, QFormLayout* form)
 
 void AudioDeviceControls::setDevices(QVector<AudioDeviceChoice> choices, const QString& selectedId)
 {
-    choices_ = std::move(choices); populate(selectedId);
+    const auto secondary = secondaryDevice_->currentData().toString();
+    choices_ = std::move(choices); populate(selectedId); populateSecondary(secondary);
+}
+
+void AudioDeviceControls::populateSecondary(const QString& selected)
+{
+    const auto backend = static_cast<jam2::audio::SecondaryInputBackend>(secondaryDriver_->currentData().toInt());
+    const QSignalBlocker blocker(secondaryDevice_);
+    secondaryDevice_->clear();
+    const auto name = backend == jam2::audio::SecondaryInputBackend::Asio ? QStringLiteral("ASIO") : QStringLiteral("WASAPI");
+    for (const auto& choice : choices_)
+        if (choice.backend == name && (name == QStringLiteral("ASIO") || choice.direction == jam2::audio::EndpointDirection::Input))
+            secondaryDevice_->addItem(choice.label, choice.stableId);
+    if (!selected.isEmpty()) {
+        int index = secondaryDevice_->findData(selected);
+        if (index < 0) { secondaryDevice_->addItem(QStringLiteral("Unavailable saved input"), selected); index = secondaryDevice_->count() - 1; }
+        secondaryDevice_->setCurrentIndex(index);
+    }
+    if (auto* layout = qobject_cast<QFormLayout*>(secondaryBox_->layout()))
+        layout->setRowVisible(secondaryBuffer_, backend == jam2::audio::SecondaryInputBackend::Asio);
+}
+
+void AudioDeviceControls::applySecondary(const jam2::audio::SecondaryInputConfig& config)
+{
+    const QSignalBlocker blocker(secondaryDriver_);
+    secondaryDriver_->setCurrentIndex(config.backend == jam2::audio::SecondaryInputBackend::Asio ? 1 : 0);
+    populateSecondary(QString::fromStdString(config.device_id));
+    QStringList channels;
+    for (int channel : config.channels) channels.append(QString::number(channel + 1));
+    secondaryChannels_->setText(channels.join(QLatin1Char(',')));
+    secondaryBuffer_->setCurrentIndex(qMax(0, secondaryBuffer_->findData(static_cast<int>(config.buffer_frames))));
+    secondaryTarget_->setValue(config.target_ms); secondaryCapacity_->setValue(config.capacity_ms);
+    secondaryCorrection_->setValue(config.maximum_correction_ppm);
+    setSecondaryVisible(config.enabled());
+}
+
+void AudioDeviceControls::setSecondaryVisible(bool visible)
+{
+    if (secondaryVisible_ == visible) return;
+    if (visible) {
+        for (QWidget* field : std::array<QWidget*, 7>{driver_, deviceSetup_, device_, input_, inputChannels_, channels_, outputChannels_}) {
+            int row = -1; QFormLayout::ItemRole role{}; form_->getWidgetPosition(field, &row, &role);
+            if (row >= 0) movedInputRows_.push_back({row, form_->labelForField(field), field});
+        }
+        std::sort(movedInputRows_.begin(), movedInputRows_.end(), [](const auto& a, const auto& b) { return a.row < b.row; });
+        for (const auto& row : movedInputRows_) {
+            const auto taken = form_->takeRow(row.field);
+            delete taken.labelItem; delete taken.fieldItem;
+            primaryInputForm_->addRow(row.label, row.field);
+        }
+        form_->insertRow(movedInputRows_.front().row, inputPair_);
+        inputsForm_ = primaryInputForm_;
+    } else {
+        const auto pairRow = form_->takeRow(inputPair_);
+        delete pairRow.labelItem; delete pairRow.fieldItem;
+        for (const auto& row : movedInputRows_) {
+            const auto taken = primaryInputForm_->takeRow(row.field);
+            delete taken.labelItem; delete taken.fieldItem;
+            form_->insertRow(row.row, row.label, row.field);
+        }
+        movedInputRows_.clear(); inputsForm_ = form_;
+    }
+    secondaryVisible_ = visible;
+    inputPair_->setVisible(visible); addSecondary_->setVisible(!visible);
+    updateView();
+    // Let reparenting and visibility changes propagate through the form before
+    // measuring it. A scroll area's cached sizeHint is not the content width.
+    QTimer::singleShot(0, this, [this] {
+        if (resizeDialog_) {
+            resizeDialog_();
+        } else if (auto* window = qobject_cast<QDialog*>(device_->window()); window && window->isVisible()) {
+            if (window->layout()) { window->layout()->invalidate(); window->layout()->activate(); }
+            window->adjustSize();
+        }
+    });
+}
+
+void AudioDeviceControls::setDialogResizeCallback(std::function<void()> callback)
+{
+    resizeDialog_ = std::move(callback);
+    // Saved secondary inputs need the same fit after the dialog first opens.
+    QTimer::singleShot(0, this, [this] { if (resizeDialog_) resizeDialog_(); });
+}
+
+void fitAudioDialogToContent(QDialog& dialog, QScrollArea& scroll, int normalWidth)
+{
+    auto* content = scroll.widget();
+    if (!content || !dialog.isVisible()) return;
+    const auto layouts = content->findChildren<QLayout*>();
+    for (auto it = layouts.crbegin(); it != layouts.crend(); ++it) {
+        (*it)->invalidate();
+        (*it)->activate();
+    }
+    if (content->layout()) { content->layout()->invalidate(); content->layout()->activate(); }
+    if (dialog.layout()) dialog.layout()->activate();
+    const int chromeWidth = dialog.width() - scroll.viewport()->width();
+    const int width = qMax(normalWidth, content->minimumSizeHint().width() + chromeWidth);
+    if (dialog.width() != width) dialog.resize(width, dialog.height());
 }
 
 void AudioDeviceControls::populate(const QString& selectedId)
@@ -254,12 +429,12 @@ void AudioDeviceControls::updateView()
         buffer.form->setRowVisible(bufferSize_, !wasapi);
     }
     form_->setRowVisible(noDuplexWarning_, coreaudio && !separate && device_->count() == 0);
-    form_->setRowVisible(driver_, !coreaudio);
-    form_->setRowVisible(deviceSetup_, coreaudio);
-    form_->setRowVisible(input_, wasapi || separate); form_->setRowVisible(channels_, wasapi);
-    form_->setRowVisible(inputChannels_, !wasapi && (!separate || !input_->currentData().toString().isEmpty()));
-    form_->setRowVisible(outputChannels_, !wasapi);
-    if (auto* label = qobject_cast<QLabel*>(form_->labelForField(device_)))
+    inputsForm_->setRowVisible(driver_, !coreaudio);
+    inputsForm_->setRowVisible(deviceSetup_, coreaudio);
+    inputsForm_->setRowVisible(input_, wasapi || separate); inputsForm_->setRowVisible(channels_, wasapi);
+    inputsForm_->setRowVisible(inputChannels_, !wasapi && (!separate || !input_->currentData().toString().isEmpty()));
+    inputsForm_->setRowVisible(outputChannels_, !wasapi);
+    if (auto* label = qobject_cast<QLabel*>(inputsForm_->labelForField(device_)))
         label->setText(wasapi || separate ? QStringLiteral("Output device") : QStringLiteral("Device"));
     std::size_t inputs = 0, outputs = 0;
     for (const auto& choice : choices_) {
@@ -273,6 +448,20 @@ void AudioDeviceControls::updateView()
 
 AudioDevicePreference AudioDeviceControls::preference(AudioDevicePreference original) const
 {
+    original.secondaryInput = {};
+    if (secondaryVisible_) {
+        auto& secondary = original.secondaryInput;
+        secondary.backend = static_cast<jam2::audio::SecondaryInputBackend>(secondaryDriver_->currentData().toInt());
+        secondary.device_id = secondaryDevice_->currentData().toString().toStdString();
+        secondary.channels.clear();
+        for (const auto& token : secondaryChannels_->text().split(QLatin1Char(','))) {
+            bool valid = false; const int channel = token.trimmed().toInt(&valid);
+            secondary.channels.push_back(valid && channel > 0 && channel <= 1024 ? channel - 1 : -1);
+        }
+        secondary.buffer_frames = secondaryBuffer_->currentData().toInt();
+        secondary.target_ms = secondaryTarget_->value(); secondary.capacity_ms = secondaryCapacity_->value();
+        secondary.maximum_correction_ppm = secondaryCorrection_->value();
+    }
     original.inputChannels = inputChannels_->text().trimmed();
     original.outputChannels = outputChannels_->text().trimmed();
     original.backend = driver_->currentData().toString();
@@ -399,13 +588,21 @@ AudioDeviceTestReport testAudioDeviceSelection(const AudioDeviceTestRequest& req
         if (request.inputDeviceId) inspect(*request.inputDeviceId, QStringLiteral("Input device"));
         else sections.append(QStringLiteral("Input device: None"));
     }
+    if (request.secondaryDeviceId) inspect(*request.secondaryDeviceId, QStringLiteral("Secondary input device"));
     report.text = sections.join(QStringLiteral("\n\n"));
     return report;
 }
 
 QString audioDeviceRuntimeText(const jam2::audio::StreamInfo& stream,
-    const jam2::audio::DeviceStreamStatus& status)
+    const jam2::audio::DeviceStreamStatus& status, const jam2::audio::SecondaryInputStatus& secondary)
 {
+    const QString secondaryText = secondary.enabled ? QStringLiteral(
+        "<br><b>Secondary input</b> | Queue %1 frames (target %2, capacity %3) | Correction %4 ppm<br>"
+        "Source age %5 us | Callbacks %6 | Underrun/overrun %7/%8 frames | Discontinuities %9 | Failed %10 | Error %11")
+        .arg(secondary.queued_frames).arg(secondary.target_frames).arg(secondary.capacity_frames)
+        .arg(secondary.correction_ppm).arg(secondary.source_age_us).arg(secondary.callbacks)
+        .arg(secondary.underrun_frames).arg(secondary.overrun_frames).arg(secondary.discontinuities)
+        .arg(secondary.failed ? QStringLiteral("yes") : QStringLiteral("no")).arg(secondary.error) : QString{};
     if (stream.device.backend == "CoreAudio") {
         return QStringLiteral("<b>CoreAudio</b><br>Input: %1 | Output: %2<br>"
             "Private aggregate: %3 | Clock: output | Input drift correction: %4<br>"
@@ -417,7 +614,7 @@ QString audioDeviceRuntimeText(const jam2::audio::StreamInfo& stream,
             .arg(stream.sample_rate, 0, 'f', 0).arg(stream.buffer_size)
             .arg(stream.input_latency_frames).arg(stream.output_latency_frames);
     }
-    if (stream.device.backend != "WASAPI") return {};
+    if (stream.device.backend != "WASAPI") return secondaryText;
     return QStringLiteral("<b>WASAPI shared</b><br>Input: %1 | Output: %2<br>"
         "Jam %3 Hz | Windows input/output %4/%5 Hz<br>"
         "Input/output periods %6/%7 frames | Endpoint capacities %8/%9 frames<br>"
@@ -435,7 +632,7 @@ QString audioDeviceRuntimeText(const jam2::audio::StreamInfo& stream,
         .arg(status.render_padding_frames).arg(status.capture_underrun_frames).arg(status.capture_overrun_frames)
         .arg(status.capture_discontinuities).arg(status.invalid_timestamps)
         .arg(stream.low_latency_shared ? QStringLiteral("yes") : QStringLiteral("no"))
-        .arg(stream.shared_fallback_error);
+        .arg(stream.shared_fallback_error) + secondaryText;
 }
 
 void showAudioDeviceTestMessage(QWidget* parent, const QString& text)

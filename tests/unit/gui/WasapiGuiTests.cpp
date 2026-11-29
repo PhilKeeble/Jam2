@@ -17,8 +17,13 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QSpinBox>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QGroupBox>
 
 #include <iostream>
+#include <array>
 #include <stdexcept>
 
 namespace {
@@ -131,6 +136,190 @@ void startup() {
     require(unplugged.state().selectedDeviceId.isEmpty(), "an unavailable saved endpoint must not silently select another output");
 }
 
+void requirePrimaryOutputPlacement(QDialog& dialog, const QString& prefix) {
+    auto* input = control<QLineEdit>(&dialog, prefix + QStringLiteral("input-channels"));
+    auto* output = control<QLineEdit>(&dialog, prefix + QStringLiteral("output-channels"));
+    auto* primary = qobject_cast<QGroupBox*>(input->parentWidget());
+    require(primary && primary->title() == QStringLiteral("Primary input") && output->parentWidget() == primary,
+        "output channels must belong to the primary device box when secondary is present");
+    auto* form = qobject_cast<QFormLayout*>(primary->layout());
+    auto* caption = form ? qobject_cast<QLabel*>(form->labelForField(output)) : nullptr;
+    require(caption && caption->text() == QStringLiteral("Output channels"),
+        "output channels and their caption must move together into the primary device form");
+}
+
+void secondary_inputs() {
+    const QString prefix = QStringLiteral("application.local-engine.");
+    LocalEngineDialogState initial; initial.selectedDeviceId = QStringLiteral("0");
+    initial.audio.backend = QStringLiteral("ASIO"); initial.audio.stableId = QStringLiteral("asio-id");
+    initial.inputChannels = QStringLiteral("1"); initial.outputChannels = QStringLiteral("1,2");
+    SessionAudioDeviceList list{audioDeviceChoices(devices()), QStringLiteral("0")};
+    int tested = 0;
+    LocalEngineDialog dialog(initial, list, {[&](const AudioDeviceTestRequest& request, QPushButton*, QWidget*) {
+        require(request.outputDeviceId == 0 && request.secondaryDeviceId == 3,
+            "real Test Device action must dispatch the secondary capture device"); ++tested;
+    }});
+    dialog.show(); QApplication::processEvents();
+    auto* add = control<QPushButton>(&dialog, prefix + QStringLiteral("add-secondary-input"));
+    const auto singleDeviceSize = dialog.size();
+    auto* outputChannels = control<QLineEdit>(&dialog, prefix + QStringLiteral("output-channels"));
+    auto* originalOutputParent = outputChannels->parentWidget();
+    require(add->isVisible() && !dialog.state().audio.secondaryInput.enabled(), "secondary must be opt-in");
+    add->click(); QApplication::processEvents();
+    require(dialog.width() > singleDeviceSize.width(), "Local Audio must automatically widen for the secondary input");
+    auto* secondaryDevice = control<QComboBox>(&dialog, prefix + QStringLiteral("secondary.device"));
+    require(!add->isVisible() && secondaryDevice->isVisible() && secondaryDevice->count() == 1,
+        "adding secondary must show an independent box with capture-only WASAPI choices");
+    auto* primaryDevice = control<QComboBox>(&dialog, prefix + QStringLiteral("device"));
+    requirePrimaryOutputPlacement(dialog, prefix);
+    outputChannels->setText(QStringLiteral("2,1"));
+    require(dialog.state().audio.outputChannels == QStringLiteral("2,1"),
+        "editing output channels in the primary box must update the real typed dialog state");
+    auto* primaryDriver = control<QComboBox>(&dialog, prefix + QStringLiteral("driver"));
+    primaryDriver->setCurrentIndex(primaryDriver->findData(QStringLiteral("WASAPI")));
+    auto* primaryForm = qobject_cast<QFormLayout*>(outputChannels->parentWidget()->layout());
+    require(outputChannels->isHidden() && primaryForm->labelForField(outputChannels)->isHidden(),
+        "automatic WASAPI output must hide both the relocated editor and its caption");
+    primaryDriver->setCurrentIndex(primaryDriver->findData(QStringLiteral("ASIO")));
+    require(outputChannels->isVisible(), "returning to ASIO must show output channels inside the primary box");
+    require(primaryDevice->isVisible() && primaryDevice->currentData() == QStringLiteral("0"),
+        "primary selection must survive layout expansion");
+    require(control<QLabel>(&dialog, prefix + QStringLiteral("secondary.note"))->text() ==
+        QStringLiteral("Secondary Input intended for communication only. Inputs intended for recording should route through your audio interface"),
+        "secondary communication note must match requested text");
+    control<QLineEdit>(&dialog, prefix + QStringLiteral("secondary.input-channels"))->setText(QStringLiteral("2,1"));
+    control<QPushButton>(&dialog, prefix + QStringLiteral("test-device"))->click();
+    auto state = dialog.state();
+    require(tested == 1 && state.audio.secondaryInput.backend == jam2::audio::SecondaryInputBackend::Wasapi &&
+        state.audio.secondaryInput.device_id == "usb-microphone-id" && state.audio.secondaryInput.channels == std::vector<int>({1, 0}),
+        "secondary selectors must produce typed device/channel configuration");
+    control<QComboBox>(&dialog, prefix + QStringLiteral("secondary.driver"))->setCurrentIndex(1);
+    require(secondaryDevice->currentData() == QStringLiteral("asio-id") &&
+        control<QComboBox>(&dialog, prefix + QStringLiteral("secondary.buffer-size"))->isVisible(),
+        "secondary ASIO selector must offer independent drivers and buffer size");
+    control<QPushButton>(&dialog, prefix + QStringLiteral("secondary.remove"))->click(); QApplication::processEvents();
+    require(dialog.size() == singleDeviceSize, "Local Audio must restore its original fixed size when secondary is removed");
+    require(outputChannels->parentWidget() == originalOutputParent && outputChannels->isVisible() &&
+        dialog.state().audio.outputChannels == QStringLiteral("2,1"),
+        "removing secondary must restore the original output control and preserve its channel selection");
+    require(add->isVisible() && !secondaryDevice->isVisible() && primaryDevice->isVisible() &&
+        primaryDevice->currentData() == QStringLiteral("0") && !dialog.state().audio.secondaryInput.enabled(),
+        "removing secondary must restore the original primary controls and typed disabled state");
+    add->click(); QApplication::processEvents();
+    requirePrimaryOutputPlacement(dialog, prefix);
+    require(primaryDevice->isVisible() && secondaryDevice->isVisible(), "secondary layout must support repeated add/remove");
+    initial.audio.secondaryInput = state.audio.secondaryInput;
+    initial.audio.secondaryInput.target_ms = 25;
+    LocalEngineDialog restored(initial, list, {}); restored.show(); QApplication::processEvents();
+    requirePrimaryOutputPlacement(restored, prefix);
+    require(restored.state().audio.secondaryInput == initial.audio.secondaryInput &&
+        control<QSpinBox>(&restored, prefix + QStringLiteral("secondary.target-ms"))->value() == 25,
+        "saved secondary topology and explicit queue tuning must restore");
+    StartJamDialogState create; create.audio = initial.audio; create.selectedDeviceId = QStringLiteral("0");
+    StartJamDialog creator(create, list, {});
+    JoinJamDialogState join; join.audio = initial.audio; join.selectedDeviceId = QStringLiteral("0");
+    JoinJamDialog listener(join, list, {});
+    require(creator.state().audio.secondaryInput == initial.audio.secondaryInput && listener.state().audio.secondaryInput == initial.audio.secondaryInput,
+        "Create and Join must preserve the same secondary input configuration");
+    QTemporaryDir directory; QString error;
+    require(directory.isValid() && UserPreferencesStore::setFilePathForTesting(directory.filePath(QStringLiteral("secondary.ini")), error), "secondary preferences destination");
+    UserPreferences preferences; preferences.localAudio = initial.audio;
+    require(UserPreferencesStore::saveChecked(preferences) && UserPreferencesStore::load().localAudio.secondaryInput == initial.audio.secondaryInput,
+        "secondary backend, stable ID, channels and queue controls must survive persistence");
+    const auto preview = qEnvironmentVariable("JAM2_SECONDARY_UI_PREVIEW");
+    if (!preview.isEmpty()) require(dialog.grab().save(preview), "save optional expanded-dialog preview");
+}
+
+void settleDialogLayouts() {
+    for (int turn = 0; turn < 4; ++turn) {
+        QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QApplication::processEvents();
+    }
+}
+
+void requireContentFits(QDialog& dialog, QScrollArea& scroll) {
+    require(scroll.widget()->width() <= scroll.viewport()->width() &&
+        scroll.horizontalScrollBar()->maximum() == 0 && !scroll.horizontalScrollBar()->isVisible(),
+        "audio content must fit the expanded dialog without horizontal scrolling");
+    for (auto* field : dialog.findChildren<QComboBox*>()) {
+        if (!field->isVisible() || !field->objectName().endsWith(QStringLiteral("secondary.device"))) continue;
+        const auto position = field->mapTo(scroll.viewport(), QPoint{});
+        require(position.x() >= 0 && position.x() + field->width() <= scroll.viewport()->width(),
+            "the secondary selector must be fully inside the horizontal viewport");
+    }
+}
+
+void secondary_dialog_widths() {
+    AudioDevicePreference audio; audio.backend = QStringLiteral("ASIO"); audio.stableId = QStringLiteral("asio-id");
+    const SessionAudioDeviceList list{audioDeviceChoices(devices()), QStringLiteral("0")};
+    StartJamDialogState create; create.audio = audio; create.selectedDeviceId = QStringLiteral("0");
+    JoinJamDialogState join; join.audio = audio; join.selectedDeviceId = QStringLiteral("0");
+    StartJamDialog creator(create, list, {});
+    JoinJamDialog listener(join, list, {});
+    for (QDialog* dialog : std::array<QDialog*, 2>{&creator, &listener}) {
+        dialog->show(); settleDialogLayouts();
+        auto* scroll = dialog->findChild<QScrollArea*>(); require(scroll, "startup dialog scroll area required");
+        const auto original = dialog->size();
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            control<QPushButton>(dialog, QStringLiteral("session.dialog.add-secondary-input"))->click();
+            settleDialogLayouts();
+            require(dialog->width() > original.width() && dialog->height() == original.height(),
+                "adding secondary must automatically widen the startup dialog and preserve its height");
+            requireContentFits(*dialog, *scroll);
+            requirePrimaryOutputPlacement(*dialog, QStringLiteral("session.dialog."));
+            const auto preview = qEnvironmentVariable("JAM2_SECONDARY_UI_PREVIEW");
+            if (cycle == 0 && !preview.isEmpty())
+                require(dialog->grab().save(preview + (dialog == &creator ? QStringLiteral("-create.png") : QStringLiteral("-join.png"))),
+                    "save expanded startup dialog preview");
+            control<QPushButton>(dialog, QStringLiteral("session.dialog.secondary.remove"))->click();
+            settleDialogLayouts();
+            require(dialog->size() == original, "removing secondary must restore the startup dialog's original size without width creep");
+            requireContentFits(*dialog, *scroll);
+        }
+        dialog->hide();
+    }
+    create.audio.secondaryInput.backend = jam2::audio::SecondaryInputBackend::Wasapi;
+    create.audio.secondaryInput.device_id = "usb-microphone-id";
+    StartJamDialog restored(create, list, {}); restored.show(); settleDialogLayouts();
+    requirePrimaryOutputPlacement(restored, QStringLiteral("session.dialog."));
+    requireContentFits(restored, *restored.findChild<QScrollArea*>());
+    require(restored.width() > creator.width(), "saved secondary input must open at the expanded width");
+    restored.hide();
+
+    SettingsDialogInput settings; settings.devices = devices(); settings.localAudio = audio;
+    settings.preferences.localAudio = audio; settings.preferences.networkAudio = audio;
+    bool checked = false;
+    QTimer::singleShot(0, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        try {
+            settleDialogLayouts();
+            QScrollArea* scroll = nullptr;
+            for (auto* candidate : dialog->findChildren<QScrollArea*>()) if (candidate->isVisible()) { scroll = candidate; break; }
+            require(scroll, "visible Settings audio scroll area required");
+            const auto original = dialog->size();
+            const QString local = QStringLiteral("application.settings-dialog.audio.local.");
+            const QString network = QStringLiteral("application.settings-dialog.audio.network.");
+            for (int cycle = 0; cycle < 2; ++cycle) {
+                control<QPushButton>(dialog, local + QStringLiteral("add-secondary-input"))->click(); settleDialogLayouts();
+                requirePrimaryOutputPlacement(*dialog, local);
+                require(dialog->width() >= original.width() && dialog->height() == original.height(),
+                    "secondary changes must not shrink the Settings dialog or change its height");
+                requireContentFits(*dialog, *scroll);
+                control<QPushButton>(dialog, network + QStringLiteral("add-secondary-input"))->click(); settleDialogLayouts();
+                requirePrimaryOutputPlacement(*dialog, network);
+                requireContentFits(*dialog, *scroll);
+                control<QPushButton>(dialog, local + QStringLiteral("secondary.remove"))->click(); settleDialogLayouts();
+                requireContentFits(*dialog, *scroll);
+                control<QPushButton>(dialog, network + QStringLiteral("secondary.remove"))->click(); settleDialogLayouts();
+                require(dialog->size() == original, "removing both Settings secondary inputs must restore the original dialog size");
+            }
+            checked = true; dialog->reject();
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; dialog->reject(); }
+    });
+    require(!SettingsDialog::run(settings, {}) && checked, "real Settings modal must resize its audio page and cancel cleanly");
+}
+
 void settings_and_persistence() {
     QTemporaryDir directory; require(directory.isValid(), "temporary preferences directory required");
     QString error;
@@ -138,6 +327,8 @@ void settings_and_persistence() {
         "test preference destination required");
     SettingsDialogInput initial;
     initial.devices = devices(); initial.localAudio = wasapiPreference();
+    initial.localAudio.secondaryInput.backend = jam2::audio::SecondaryInputBackend::Asio;
+    initial.localAudio.secondaryInput.device_id = "asio-id";
     initial.preferences.localAudio = initial.localAudio;
     initial.preferences.networkAudio = initial.localAudio;
     auto savedInput = initial;
@@ -146,10 +337,13 @@ void settings_and_persistence() {
     callbacks.applyLocalAudio = [&](const AudioDevicePreference& value, const QString& id, QWidget*) {
         require(value.backend == QStringLiteral("WASAPI") && value.wasapiInputId.isEmpty() && id == QStringLiteral("2"),
             "Settings Apply Audio must dispatch typed output and optional input");
+        require(value.secondaryInput == initial.localAudio.secondaryInput,
+            "Settings Apply Audio must dispatch the independent secondary configuration");
         ++applied; return true;
     };
     callbacks.testDevice = [&](const AudioDeviceTestRequest& request, QPushButton* button, QWidget* parent) {
-        require(request.outputDeviceId == 2 && !request.inputDeviceId && request.separate, "Settings Test Device must select the displayed output");
+        require(request.outputDeviceId == 2 && !request.inputDeviceId && request.separate && request.secondaryDeviceId == 0,
+            "Settings Test Device must select the displayed output and secondary input");
         button->setEnabled(false);
         QTimer::singleShot(0, parent, [button] { button->setEnabled(true); });
         ++tested;
@@ -187,6 +381,8 @@ void settings_and_persistence() {
     require(loaded.localAudio.backend == QStringLiteral("WASAPI") && loaded.localAudio.wasapiInputId.isEmpty() &&
         loaded.localAudio.stableId == QStringLiteral("surround-id") &&
         loaded.networkAudio.wasapiInputId == QStringLiteral("usb-microphone-id"), "WASAPI endpoint IDs must survive persistence");
+    require(loaded.localAudio.secondaryInput == initial.localAudio.secondaryInput,
+        "Settings Save must retain the secondary device alongside primary preferences");
     QTimer::singleShot(0, [] {
         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
             control<QComboBox>(dialog, QStringLiteral("application.settings-dialog.audio.local.input-device"))->setCurrentIndex(0);
@@ -236,7 +432,7 @@ void settings_and_persistence() {
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     installJam2Style();
-    try { startup(); settings_and_persistence(); }
+    try { startup(); secondary_inputs(); secondary_dialog_widths(); settings_and_persistence(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "WASAPI startup, Settings actions and preferences passed\n";
 }

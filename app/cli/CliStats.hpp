@@ -565,6 +565,7 @@ public:
         std::size_t playback_ring_readable = 0;
         jam2::audio::CallbackTimingStats callback_timing;
         jam2::audio::DeviceStreamStatus device_status;
+        jam2::audio::SecondaryInputStatus secondary_input_status;
         double input_peak = 0.0;
         double send_peak = 0.0;
         double monitor_peak = 0.0;
@@ -784,7 +785,8 @@ public:
                 "receive_socket_packets,receive_socket_packets_max,receive_packet_budget_yields,"
                 "receive_service_budget_yields,receive_work_packet_limit,receive_service_limit_us,"
                 "telemetry_service_samples,telemetry_service_sum_us,telemetry_service_max_us,"
-                "mix_delivery_gap_hold_us,mix_rebuffer_required_episodes,mix_rebuffer_window_us,mix_rebuffer_window_episode_count,mix_rebuffer_events,mix_rebuffer_cancellations,mix_rebuffer_goal_frames\n";
+                "mix_delivery_gap_hold_us,mix_rebuffer_required_episodes,mix_rebuffer_window_us,mix_rebuffer_window_episode_count,mix_rebuffer_events,mix_rebuffer_cancellations,mix_rebuffer_goal_frames,"
+                "secondary_input_enabled,secondary_input_failed,secondary_input_error,secondary_input_depth_frames,secondary_input_target_frames,secondary_input_capacity_frames,secondary_input_correction_ppm,secondary_input_source_age_us,secondary_input_callbacks,secondary_input_underrun_frames,secondary_input_overrun_frames,secondary_input_discontinuities\n";
     }
 
     explicit operator bool() const { return out_.is_open(); }
@@ -1385,6 +1387,12 @@ public:
              << ',' << stats.mix_rebuffer_events
              << ',' << stats.mix_rebuffer_cancellations
              << ',' << stats.mix_rebuffer_goal_frames;
+        const auto& secondary = audio.secondary_input_status;
+        out_ << ',' << (secondary.enabled ? "yes" : "no") << ',' << (secondary.failed ? "yes" : "no")
+             << ',' << secondary.error << ',' << secondary.queued_frames << ',' << secondary.target_frames
+             << ',' << secondary.capacity_frames << ',' << secondary.correction_ppm << ',' << secondary.source_age_us
+             << ',' << secondary.callbacks << ',' << secondary.underrun_frames << ',' << secondary.overrun_frames
+             << ',' << secondary.discontinuities;
         out_ << '\n';
         if (row_type == "final") {
             out_.flush();
@@ -1961,6 +1969,12 @@ public:
         set(558, stats.mix_rebuffer_events);
         set(559, stats.mix_rebuffer_cancellations);
         set(560, stats.mix_rebuffer_goal_frames);
+        const auto& secondary = audio.secondary_input_status;
+        set(561, secondary.enabled ? "yes" : "no"); set(562, secondary.failed ? "yes" : "no");
+        set(563, secondary.error); set(564, secondary.queued_frames); set(565, secondary.target_frames);
+        set(566, secondary.capacity_frames); set(567, secondary.correction_ppm); set(568, secondary.source_age_us);
+        set(569, secondary.callbacks); set(570, secondary.underrun_frames); set(571, secondary.overrun_frames);
+        set(572, secondary.discontinuities);
         periodic_row_.clear();
         periodic_row_.reserve(8192);
         for (std::size_t i = 0; i < fields.size(); ++i) {
@@ -1975,7 +1989,7 @@ private:
     Context context_;
     std::filesystem::path path_;
     std::ofstream out_;
-    std::array<std::string, 561> periodic_fields_;
+    std::array<std::string, 573> periodic_fields_;
     std::string periodic_row_;
 };
 

@@ -602,6 +602,7 @@ StartJamDialog::StartJamDialog(
     connect(name_, &QLineEdit::textChanged, this, validateName);
     validateName();
     updateConnectionStrategy();
+    audioControls_->setDialogResizeCallback([this, scroll] { fitAudioDialogToContent(*this, *scroll, 760); });
 }
 
 StartJamDialogState StartJamDialog::state() const
@@ -937,6 +938,7 @@ JoinJamDialog::JoinJamDialog(
     const auto validateName = [this,join] { join->setEnabled(jam2::application::PeerName::fromInput(name_->text()).has_value()); };
     connect(name_, &QLineEdit::textChanged, this, validateName);
     validateName();
+    audioControls_->setDialogResizeCallback([this, scroll] { fitAudioDialogToContent(*this, *scroll, 680); });
 }
 
 JoinJamDialogState JoinJamDialog::state() const

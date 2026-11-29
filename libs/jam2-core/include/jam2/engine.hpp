@@ -84,6 +84,7 @@ struct EngineConfig {
     int audio_device_id = -1;
     audio::WasapiConfig wasapi;
     audio::CoreAudioConfig coreaudio;
+    audio::SecondaryInputConfig secondary_input;
     int sample_rate = 48000;
     long audio_buffer_frames = 0;
     int headless_clock_drift_ppm = 0;
@@ -305,6 +306,7 @@ struct EngineSnapshot {
     audio::RingStats playback_ring;
     audio::CallbackTimingStats callback_timing;
     audio::DeviceStreamStatus device_status;
+    audio::SecondaryInputStatus secondary_input_status;
     bool network_capture_enabled = false;
     bool network_capture_ready = false;
     std::uint64_t network_capture_generation = 0;

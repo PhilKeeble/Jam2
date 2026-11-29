@@ -192,6 +192,81 @@ struct EndpointStream {
     }
 };
 
+class WasapiSecondaryInput final : public SecondaryInputStream {
+public:
+    WasapiSecondaryInput(const SecondaryInputConfig& config, int rate)
+        : SecondaryInputStream(config, rate), config_(config), rate_(rate) {}
+    ~WasapiSecondaryInput() override {
+        if (worker_.joinable()) { (void)SetEvent(stop_.get()); worker_.join(); }
+    }
+    void start() {
+        std::promise<void> initialized; auto ready = initialized.get_future();
+        worker_ = std::thread([this, initialized = std::move(initialized)]() mutable noexcept {
+            bool published = false;
+            try { run(initialized, published); }
+            catch (const WasapiError& error) {
+                buffer_.fail(error.code);
+                if (!published) initialized.set_exception(std::current_exception());
+            } catch (...) {
+                buffer_.fail(E_FAIL);
+                if (!published) initialized.set_exception(std::current_exception());
+            }
+        });
+        ready.get();
+    }
+private:
+    void run(std::promise<void>& initialized, bool& published) {
+        ComApartment apartment;
+        EndpointStream input; input.open(config_.device_id, eCapture, rate_);
+        for (int channel : config_.channels)
+            if (static_cast<std::size_t>(channel) >= input.format.channels)
+                throw std::runtime_error("Secondary WASAPI input channel is out of range");
+        ComPtr<IAudioCaptureClient> capture;
+        check(input.client->GetService(IID_PPV_ARGS(&capture)), "Open secondary Windows audio capture");
+        std::vector<std::int32_t> samples(input.capacity * config_.channels.size());
+        std::vector<const std::int32_t*> pointers(config_.channels.size());
+        for (std::size_t i = 0; i < pointers.size(); ++i) pointers[i] = samples.data() + i * input.capacity;
+        struct Scheduling {
+            DWORD index = 0; HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &index);
+            ~Scheduling() { if (task) AvRevertMmThreadCharacteristics(task); }
+        } scheduling;
+        check(input.client->Start(), "Start secondary Windows audio capture"); input.started = true;
+        initialized.set_value(); published = true;
+        HANDLE events[]{stop_.get(), input.event.get()};
+        for (;;) {
+            const auto waited = WaitForMultipleObjects(2, events, FALSE, 2000);
+            if (waited == WAIT_OBJECT_0) return;
+            if (waited == WAIT_FAILED) { buffer_.fail(HRESULT_FROM_WIN32(GetLastError())); return; }
+            if (waited != WAIT_OBJECT_0 + 1) { buffer_.fail(AUDCLNT_E_DEVICE_INVALIDATED); return; }
+            for (UINT32 serviced = 0; serviced <= input.capacity; ++serviced) {
+                UINT32 packet = 0;
+                auto hr = capture->GetNextPacketSize(&packet);
+                if (FAILED(hr)) { buffer_.fail(hr); return; }
+                if (!packet) break;
+                BYTE* data = nullptr; UINT32 frames = 0; DWORD flags = 0; UINT64 position = 0, time = 0;
+                hr = capture->GetBuffer(&data, &frames, &flags, &position, &time);
+                if (FAILED(hr)) { buffer_.fail(hr); return; }
+                if (frames > input.capacity) {
+                    (void)capture->ReleaseBuffer(frames); buffer_.fail(E_UNEXPECTED); return;
+                }
+                const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || !data;
+                for (std::size_t channel = 0; channel < pointers.size(); ++channel)
+                    for (std::size_t frame = 0; frame < frames; ++frame)
+                        samples[channel * input.capacity + frame] = silent ? 0 : wasapi::decode_sample(data +
+                            frame * input.format.frame_bytes() + config_.channels[channel] * input.format.bytes_per_sample(), input.format);
+                buffer_.push(pointers, frames, (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) ? 0 : time / 10,
+                    (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0);
+                hr = capture->ReleaseBuffer(frames);
+                if (FAILED(hr)) { buffer_.fail(hr); return; }
+            }
+        }
+    }
+    SecondaryInputConfig config_;
+    int rate_;
+    Handle stop_ = event_handle();
+    std::thread worker_;
+};
+
 class WasapiDeviceStream final : public DeviceStream {
 public:
     WasapiDeviceStream(int id, int rate, long quantum, WasapiConfig config,
@@ -404,6 +479,12 @@ private:
     std::atomic<std::size_t> queued_{0}, padding_{0}; std::atomic<int> correction_{0};
 };
 } // namespace
+
+std::unique_ptr<SecondaryInputStream> start_wasapi_secondary_input(const SecondaryInputConfig& config, int rate) {
+    auto stream = std::make_unique<WasapiSecondaryInput>(config, rate);
+    stream->start();
+    return stream;
+}
 
 void append_wasapi_devices(std::vector<DeviceInfo>& devices) {
     ComApartment apartment; auto source = enumerator();

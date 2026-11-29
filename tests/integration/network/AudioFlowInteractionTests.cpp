@@ -1530,10 +1530,12 @@ public:
     jam2::audio::StreamControl control;
     jam2::audio::device_processing::DuplexProcessingState processing;
     jam2::audio::wasapi::CaptureBuffer bridge;
+    std::unique_ptr<jam2::audio::SecondaryInputBuffer> secondary;
+    std::unique_ptr<jam2::audio::InputSourceRouter> sources;
     std::array<std::int32_t, 480> input{};
     std::size_t period;
     std::uint64_t signalFrames = 0;
-    explicit WasapiSink(std::size_t frames, std::size_t prefill = 960) : period(frames) {
+    explicit WasapiSink(std::size_t frames, std::size_t prefill = 960, bool withSecondary = false) : period(frames) {
         control.network_capture_requested_enabled.store(true);
         control.network_capture_generation_requested.store(1);
         control.network_playback_enabled.store(true);
@@ -1541,6 +1543,16 @@ public:
         processing.capture = &captured; processing.pitch = &pitch;
         processing.playback = &rendered; processing.control = &control;
         processing.playback_prefill_frames = prefill;
+        if (withSecondary) {
+            jam2::audio::SecondaryInputConfig config;
+            config.backend = jam2::audio::SecondaryInputBackend::Wasapi; config.device_id = "injected-secondary";
+            secondary = std::make_unique<jam2::audio::SecondaryInputBuffer>(config, rate);
+            control.secondary_input = secondary.get();
+            sources = std::make_unique<jam2::audio::InputSourceRouter>(480, 2);
+            expect(sources->configure(0, {jam2::audio::InputSourceKind::Audio, 0, jam2::audio::kNoInputChannel, 1000000, true}), "primary input routing");
+            expect(sources->configure(1, {jam2::audio::InputSourceKind::Audio, 1, jam2::audio::kNoInputChannel, 1000000, true}), "secondary input routing");
+            control.input_source_router = sources.get();
+        }
         jam2::audio::device_processing::prepare_duplex_processing(processing, 480, 1, rate);
         bridge.configure(1, rate, {});
     }
@@ -1573,7 +1585,7 @@ public:
     }
 };
 
-void wasapiMesh(bool fast = false)
+void wasapiMesh(bool fast = false, bool withSecondary = false)
 {
     const std::array<std::size_t, 4> periods = fast
         ? std::array<std::size_t, 4>{336, 480, 128, 480}
@@ -1582,6 +1594,8 @@ void wasapiMesh(bool fast = false)
     std::array<std::unique_ptr<WasapiSink>, 4> sinks;
     std::array<std::unique_ptr<jam2::NetworkSession>, 4> sessions;
     std::array<double, 4> captureDue{}, renderDue{};
+    std::array<double, 4> secondaryDue{};
+    std::array<std::uint64_t, 4> mixedSecondaryPackets{};
     std::array<std::uint32_t, 4> sequence{};
     auto config = streamConfig(*jam2::find_join_profile(fast ? "fast" : "moderate"));
     config.playback_queue_capacity_frames = 8192;
@@ -1593,7 +1607,7 @@ void wasapiMesh(bool fast = false)
         config.adaptive_playback_cushion = false;
     }
     for (std::size_t i = 0; i < participants; ++i) {
-        sinks[i] = std::make_unique<WasapiSink>(periods[i], fast ? 64 : 960);
+        sinks[i] = std::make_unique<WasapiSink>(periods[i], fast ? 64 : 960, withSecondary);
         std::vector<jam2::NetworkPeerDescriptor> peers;
         for (std::size_t other = 0; other < participants; ++other) if (other != i)
             peers.push_back({{other + 1}, jam2::resolve_udp_endpoint({"127.0.0.1", static_cast<std::uint16_t>(32100 + other)}),
@@ -1618,6 +1632,18 @@ void wasapiMesh(bool fast = false)
         const auto now = base + tick * 32 * 1000000 / rate;
         for (std::size_t i = 0; i < participants; ++i) {
             auto& sink = *sinks[i];
+            if (withSecondary) {
+                secondaryDue[i] += 32 * (1. + inputPpm[(i + 1) % participants] / 1000000.);
+                const std::size_t secondaryPeriod = i % 2 ? 240 : 480;
+                if (secondaryDue[i] >= secondaryPeriod) {
+                    secondaryDue[i] -= secondaryPeriod;
+                    std::array<std::int32_t, 480> voice; voice.fill(-400000000);
+                    const std::array<const std::int32_t*, 1> input{voice.data()};
+                    // Temporary capture outage, then a permanent device failure.
+                    if (tick < 9000 || tick > 9300) sink.secondary->push(input, secondaryPeriod);
+                }
+                if (i == 0 && tick == 18000) sink.secondary->fail(-17);
+            }
             captureDue[i] += 32 * (1. + inputPpm[i] / 1000000.);
             if (captureDue[i] >= periods[i]) {
                 captureDue[i] -= periods[i];
@@ -1631,6 +1657,7 @@ void wasapiMesh(bool fast = false)
                 Pending packet{i, ++sequence[i], 0, now + 2000, {}};
                 expect(sink.captured.pop_exact_timed(packet.samples, packet.frame) == packetFrames,
                     "WASAPI render-paced capture must packetize contiguous device-time audio");
+                if (withSecondary && packet.samples[0] < 0) ++mixedSecondaryPackets[i];
                 if (packet.sequence % 43 == 0) continue; // Deterministic loss.
                 packet.due += packet.sequence % 7 == 0 ? 4000 : packet.sequence % 3 * 333; // Jitter/reordering.
                 pending.push_back(packet);
@@ -1663,6 +1690,11 @@ void wasapiMesh(bool fast = false)
     }
     expect(accepted > 10000 && duplicates > 0, "four WASAPI-shaped peers must exchange authenticated audio under impairment");
     for (std::size_t i = 0; i < participants; ++i) {
+        if (withSecondary) {
+            expect(mixedSecondaryPackets[i] > 1000 && sinks[i]->secondary->status().overrun_frames == 0 &&
+                sinks[i]->secondary->status().failed == (i == 0),
+                "secondary samples must reach the same network stream without stalling any primary timeline");
+        }
         expect(sessions[i]->peerCount() == 3 && sinks[i]->signalFrames > rate * 10,
             "every WASAPI-shaped listener must retain its three peers and render received audio");
         expect(sinks[i]->processing.engine_frame_counter > rate * 19 &&
@@ -1696,6 +1728,7 @@ int main(int argc, char** argv)
                     "comparison final minute has no underruns, source trimming or recovery padding");
             }
         }
+        else if (experiment == "secondary-input") wasapiMesh(false, true);
         else if (experiment == "wasapi") wasapiMesh();
         else if (experiment == "wasapi-fast") wasapiMesh(true);
         else if (experiment == "capture") captureOverflow();

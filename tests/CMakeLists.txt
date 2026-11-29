@@ -2599,6 +2599,45 @@ if(WIN32)
 endif()
 jam2_add_audio_device_gui_test(coreaudio unit/gui/CoreAudioGuiTests.cpp)
 
+add_executable(jam2_input_source_dialog_tests EXCLUDE_FROM_ALL unit/gui/InputSourceDialogTests.cpp
+    "${CMAKE_SOURCE_DIR}/app/gui/InputSourceDialogs.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GuiControlContract.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GuiPresentation.cpp")
+jam2_configure_test_target(jam2_input_source_dialog_tests)
+target_include_directories(jam2_input_source_dialog_tests PRIVATE "${CMAKE_SOURCE_DIR}/app/gui")
+target_link_libraries(jam2_input_source_dialog_tests PRIVATE jam2_core Qt6::Core Qt6::Widgets)
+add_test(NAME jam2_input_source_dialog_units COMMAND $<TARGET_FILE:jam2_input_source_dialog_tests>)
+set_tests_properties(jam2_input_source_dialog_units PROPERTIES
+    LABELS "unit;gui;audio;dialog;input-routing;secondary-input" TIMEOUT 45 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(WIN32)
+    set_tests_properties(jam2_input_source_dialog_units PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
+endif()
+add_dependencies(jam2_tests_unit jam2_input_source_dialog_tests)
+add_dependencies(jam2_tests_gui jam2_input_source_dialog_tests)
+add_dependencies(jam2_tests_all jam2_input_source_dialog_tests)
+
+add_executable(jam2_secondary_input_tests EXCLUDE_FROM_ALL unit/core/SecondaryInputTests.cpp)
+jam2_configure_test_target(jam2_secondary_input_tests)
+target_link_libraries(jam2_secondary_input_tests PRIVATE jam2_core)
+add_test(NAME jam2_secondary_input_units COMMAND $<TARGET_FILE:jam2_secondary_input_tests>)
+set_tests_properties(jam2_secondary_input_units PROPERTIES LABELS "unit;core;audio;secondary-input" TIMEOUT 30)
+add_test(NAME jam2_secondary_input_four_peer COMMAND $<TARGET_FILE:jam2_audio_flow_interaction_tests> secondary-input)
+set_tests_properties(jam2_secondary_input_four_peer PROPERTIES
+    LABELS "integration;network;audio;four-peer;fake-audio;network-impairment;secondary-input" TIMEOUT 120)
+set_property(TEST jam2_wasapi_processing_units jam2_audio_device_processing_units jam2_audio_flow_wasapi jam2_cli_boundary_units
+    APPEND PROPERTY LABELS secondary-input)
+add_custom_target(jam2_tests_secondary_input DEPENDS jam2 jam2_secondary_input_tests
+    jam2_wasapi_processing_tests jam2_audio_device_processing_tests jam2_audio_flow_interaction_tests jam2_cli_boundary_tests
+    jam2_input_source_dialog_tests)
+if(WIN32)
+    add_dependencies(jam2_tests_secondary_input jam2_wasapi_gui_tests)
+    set_property(TEST jam2_wasapi_gui_units APPEND PROPERTY LABELS secondary-input)
+endif()
+add_dependencies(jam2_tests_unit jam2_secondary_input_tests)
+add_dependencies(jam2_tests_all jam2_secondary_input_tests)
+add_dependencies(jam2_tests_network jam2_secondary_input_tests)
+
 if(WIN32)
     set(JAM2_WASAPI_HARDWARE_PROFILE "" CACHE FILEPATH "Explicit WASAPI/ASIO endpoint hardware-test profile")
     if(DEFINED ENV{JAM2_WASAPI_HARDWARE_PROFILE})

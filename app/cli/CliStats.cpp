@@ -728,6 +728,7 @@ CsvStatsLog::AudioSnapshot make_audio_snapshot(
     snapshot.callbacks = engine_snapshot.callbacks;
     snapshot.callback_timing = engine_snapshot.callback_timing;
     snapshot.device_status = engine_snapshot.device_status;
+    snapshot.secondary_input_status = engine_snapshot.secondary_input_status;
     snapshot.playback_prefilled = engine_snapshot.playback_prefilled;
     const auto& capture = engine_snapshot.capture_ring;
     snapshot.capture_ring_overruns = capture.overruns;

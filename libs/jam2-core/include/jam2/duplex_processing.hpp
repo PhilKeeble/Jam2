@@ -14,6 +14,9 @@ struct DuplexProcessingState {
     OutputRecorder* recorder = nullptr;
     TrackTakeRecorder* track_take_recorder = nullptr;
     std::vector<std::int32_t> capture_scratch;
+    std::vector<std::int32_t> secondary_scratch;
+    std::vector<std::int32_t*> secondary_outputs;
+    std::vector<const std::int32_t*> combined_inputs;
     std::vector<const std::int32_t*> input_source_pointers;
     std::vector<double> input_peak_scratch;
     SmoothedMonoDownmix input_downmix;

@@ -18,6 +18,7 @@ struct AudioDevicePreference {
     jam2::audio::AudioDeviceSetup deviceSetup = jam2::audio::AudioDeviceSetup::SingleDevice;
     QString coreAudioInputId;
     QString coreAudioInputName;
+    jam2::audio::SecondaryInputConfig secondaryInput;
 };
 
 struct LocalTuningPreference {
