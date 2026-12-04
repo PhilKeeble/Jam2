@@ -211,8 +211,12 @@ generated recipe versions are rejected; there is no Mood/Character migration or
 fallback generation path. Manual songs without generated metadata remain valid.
 
 The Chord, Beat, Track, and Performance views also expose **Groove Library**.
-The embedded version-7 Groove Library contains two deterministic 32-bar drum
-performances for every generation profile. Each has a compact four-bar,
+The embedded version-7 Groove Library contains 66 deterministic 32-bar drum
+performances: the original two for every generation profile, plus 12 authored
+meter grooves. These add Country and Jazz waltzes in 3/4; Pop, Rock and Country
+in 6/8; Blues, Soul and R&B in 12/8; Modal and Fusion in 5/4 (3+2); and Rock and
+Progressive Metal in 7/8 (3+2+2). They use the existing profile kits unchanged.
+Each has a compact four-bar,
 drum-only audition preview; preview audio is local and is never sent to peers.
 Preview assets are authored at representative default backing-track loudness,
 play at unity internally, and follow only the normal master output level.

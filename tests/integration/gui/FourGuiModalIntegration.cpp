@@ -3,6 +3,7 @@
 #include "LoopbackPortReservations.hpp"
 #include "pcm16_wav.hpp"
 #include "common.hpp"
+#include "GrooveLibraryPatterns.hpp"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1622,7 +1623,8 @@ int main(int argc, char* argv[])
     const bool loopbackSyncManual = argc == 3 &&
         QString::fromLocal8Bit(argv[2]) == QStringLiteral("loopback-sync-manual");
     const bool loopbackSync = loopbackSyncAuto || loopbackSyncManual;
-    if (argc == 3 && !startupOnly && !loopbackOnly && !loopbackSync) {
+    const bool groovesOnly = argc == 3 && QString::fromLocal8Bit(argv[2]) == QStringLiteral("grooves-only");
+    if (argc == 3 && !startupOnly && !loopbackOnly && !loopbackSync && !groovesOnly) {
         std::cerr << "unknown modal test mode\n";
         return 2;
     }
@@ -1658,6 +1660,73 @@ int main(int argc, char* argv[])
         if (!receive(coordinator.peer(index), QStringLiteral("hello"), hello)) {
             return 1;
         }
+    }
+
+    if (groovesOnly) {
+        for (std::size_t peerIndex = 0; peerIndex < FourPeerCoordinator::kPeerCount; ++peerIndex) {
+            auto& peer = coordinator.peer(peerIndex);
+            const QString prefix = QStringLiteral("grooves-peer-%1-").arg(peerIndex);
+            closeModal(peer, prefix + "cancel-startup", QStringLiteral("application.local-engine.cancel"));
+            (void)waitForControlAbsent(peer, prefix + "startup-closed", QStringLiteral("application.local-engine.start"));
+            if (!send(peer, {{"type", "jam.dialog-runtime.prepare"}, {"id", prefix + "prepare"},
+                    {"test_input", "tone-440"}}) || !receiveApplied(peer, prefix + "prepare") ||
+                !send(peer, {{"type", "application.local-dialog.open"}, {"id", prefix + "local-open"}}) ||
+                !receiveApplied(peer, prefix + "local-open")) return 1;
+            (void)waitForControl(peer, prefix + "local-ready", QStringLiteral("application.local-engine.start"));
+            closeModal(peer, prefix + "start-audio", QStringLiteral("application.local-engine.start"));
+            const auto running = waitForControlState(peer, prefix + "audio-running", QStringLiteral("workspace.open.looper"),
+                [](const QJsonObject&, const QJsonObject& performance) {
+                    return performance.value("headless_audio").toBool() && performance.value("callbacks").toInteger() > 0;
+                });
+            if (!running.performance.value("headless_audio").toBool()) return 1;
+            for (std::size_t grooveIndex = peerIndex; grooveIndex < jam2::practice::kMeterLibraryGrooves.size();
+                 grooveIndex += FourPeerCoordinator::kPeerCount) {
+                const QString step = prefix + QString::number(grooveIndex);
+                openModal(peer, step + "-open", QStringLiteral("performance.home.idea.browse"));
+                auto snap = snapshotAll(peer, step + "-catalog");
+                const int count = controlState(snap, QStringLiteral("idea.catalog-dialog.catalog")).value("count").toInt();
+                if (count != 66) { fail(QStringLiteral("four-peer library must expose all 66 grooves")); return 1; }
+                (void)invokeAndReceive(peer, step + "-select", QStringLiteral("idea.catalog-dialog.catalog"),
+                    QStringLiteral("set-current-row"), 54 + static_cast<int>(grooveIndex));
+                snap = snapshotAll(peer, step + "-selected");
+                const QString selectedText = controlState(snap, QStringLiteral("idea.catalog-dialog.catalog")).value("text").toString();
+                const auto definition = std::find_if(jam2::practice::kMeterLibraryGrooves.cbegin(),
+                    jam2::practice::kMeterLibraryGrooves.cend(), [&](const auto& candidate) {
+                        return selectedText.startsWith(QString::fromUtf8(candidate.name) + QLatin1Char('\n'));
+                    });
+                if (definition == jam2::practice::kMeterLibraryGrooves.cend()) {
+                    fail(QStringLiteral("new groove selection did not expose its name and meter")); return 1;
+                }
+                (void)invokeAndReceive(peer, step + "-length", QStringLiteral("idea.catalog-dialog.length"),
+                    QStringLiteral("set-index"), 4);
+                (void)invokeAndReceive(peer, step + "-timing", QStringLiteral("idea.catalog-dialog.use-groove-timing"),
+                    QStringLiteral("click"));
+                closeModal(peer, step + "-accept", QStringLiteral("idea.catalog-dialog.accept"));
+                (void)waitForControlAbsent(peer, step + "-closed", QStringLiteral("idea.catalog-dialog.accept"));
+                snap = snapshotAll(peer, step + "-imported");
+                const auto section = snap.content.value("first_section").toObject();
+                const int numerator = QString::fromLatin1(definition->meterId).section('-', 0, 0).toInt();
+                if (snap.activeModal || section.value("beats").toInt() != 32 * numerator ||
+                    section.value("beat_fingerprint").toString().isEmpty()) {
+                    fail(QStringLiteral("meter groove import: name=%1 modal=%2 expected_beats=%3 section=%4")
+                        .arg(QString::fromUtf8(definition->name)).arg(snap.activeModal).arg(32 * numerator)
+                        .arg(QString::fromUtf8(QJsonDocument(section).toJson(QJsonDocument::Compact)))); return 1;
+                }
+            }
+        }
+        for (std::size_t index = 0; index < FourPeerCoordinator::kPeerCount; ++index) {
+            auto& peer = coordinator.peer(index);
+            QJsonObject event;
+            if (!send(peer, {{"type", "shutdown"}, {"id", QStringLiteral("groove-shutdown-%1").arg(index)}}) ||
+                !receive(peer, QStringLiteral("command_applied"), event) ||
+                !receive(peer, QStringLiteral("shutdown"), event)) return 1;
+            int code = -1;
+            if (!peer.waitForExit(60s, code, error) || code != 0) return 1;
+        }
+        if (failures != 0) return 1;
+        coordinator.markSuccessful();
+        std::cout << "All 12 meter grooves imported through four real GUI peers with fake audio\n";
+        return 0;
     }
 
     if (loopbackOnly || loopbackSync) {

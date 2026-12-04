@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish two 32-bar drum grooves and compact four-bar previews per profile."""
+"""Publish the original profile grooves or append authored meter grooves and previews."""
 
 from __future__ import annotations
 
@@ -46,6 +46,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("corpus", type=Path)
     parser.add_argument("catalog", type=Path)
     parser.add_argument("preview_dir", type=Path)
+    parser.add_argument("--append-meter-grooves", action="store_true",
+                        help="Append the twelve authored meter grooves, preserving existing entries and previews")
     return parser.parse_args()
 
 
@@ -117,26 +119,35 @@ def main() -> int:
     selected: list[dict] = []
     counts: defaultdict[str, int] = defaultdict(int)
     for sample in candidates:
-        profile = sample["profile_id"]
-        if counts[profile] >= 2:
+        profile = sample["recipe"]["groove"]["id"] if args.append_meter_grooves else sample["profile_id"]
+        if args.append_meter_grooves and not profile.startswith("library-"):
+            continue
+        if counts[profile] >= (1 if args.append_meter_grooves else 2):
             continue
         counts[profile] += 1
         selected.append(sample)
-    if len(counts) != 27 or any(count != 2 for count in counts.values()):
+    expected_profiles = 12 if args.append_meter_grooves else 27
+    expected_takes = 1 if args.append_meter_grooves else 2
+    if len(counts) != expected_profiles or any(count != expected_takes for count in counts.values()):
         raise ValueError(
-            f"expected two ideas for each of 27 profiles, got {dict(counts)}")
+            f"expected {expected_takes} ideas for each of {expected_profiles} groups, got {dict(counts)}")
 
     args.preview_dir.mkdir(parents=True, exist_ok=True)
-    for previous in args.preview_dir.glob("*.wav"):
-        previous.unlink()
-    ideas = []
+    if args.append_meter_grooves:
+        ideas = json.loads(args.catalog.read_text(encoding="utf-8"))["ideas"]
+        # Re-authoring the additions replaces only those exact identities.
+        ideas = [entry for entry in ideas if entry["id"] not in counts]
+    else:
+        for previous in args.preview_dir.glob("*.wav"):
+            previous.unlink()
+        ideas = []
     corpus_root = args.corpus.parent
     for sample in selected:
         recipe = sample["recipe"]
         meter = recipe["time"]
         fingerprints = recipe["fingerprints"]
         take = int(sample["sample_index"]) + 1
-        idea_id = f'{sample["profile_id"]}__groove-{take}'
+        idea_id = recipe["groove"]["id"] if args.append_meter_grooves else f'{sample["profile_id"]}__groove-{take}'
         preview_name = f"{idea_id}.wav"
         preview_path = args.preview_dir / preview_name
         source_path = corpus_root / sample["audio_drums"]
@@ -146,7 +157,7 @@ def main() -> int:
         preview_hash = hashlib.sha256(preview_path.read_bytes()).hexdigest()
         ideas.append({
             "id": idea_id,
-            "name": f'{recipe["groove"]["name"]} — Take {take}',
+            "name": recipe["groove"]["name"] if args.append_meter_grooves else f'{recipe["groove"]["name"]} — Take {take}',
             "style_id": sample["style_id"],
             "style_name": STYLE_NAMES[sample["style_id"]],
             "profile_id": sample["profile_id"],
@@ -169,6 +180,8 @@ def main() -> int:
             "preview_resource": f":/jam2/ideas/previews/{preview_name}",
             "preview_sha256": preview_hash,
         })
+        if args.append_meter_grooves:
+            ideas[-1]["groove_id"] = recipe["groove"]["id"]
 
     args.catalog.parent.mkdir(parents=True, exist_ok=True)
     args.catalog.write_text(
@@ -176,8 +189,9 @@ def main() -> int:
         encoding="utf-8",
     )
     total_bytes = sum(path.stat().st_size for path in args.preview_dir.glob("*.wav"))
+    group_name = "authored meter additions" if args.append_meter_grooves else "profiles"
     print(
-        f"published {len(ideas)} ideas across {len(counts)} profiles; "
+        f"published {len(ideas)} ideas; {len(counts)} {group_name}; "
         f"preview bytes={total_bytes}")
     return 0
 

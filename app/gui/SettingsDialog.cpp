@@ -179,7 +179,10 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     localActionsLayout->setSpacing(8);
     localActionsLayout->addWidget(localTest, 1);
     localActionsLayout->addWidget(localApply, 1);
-    auto* localForm = new QFormLayout();
+    // Parent form labels before AudioDeviceControls changes row visibility;
+    // otherwise Qt briefly shows parentless labels as standalone windows.
+    auto* localBox = new QGroupBox(QStringLiteral("Local Audio"), &dialog);
+    auto* localForm = new QFormLayout(localBox);
     localForm->addRow(QStringLiteral("Device"), localDevice);
     localForm->addRow(QStringLiteral("Sample rate"), localSampleRate);
     localForm->addRow(QStringLiteral("Buffer size"), localBufferSize);
@@ -188,8 +191,6 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     auto* localControls = new jam2::gui::AudioDeviceControls(localForm, localDevice, localInput, localOutput,
         jam2::gui::audioDeviceChoices(availableDevices_), localInitial, {}, QStringLiteral("application.settings-dialog.audio.local"), localBufferSize);
     localForm->addRow(QString(), localActions);
-    auto* localBox = new QGroupBox(QStringLiteral("Local Audio"), &dialog);
-    localBox->setLayout(localForm);
 
     struct NetworkAudioEditors {
         QComboBox* device = nullptr;
@@ -205,7 +206,8 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
         editors.input = new QLineEdit(preference.inputChannels, &dialog);
         editors.output = new QLineEdit(preference.outputChannels, &dialog);
         editors.test = new QPushButton(QStringLiteral("Test Device"), &dialog);
-        auto* form = new QFormLayout();
+        editors.box = new QGroupBox(title, &dialog);
+        auto* form = new QFormLayout(editors.box);
         form->addRow(QStringLiteral("Device"), editors.device);
         form->addRow(QStringLiteral("Input channels"), editors.input);
         form->addRow(QStringLiteral("Output channels"), editors.output);
@@ -215,8 +217,6 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
                 (title.startsWith(QStringLiteral("Create")) ? QStringLiteral("create") :
                  title.startsWith(QStringLiteral("Join")) ? QStringLiteral("join") : QStringLiteral("network")));
         form->addRow(QString(), editors.test);
-        editors.box = new QGroupBox(title, &dialog);
-        editors.box->setLayout(form);
         return editors;
     };
     const NetworkAudioEditors networkAudio = makeNetworkAudioEditors(

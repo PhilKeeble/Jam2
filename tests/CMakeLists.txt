@@ -1189,6 +1189,15 @@ target_link_libraries(jam2_practice_idea_boundary_tests PRIVATE
     jam2_core jam2_daisysp_drums jam2_looper_model Qt6::Core Qt6::Widgets)
 add_test(NAME jam2_practice_idea_boundary_units
     COMMAND $<TARGET_FILE:jam2_practice_idea_boundary_tests>)
+add_test(NAME jam2_groove_library_meter_units
+    COMMAND $<TARGET_FILE:jam2_practice_idea_boundary_tests> --meter-library)
+set_tests_properties(jam2_groove_library_meter_units PROPERTIES
+    LABELS "unit;gui;practice;audio;dialog;groove-library" TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(WIN32)
+    set_tests_properties(jam2_groove_library_meter_units PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
+endif()
 set_tests_properties(jam2_practice_idea_boundary_units PROPERTIES
     LABELS "unit;gui;practice;audio;dialog"
     TIMEOUT 120
@@ -1814,6 +1823,7 @@ target_link_libraries(jam2_four_gui_agent_smoke PRIVATE
 add_executable(jam2_four_gui_modal_integration EXCLUDE_FROM_ALL
     integration/gui/FourGuiModalIntegration.cpp)
 jam2_configure_test_target(jam2_four_gui_modal_integration)
+target_include_directories(jam2_four_gui_modal_integration PRIVATE "${CMAKE_SOURCE_DIR}/app/gui")
 target_link_libraries(jam2_four_gui_modal_integration PRIVATE
     jam2_test_process_support jam2_core Qt6::Core)
 add_executable(jam2_four_jam_sync_integration EXCLUDE_FROM_ALL
@@ -1945,6 +1955,14 @@ endif()
 add_test(NAME jam2_four_gui_modal_integration
     COMMAND $<TARGET_FILE:jam2_four_gui_modal_integration>
         "${JAM2_TEST_PUBLIC_EXECUTABLE}")
+add_test(NAME jam2_four_groove_library_integration
+    COMMAND $<TARGET_FILE:jam2_four_gui_modal_integration> "${JAM2_TEST_PUBLIC_EXECUTABLE}" grooves-only)
+set_tests_properties(jam2_four_groove_library_integration PROPERTIES
+    LABELS "integration;gui;four-peer;fake-audio;groove-library" TIMEOUT 180)
+if(WIN32)
+    set_tests_properties(jam2_four_groove_library_integration PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
 add_test(NAME jam2_four_loopback_recording_integration
     COMMAND $<TARGET_FILE:jam2_four_gui_modal_integration>
         "${JAM2_TEST_PUBLIC_EXECUTABLE}" loopback-only)
@@ -2242,6 +2260,17 @@ add_custom_target(jam2_tests_performance
         jam2_four_listening_tools_integration
         jam2_four_session_command_integration
         jam2_four_metronome_impairment)
+
+add_custom_target(jam2_tests_grooves DEPENDS
+    jam2 jam2_practice_idea_boundary_tests jam2_four_gui_modal_integration jam2_debug_diagnostic_tests)
+add_test(NAME jam2_groove_library_authoring_units
+    COMMAND $<TARGET_FILE:jam2_debug_diagnostic_tests> "${JAM2_TEST_PUBLIC_EXECUTABLE}" meter-corpus)
+set_tests_properties(jam2_groove_library_authoring_units PROPERTIES
+    LABELS "unit;application;audio;groove-library" TIMEOUT 120)
+if(WIN32)
+    set_tests_properties(jam2_groove_library_authoring_units PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
 
 add_custom_target(jam2_tests_jam_sync
     DEPENDS
@@ -2611,6 +2640,16 @@ endfunction()
 
 if(WIN32)
     jam2_add_audio_device_gui_test(wasapi unit/gui/WasapiGuiTests.cpp)
+    add_test(NAME jam2_settings_window_units COMMAND $<TARGET_FILE:jam2_wasapi_gui_tests> --settings-window)
+    set_tests_properties(jam2_settings_window_units PROPERTIES
+        LABELS "unit;gui;audio;dialog;settings" TIMEOUT 45
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
+    add_test(NAME jam2_local_audio_width_units COMMAND $<TARGET_FILE:jam2_wasapi_gui_tests> --local-audio-width)
+    set_tests_properties(jam2_local_audio_width_units PROPERTIES
+        LABELS "unit;gui;audio;dialog;session-startup" TIMEOUT 45
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
 endif()
 jam2_add_audio_device_gui_test(coreaudio unit/gui/CoreAudioGuiTests.cpp)
 

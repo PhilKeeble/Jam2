@@ -2,6 +2,7 @@
 
 #include "BeatGridModel.hpp"
 #include "GenerationRecipe.hpp"
+#include "GrooveLibraryPatterns.hpp"
 #include "MusicTheory.hpp"
 #include "PracticeIdeaController.hpp"
 #include "PracticeIdeaGenerator.hpp"
@@ -470,7 +471,8 @@ QJsonObject corpusSample(
     bool renderAudio,
     bool matchedComplexitySeeds,
     bool forceFormBars,
-    bool drumOnlyAudio)
+    bool drumOnlyAudio,
+    const jam2::practice::LibraryGrooveDefinition* libraryGroove = nullptr)
 {
     const QString sampleId = QStringLiteral("%1__%2__c%3__s%4")
         .arg(profile.id, form.id)
@@ -486,6 +488,10 @@ QJsonObject corpusSample(
     jam2::practice::ChordIdeaRequest request;
     request.styleId = profile.styleId;
     request.profileId = profile.id;
+    if (libraryGroove) {
+        request.grooveId = QString::fromLatin1(libraryGroove->id);
+        request.bpm = libraryGroove->bpm;
+    }
     if (forceFormBars) {
         request.bars = form.bars;
         request.meterId = form.meterId;
@@ -577,6 +583,9 @@ QJsonObject jam2WriteFullFormMusicCorpus(
     const Jam2MusicCorpusOptions& options)
 {
     constexpr std::array<int, 3> complexities{1, 4, 8};
+    if (options.libraryMeterGrooves && options.fixedBars != 32) {
+        throw std::invalid_argument("Groove Library meter authoring requires fixed_bars=32");
+    }
     const int samplesPerCell = std::clamp(options.samplesPerCell, 2, 16);
     const QDir artifacts(artifactRoot);
     const QString corpusPath =
@@ -611,6 +620,7 @@ QJsonObject jam2WriteFullFormMusicCorpus(
         {QStringLiteral("style_filter"), options.styleId},
         {QStringLiteral("profile_filter"), options.profileId},
         {QStringLiteral("fixed_bars"), options.fixedBars},
+        {QStringLiteral("library_meter_grooves"), options.libraryMeterGrooves},
         {QStringLiteral("drum_only_audio"), options.drumOnlyAudio},
         {QStringLiteral("drum_audio_preview_bars"),
          options.drumOnlyAudio ? 4 : 0},
@@ -649,12 +659,17 @@ QJsonObject jam2WriteFullFormMusicCorpus(
             profile.id != options.profileId) {
             continue;
         }
-        ++profileCount;
-        console << "Generating full forms for "
-                << profile.name << "...\n";
-        console.flush();
         auto forms = profile.forms;
-        if (options.fixedBars > 0) {
+        if (options.libraryMeterGrooves) {
+            forms.clear();
+            for (const auto& definition : jam2::practice::kMeterLibraryGrooves) {
+                if (profile.id != QLatin1String(definition.profileId)) continue;
+                forms.push_back({QString::fromLatin1(definition.id),
+                    QString::fromUtf8(definition.name), 32,
+                    QString::fromLatin1(definition.meterId), 4,
+                    QString::fromUtf8(definition.intent)});
+            }
+        } else if (options.fixedBars > 0) {
             forms.clear();
             jam2::practice::NativeFormDefinition custom;
             custom.id = QStringLiteral("custom-%1").arg(options.fixedBars);
@@ -667,7 +682,17 @@ QJsonObject jam2WriteFullFormMusicCorpus(
                 "A fixed-length groove-library performance with profile-native variation and fills.");
             forms.push_back(std::move(custom));
         }
+        if (forms.isEmpty()) continue;
+        ++profileCount;
+        console << "Generating full forms for " << profile.name << "...\n";
+        console.flush();
         for (const auto& form : forms) {
+            const jam2::practice::LibraryGrooveDefinition* libraryGroove = nullptr;
+            if (options.libraryMeterGrooves) {
+                for (const auto& definition : jam2::practice::kMeterLibraryGrooves) {
+                    if (form.id == QLatin1String(definition.id)) libraryGroove = &definition;
+                }
+            }
             for (int complexity : complexities) {
                 for (int sampleIndex = 0;
                      sampleIndex < samplesPerCell;
@@ -681,7 +706,7 @@ QJsonObject jam2WriteFullFormMusicCorpus(
                         seedNamespace, artifacts, renderAudio,
                         options.matchedComplexitySeeds,
                         options.fixedBars > 0,
-                        options.drumOnlyAudio);
+                        options.drumOnlyAudio, libraryGroove);
                     QByteArray encoded =
                         QJsonDocument(sample).toJson(QJsonDocument::Compact);
                     if (!firstSample && !writeChunk(QByteArrayLiteral(","))) {

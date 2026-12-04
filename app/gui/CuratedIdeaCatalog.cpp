@@ -1,4 +1,5 @@
 #include "CuratedIdeaCatalog.hpp"
+#include "GrooveLibraryPatterns.hpp"
 
 #include <QFile>
 #include <QJsonArray>
@@ -66,6 +67,8 @@ ChordIdeaRequest CuratedIdeaEntry::generationRequest(int targetSectionIndex) con
     // override, because native forms can be shorter than the library source.
     request.bars = 32;
     request.meterId = meterId;
+    request.grooveId = grooveId;
+    if (!grooveId.isEmpty()) request.bpm = bpm;
     request.targetSectionIndex = targetSectionIndex;
     request.harmonicComplexity = complexity;
     request.rhythmicComplexity = complexity;
@@ -128,6 +131,7 @@ QVector<CuratedIdeaEntry> loadCuratedIdeaCatalog(QString& error)
             !boundedString(item, QStringLiteral("tonic"), 32, entry.tonic) ||
             !boundedString(item, QStringLiteral("mode"), 64, entry.mode) ||
             !boundedString(item, QStringLiteral("meter_id"), 32, entry.meterId) ||
+            !boundedString(item, QStringLiteral("groove_id"), kMaximumIdLength, entry.grooveId, false) ||
             !boundedString(item, QStringLiteral("seed"), 16, seedText) ||
             !exactInteger(item, QStringLiteral("generator_version"), 1, 1000, entry.generatorVersion) ||
             !exactInteger(item, QStringLiteral("complexity"), 1, 8, entry.complexity) ||
@@ -153,6 +157,19 @@ QVector<CuratedIdeaEntry> loadCuratedIdeaCatalog(QString& error)
             return {};
         }
         entry.seed = static_cast<std::uint32_t>(seed);
+        if (!entry.grooveId.isEmpty()) {
+            bool matches = false;
+            for (const auto& definition : kMeterLibraryGrooves) {
+                matches |= entry.grooveId == QLatin1String(definition.id) &&
+                    entry.id == entry.grooveId &&
+                    entry.profileId == QLatin1String(definition.profileId) &&
+                    entry.meterId == QLatin1String(definition.meterId) && entry.bpm == definition.bpm;
+            }
+            if (!matches) {
+                error = QStringLiteral("Idea catalog entry %1 has an invalid meter-groove definition.").arg(index + 1);
+                return {};
+            }
+        }
         ids.insert(entry.id);
         result.push_back(std::move(entry));
     }

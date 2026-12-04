@@ -194,8 +194,8 @@ LocalEngineDialog::LocalEngineDialog(
 
     auto* form = new QFormLayout(this);
     form->setSizeConstraint(QLayout::SetFixedSize);
-    form->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
-    form->setFormAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setContentsMargins(22, 20, 22, 18);
     form->setHorizontalSpacing(18);
@@ -205,7 +205,6 @@ LocalEngineDialog::LocalEngineDialog(
     device_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     device_->setMinimumContentsLength(42);
     device_->setMinimumWidth(420);
-    device_->setMaximumWidth(520);
     for (const SessionAudioDeviceChoice& device : devices.devices) {
         device_->addItem(device.label, device.id);
     }

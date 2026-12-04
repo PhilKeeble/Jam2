@@ -25,6 +25,7 @@ struct CuratedIdeaEntry {
     QString tonic;
     QString mode;
     QString meterId;
+    QString grooveId;
     int generatorVersion = 0;
     std::uint32_t seed = 0;
     int complexity = 4;

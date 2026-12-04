@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QLineEdit>
 #include <QLabel>
 #include <QFontMetrics>
@@ -427,11 +428,139 @@ void settings_and_persistence() {
         diagnostics.contains(QStringLiteral("Capture queue 321 frames")) && diagnostics.contains(QStringLiteral("Correction -17 ppm")),
         "GUI device diagnostics must present escaped endpoint names and measured queue/correction data");
 }
+
+class SettingsWindowObserver final : public QObject {
+public:
+    SettingsWindowObserver() { qApp->installEventFilter(this); }
+    ~SettingsWindowObserver() override { qApp->removeEventFilter(this); }
+    QStringList shownWindows;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::Show) {
+            if (auto* widget = qobject_cast<QWidget*>(watched); widget && widget->isWindow()) {
+                shownWindows.push_back(QString::fromLatin1(widget->metaObject()->className()) +
+                    QLatin1Char(':') + widget->windowTitle());
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
+void settings_opens_one_window() {
+    // Observe synchronous Show events as well as the final modal state: a
+    // parentless form label can flash and disappear before the timer runs.
+    for (const bool wasapi : {false, true}) {
+        for (const bool split : {false, true}) {
+            SettingsDialogInput initial;
+            initial.devices = devices();
+            initial.localAudio = wasapi ? wasapiPreference() : AudioDevicePreference{};
+            if (!wasapi) {
+                initial.localAudio.backend = QStringLiteral("ASIO");
+                initial.localAudio.stableId = QStringLiteral("asio-id");
+            }
+            initial.preferences.localAudio = initial.localAudio;
+            initial.preferences.networkAudio = initial.localAudio;
+            initial.preferences.createJamAudio = initial.localAudio;
+            initial.preferences.joinJamAudio = initial.localAudio;
+            initial.preferences.splitNetworkAudioByRole = split;
+            QWidget owner;
+            bool cancelled = false;
+            SettingsWindowObserver observer;
+            QTimer::singleShot(0, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                try {
+                    require(dialog->parentWidget() == &owner && dialog->isVisible(),
+                        "Settings must open as the owner's visible modal dialog");
+                    control<QPushButton>(dialog, QStringLiteral("application.settings-dialog.cancel"))->click();
+                    cancelled = true;
+                } catch (const std::exception& error) {
+                    std::cerr << error.what() << '\n';
+                    dialog->reject();
+                }
+            });
+            require(!SettingsDialog::run(initial, {}, &owner) && cancelled,
+                "Settings must cancel through its real Cancel button");
+            if (observer.shownWindows != QStringList{QStringLiteral("QDialog:Settings")})
+                std::cerr << "Settings showed: " << observer.shownWindows.join(QStringLiteral(", ")).toStdString() << '\n';
+            require(observer.shownWindows == QStringList{QStringLiteral("QDialog:Settings")},
+                "opening Settings must show exactly one window, with no transient form-label windows");
+            require(owner.findChildren<QDialog*>().isEmpty(),
+                "closing Settings must destroy its transient dialog");
+        }
+    }
+}
+
+void local_audio_full_width() {
+    for (const bool wasapi : {false, true}) {
+        for (const bool accept : {false, true}) {
+            LocalEngineDialogState initial;
+            initial.selectedDeviceId = wasapi ? QStringLiteral("1") : QStringLiteral("0");
+            initial.audio = wasapi ? wasapiPreference() : AudioDevicePreference{};
+            initial.inputChannels = initial.audio.inputChannels;
+            initial.outputChannels = initial.audio.outputChannels;
+            const SessionAudioDeviceList list{audioDeviceChoices(devices()), initial.selectedDeviceId};
+            LocalEngineDialog dialog(initial, list, {});
+            bool checked = false;
+            QTimer::singleShot(0, &dialog, [&] {
+                try {
+                    require(dialog.isVisible() && QApplication::activeModalWidget() == &dialog,
+                        "startup audio layout must be checked inside its real modal boundary");
+                    auto* form = qobject_cast<QFormLayout*>(dialog.layout());
+                    auto* device = control<QComboBox>(&dialog, QStringLiteral("application.local-engine.device"));
+                    const int left = device->geometry().left();
+                    const int right = dialog.contentsRect().right() - form->contentsMargins().right();
+                    for (const auto& name : {"driver", "device", "sample-rate", "buffer-size",
+                             "input-device", "channel-summary", "input-channels", "output-channels", "test-device"}) {
+                        auto* field = control<QWidget>(&dialog, QStringLiteral("application.local-engine.") +
+                            QString::fromLatin1(name));
+                        if (field->isVisible()) {
+                            if (field->geometry().left() != left || field->geometry().right() != right)
+                                std::cerr << name << " edges=" << field->geometry().left() << ',' << field->geometry().right()
+                                    << " expected=" << left << ',' << right << '\n';
+                            require(field->geometry().left() == left && field->geometry().right() == right,
+                                "every visible startup audio editor must fill the field column");
+                        }
+                    }
+                    auto* rate = control<QComboBox>(&dialog, QStringLiteral("application.local-engine.sample-rate"));
+                    rate->setCurrentIndex(rate->findData(44100));
+                    require(dialog.state().sampleRate == 44100 &&
+                        dialog.state().audio.backend == (wasapi ? QStringLiteral("WASAPI") : QStringLiteral("ASIO")),
+                        "full-width editors must retain typed sample rate and driver selection");
+                    checked = true;
+                    control<QPushButton>(&dialog, QStringLiteral("application.local-engine.") +
+                        (accept ? QStringLiteral("start") : QStringLiteral("cancel")))->click();
+                } catch (const std::exception& error) {
+                    std::cerr << error.what() << '\n';
+                    dialog.reject();
+                }
+            });
+            const int result = dialog.exec();
+            require(checked && result == (accept ? QDialog::Accepted : QDialog::Rejected),
+                "full-width startup audio must preserve Start Engine and Cancel actions");
+        }
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     installJam2Style();
+    if (application.arguments().contains(QStringLiteral("--local-audio-width"))) {
+        installCompactDialogPolicy(application);
+        try { local_audio_full_width(); }
+        catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+        std::cout << "Startup audio full-width layout passed\n";
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--settings-window"))) {
+        installCompactDialogPolicy(application);
+        try { settings_opens_one_window(); }
+        catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+        std::cout << "Settings window lifecycle passed\n";
+        return 0;
+    }
     try { startup(); secondary_inputs(); secondary_dialog_widths(); settings_and_persistence(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "WASAPI startup, Settings actions and preferences passed\n";

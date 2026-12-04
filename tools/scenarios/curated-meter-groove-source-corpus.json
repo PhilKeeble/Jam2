@@ -1,0 +1,16 @@
+{
+  "schema": "jam2-debug-scenario",
+  "run_id": "groove-library-meter-additions-v1",
+  "operation": "validate.music-full-form-corpus",
+  "profile": "fast",
+  "artifacts": {
+    "root": "../../artifacts/music-research/curated-meter-grooves"
+  },
+  "corpus": {
+    "render_audio": true,
+    "drum_only_audio": true,
+    "library_meter_grooves": true,
+    "samples_per_cell": 2,
+    "fixed_bars": 32
+  }
+}

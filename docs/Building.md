@@ -114,6 +114,15 @@ For a command-line build in an existing shell, use the same entry point:
 cmd.exe /d /c "call compile.cmd --in-dev-shell"
 ```
 
+For Groove Library changes, `compile.cmd --in-dev-shell --tests grooves` builds
+Release and runs the focused native pattern/preview/import tests, authoring
+command test, and exactly-four-process GUI import test with fake audio.
+The meter additions can be re-authored with
+`release\jam2.exe debug run tools\scenarios\curated-meter-groove-source-corpus.json`,
+then published using
+`python tools\music_research\export_curated_ideas.py artifacts\music-research\curated-meter-grooves\full-form-corpus.json app\gui\curated-ideas.json app\gui\idea-previews --append-meter-grooves`.
+The append mode preserves the original entries and preview files.
+
 Real ASIO validation must happen on a Windows host with the target audio device and ASIO driver installed. ASIO4ALL can be useful for early enumeration and rough tests, but a vendor ASIO driver is preferred for latency and stability validation.
 
 ## macOS

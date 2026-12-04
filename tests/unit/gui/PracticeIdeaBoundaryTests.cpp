@@ -1,4 +1,6 @@
 #include "CuratedIdeaDialog.hpp"
+#include "GrooveLibraryPatterns.hpp"
+#include "pcm16_wav.hpp"
 #include "PracticeIdeaGenerator.hpp"
 #include "PracticeIdeaController.hpp"
 #include "PracticeIdeaDialogs.hpp"
@@ -10,11 +12,16 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QTemporaryFile>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QMap>
+#include <QSet>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
@@ -981,6 +988,117 @@ void testCuratedIdeaSeedReproducibility()
     }
 }
 
+void testMeterLibraryGrooves()
+{
+    QString error;
+    const auto catalog = loadCuratedIdeaCatalog(error);
+    require(error.isEmpty() && catalog.size() == 66, "library contains the original 54 grooves and 12 meter additions");
+    for (const auto& definition : kMeterLibraryGrooves) {
+        const auto found = std::find_if(catalog.cbegin(), catalog.cend(), [&](const auto& entry) {
+            return entry.id == QLatin1String(definition.id);
+        });
+        require(found != catalog.cend(), "every authored meter groove is available in the embedded catalog");
+        const auto& entry = *found;
+        auto request = entry.generationRequest();
+        const auto idea = generateCoupledPracticeIdeaSeeded(request, entry.seed);
+        const auto* meter = findMeter(entry.meterId);
+        const auto* kit = researchDrumKitForProfile(entry.profileId);
+        require(meter && kit && idea.recipe.isValid() && idea.bpm == definition.bpm &&
+            idea.meterNumerator == meter->numerator && idea.meterDenominator == meter->denominator &&
+            idea.tempoPulseUnits == meter->tempoPulseUnits && idea.beatGrouping == meter->grouping &&
+            idea.beatSection.beats == 32 * meter->numerator && idea.recipe.grooveId == entry.grooveId &&
+            idea.recipe.drumPatchId == kit->id && idea.beatSection.drumKitId == kit->baseKitId,
+            "meter groove preserves written timing, explicit tempo and the unchanged profile kit");
+        require(!idea.recipe.drumEvents.isEmpty() && idea.recipe.drumPhrases.size() > 1 &&
+            std::any_of(idea.recipe.drumEvents.cbegin(), idea.recipe.drumEvents.cend(),
+                [](const auto& event) { return event.fill; }),
+            "each 32-bar performance develops its pocket and includes planned fills");
+        QMap<int, int> simultaneous;
+        QSet<int> velocities;
+        for (const auto& event : idea.recipe.drumEvents) {
+            require(event.tick >= 0 && event.tick < idea.beatSection.beats * 12 &&
+                event.velocity > 0 && event.velocity <= 127 && !event.articulation.isEmpty() &&
+                std::abs(event.offsetMs) <= 30 && ++simultaneous[event.tick] <= 3,
+                "performed events stay in range, retain articulation and respect the production voice budget");
+            velocities.insert(event.velocity);
+        }
+        require(velocities.size() > 3, "performance dynamics include within-band variation");
+
+        QFile resource(entry.previewResource);
+        require(resource.open(QIODevice::ReadOnly), "each new groove has an embedded preview");
+        const QByteArray bytes = resource.readAll();
+        require(QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()) ==
+            entry.previewSha256, "preview matches its stored hash");
+        QTemporaryFile preview;
+        require(preview.open() && preview.write(bytes) == bytes.size() && preview.flush(), "preview fixture writes completely");
+        const auto wav = jam2::wav::inspect_pcm16_file(preview.fileName().toStdWString());
+        const auto frames = static_cast<std::uint64_t>(std::llround(24000.0 * 60.0 / entry.bpm /
+            meter->tempoPulseUnits * meter->numerator * 4));
+        require(wav && wav.info.channels == 1 && wav.info.sample_rate == 24000 &&
+            std::abs(static_cast<std::int64_t>(wav.info.frames) - static_cast<std::int64_t>(frames)) <= 1,
+            "preview is four bars at the meter's tempo pulse, within one resampled frame");
+
+        CuratedIdeaDialogDefaults defaults;
+        defaults.timing = CuratedIdeaTimingPolicy::UseIdeaTiming;
+        defaults.importBars = 32;
+        int starts = 0, stops = 0;
+        CuratedIdeaPreviewCallbacks callbacks;
+        callbacks.available = true;
+        callbacks.play = [&](const CuratedIdeaEntry& selected, QString&) {
+            require(selected.id == entry.id && selected.previewSha256 == entry.previewSha256,
+                "the real Preview action dispatches the selected meter groove");
+            ++starts;
+            return true;
+        };
+        callbacks.stop = [&] { ++stops; };
+        DialogInteraction interaction;
+        interactWithNextDialog(interaction, [&](QDialog& dialog) {
+            auto* profile = qobject_cast<QComboBox*>(formField(dialog, QStringLiteral("Profile")));
+            selectData(*profile, entry.profileId, "new groove profile is filterable");
+            auto* list = dialog.findChild<QListWidget*>();
+            int row = -1;
+            for (int index = 0; index < list->count(); ++index) {
+                if (list->item(index)->text().startsWith(entry.name + QLatin1Char('\n'))) row = index;
+            }
+            require(row >= 0, "filtered groove listing shows the new named meter entry");
+            list->setCurrentRow(row);
+            textWidget<QPushButton>(dialog, QStringLiteral("PREVIEW 4 BARS"))->click();
+            clickStandard(dialog, QDialogButtonBox::Ok);
+        });
+        const auto selection = askForCuratedIdea(nullptr, defaults, callbacks);
+        require(interaction.seen && interaction.error.isEmpty() && selection && selection->idea.id == entry.id &&
+            selection->importBars == 32 && selection->timing == CuratedIdeaTimingPolicy::UseIdeaTiming &&
+            starts == 1 && stops == 1,
+            "filter, preview, acceptance and preview cleanup preserve the selected groove's typed state");
+
+        BeatGridModel chords, drums;
+        chords.resizeSection(0, idea.beatSection.beats);
+        drums.resizeSection(0, idea.beatSection.beats);
+        chords.setCell(0, QStringLiteral("chord"), 0, QStringLiteral("Am"));
+        const auto chordFingerprint = generatedChordFingerprint(chords.section(0));
+        require(PracticeIdeaController::applyCoupled(chords, drums, idea,
+            PracticeIdeaParts::DrumsOnly, 0, true).has_value() &&
+            generatedChordFingerprint(chords.section(0)) == chordFingerprint &&
+            generatedBeatFingerprint(drums.section(0)) == entry.beatFingerprint,
+            "drum-only import preserves the user's pitched material and the exact groove");
+        const auto repeated = PracticeIdeaController::fitRepeatingDrums(idea.beatSection, 40 * meter->numerator);
+        require(repeated.beats == 40 * meter->numerator &&
+            repeated.beatPatterns.at(32 * meter->numerator).division == idea.beatSection.beatPatterns.front().division &&
+            repeated.beatPatterns.at(32 * meter->numerator).lanes == idea.beatSection.beatPatterns.front().lanes,
+            "fitting a longer section repeats the editable groove beyond bar 32");
+
+        for (const auto& invalid : {QStringLiteral("missing-groove"), entry.grooveId}) {
+            auto bad = entry.generationRequest();
+            bad.grooveId = invalid;
+            bad.meterId = QStringLiteral("4-4");
+            bool rejected = false;
+            try { (void)generateCoupledPracticeIdeaSeeded(bad, entry.seed); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "unknown and meter-mismatched authored backbones are rejected");
+        }
+    }
+}
+
 void testReferenceSignaturesAndKeyAwareKit()
 {
     const GeneratedPracticeIdea idea = generateCoupledPracticeIdeaForTest(
@@ -1066,6 +1184,13 @@ int main(int argc, char** argv)
 {
     try {
         QApplication application(argc, argv);
+        if (application.arguments().contains(QStringLiteral("--meter-library"))) {
+            testMeterLibraryGrooves();
+            testCuratedIdeaDialog();
+            testCuratedIdeaSeedReproducibility();
+            std::cout << "Groove Library meter patterns, previews, imports and fingerprints passed\n";
+            return 0;
+        }
         testCatalogSurface();
         testGenerationWrappers();
         testResearchDrumSamples();
@@ -1075,6 +1200,7 @@ int main(int argc, char** argv)
         testReferenceDialog();
         testCuratedIdeaDialog();
         testCuratedIdeaSeedReproducibility();
+        testMeterLibraryGrooves();
         testReferenceSignaturesAndKeyAwareKit();
         testIdeaDetailsAndGeneratedSection();
         std::cout << "Practice idea and research drum boundary tests passed\n";

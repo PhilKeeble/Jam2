@@ -1,6 +1,7 @@
 #include "PracticeIdeaGenerator.hpp"
 
 #include "MusicTheory.hpp"
+#include "GrooveLibraryPatterns.hpp"
 #include "ResearchDrumKit.hpp"
 #include "StyleProfileCatalog.hpp"
 
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <stdexcept>
 
 namespace jam2::practice {
 namespace {
@@ -5074,6 +5076,7 @@ struct GrooveDef {
     int snareOffsetMs = 0;
     int timingVariationMs = 2;
     int velocityVariationPercent = 5;
+    bool writtenMeterPattern = false;
 };
 
 struct DrummerProfileSpec {
@@ -5717,8 +5720,39 @@ const GrooveDef& chooseGroove(
     const ProfileDefinition& profile,
     const GenerationRecipe& recipe,
     const VariationPlan& variation,
-    Rng& rng)
+    Rng& rng,
+    const QString& requestedGrooveId)
 {
+    if (!requestedGrooveId.isEmpty()) {
+        static const QVector<GrooveDef> library = [] {
+            QVector<GrooveDef> result;
+            for (const auto& definition : kMeterLibraryGrooves) {
+                const auto convertBar = [](const LibraryGrooveBar& bar) {
+                    return grooveBar(bar.kick, bar.snare, bar.closedHat,
+                        "", bar.ride, "", bar.crossStick);
+                };
+                auto value = groove("", definition.id, definition.name,
+                    definition.intent, definition.division,
+                    convertBar(definition.first), convertBar(definition.second),
+                    definition.intent, definition.swingPercent, 0, 2, 5);
+                value.writtenMeterPattern = true;
+                value.name = QString::fromUtf8(definition.name);
+                value.feelName = value.name;
+                result.push_back(std::move(value));
+            }
+            return result;
+        }();
+        for (std::size_t index = 0; index < kMeterLibraryGrooves.size(); ++index) {
+            const auto& definition = kMeterLibraryGrooves[index];
+            if (requestedGrooveId != QLatin1String(definition.id)) continue;
+            if (profile.id != QLatin1String(definition.profileId) ||
+                recipe.meterId != QLatin1String(definition.meterId)) {
+                throw std::invalid_argument("Library groove does not match its profile and meter");
+            }
+            return library.at(static_cast<int>(index));
+        }
+        throw std::invalid_argument("Unknown Groove Library backbone");
+    }
     QVector<const GrooveDef*> matching;
     int totalWeight = 0;
     const auto meterCompatible = [&recipe, &style](
@@ -7474,16 +7508,17 @@ void generateGroove(
     const StyleDef& style,
     const ProfileDefinition& profile,
     const VariationPlan& variation,
-    std::uint32_t seed)
+    std::uint32_t seed,
+    const QString& requestedGrooveId)
 {
     Rng rng(grooveSeed(seed, style.id, variation.id));
     const GrooveDef& family = chooseGroove(
-        style, profile, recipe, variation, rng);
+        style, profile, recipe, variation, rng, requestedGrooveId);
     const GrooveDef* arrivalFamily =
         popSectionArrivalFamily(family, profile);
     const GrooveDef* metalCleanFamily = nullptr;
     const GrooveDef* metalHalfTimeFamily = nullptr;
-    if (profile.id ==
+    if (!family.writtenMeterPattern && profile.id ==
             QStringLiteral("metal_modern_progressive")) {
         for (const GrooveDef& candidate :
              grooveFamilies()) {
@@ -7568,10 +7603,14 @@ void generateGroove(
             bar % 2 == 0
             ? activeFamily.first : activeFamily.second;
         BeatPattern& pattern = section.beatPatterns[beat];
-        pattern.division =
-            compound ? 1 : activeFamily.division;
+        pattern.division = family.writtenMeterPattern
+            ? family.division : compound ? 1 : activeFamily.division;
         pattern.lanes.fill(QString(pattern.division, QLatin1Char('.')), BeatGridModel::beatLaneNames().size());
         const auto unit = [&](const QString& text) {
+            if (family.writtenMeterPattern) {
+                return normalizedBarLane(text, recipe.beatsPerBar * family.division)
+                    .mid(within * family.division, family.division);
+            }
             return compound
                 ? compoundUnitFromBarLane(
                     text, sourceBeat, activeFamily.division,
@@ -7644,7 +7683,7 @@ void generateGroove(
         QStringList groups;
         for (int group : recipe.beatGrouping) groups << QString::number(group);
         recipe.grooveDecisions << QStringLiteral(
-            "The core groove repeats without time-stretching and accents the %1 grouping in %2/%3.")
+            "The core groove uses the written meter and accents the %1 grouping in %2/%3.")
             .arg(groups.join(QLatin1Char('+')))
             .arg(recipe.meterNumerator)
             .arg(recipe.meterDenominator);
@@ -7695,7 +7734,8 @@ void generateGroove(
     // Global melodic/harmonic complexity never enters this plan.
     DrummerProfileSpec drummer =
         drummerProfileSpec(profile.id);
-    if (family.id == QStringLiteral("country-waltz")) {
+    if (family.id == QStringLiteral("country-waltz") ||
+        family.id == QStringLiteral("library-country-waltz-3-4")) {
         drummer.fillVocabulary =
             QStringLiteral("country-waltz");
         drummer.performanceIntent = QStringLiteral(
@@ -7708,7 +7748,8 @@ void generateGroove(
         drummer.strongFillPulses = 2;
         drummer.maximumHitGrowth = 1.18;
     } else if (
-        family.id == QStringLiteral("country-compound")) {
+        family.id == QStringLiteral("country-compound") ||
+        family.id == QStringLiteral("library-country-ballad-6-8")) {
         drummer.fillVocabulary =
             QStringLiteral("country-compound");
         drummer.performanceIntent = QStringLiteral(
@@ -12989,7 +13030,7 @@ GeneratedPracticeIdea coupledIdea(
     beat.generatedKind = QStringLiteral("beat");
     beat.beatNotes.resize(beat.beats);
     beat.beatPatterns.resize(beat.beats);
-    generateGroove(beat, recipe, style, profile, variation, seed);
+    generateGroove(beat, recipe, style, profile, variation, seed, request.grooveId);
     Rng chordRhythmRng(
         performanceHash(seed, 0, 0, 0x3c6ef372U));
     generateChordRhythm(

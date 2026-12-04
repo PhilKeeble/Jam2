@@ -1134,12 +1134,12 @@ QJsonObject jam2RunBoundaryValidation(const QStringList& fixtureSpecs)
                 fingerprintsValid = fingerprintsValid && fingerprintValid;
                 if (!fingerprintValid) ++invalidFingerprints;
             }
-            const bool exactlyTwoPerProfile = perProfile.size() == 27 &&
+            const bool atLeastTwoPerProfile = perProfile.size() == 27 &&
                 std::all_of(perProfile.cbegin(), perProfile.cend(),
-                    [](int count) { return count == 2; });
+                    [](int count) { return count >= 2; });
             record(QStringLiteral("practice.curated-library-is-complete-and-reproducible"),
-                catalogError.isEmpty() && catalog.size() == 54 &&
-                exactlyTwoPerProfile && previewsValid && fingerprintsValid,
+                catalogError.isEmpty() && catalog.size() == 66 &&
+                atLeastTwoPerProfile && previewsValid && fingerprintsValid,
                 QStringLiteral(
                     "ideas=%1 profiles=%2 invalid_previews=%3 "
                     "invalid_fingerprints=%4 error=%5")

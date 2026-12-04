@@ -681,6 +681,8 @@ ParsedScenario parseScenario(const QString& path, const QJsonObject& source, con
              it.value().isBool()) ||
             (it.key() == QStringLiteral("drum_only_audio") &&
              it.value().isBool()) ||
+            (it.key() == QStringLiteral("library_meter_grooves") &&
+             it.value().isBool()) ||
             (it.key() == QStringLiteral("matched_complexity_seeds") &&
              it.value().isBool()) ||
             (it.key() == QStringLiteral("samples_per_cell") &&
@@ -1173,6 +1175,8 @@ int runFocusedOperation(const ParsedScenario& scenario, QJsonObject& result)
             corpus.value(QStringLiteral("render_audio")).toBool(true);
         options.drumOnlyAudio =
             corpus.value(QStringLiteral("drum_only_audio")).toBool(false);
+        options.libraryMeterGrooves =
+            corpus.value(QStringLiteral("library_meter_grooves")).toBool(false);
         options.matchedComplexitySeeds =
             corpus.value(QStringLiteral("matched_complexity_seeds"))
                 .toBool(false);

@@ -11,6 +11,7 @@ struct Jam2MusicCorpusOptions {
     // Zero enumerates native forms. A positive value emits one custom form of
     // this length per profile, which is used to author the groove library.
     int fixedBars = 0;
+    bool libraryMeterGrooves = false;
     QString styleId;
     QString profileId;
 };

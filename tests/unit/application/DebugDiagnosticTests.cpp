@@ -330,7 +330,7 @@ void testLifecycleEntrypoint(const QString& executable)
     }
 }
 
-void testMusicCorpusEntrypoint(const QString& executable)
+void testMusicCorpusEntrypoint(const QString& executable, bool meterGrooves = false)
 {
     const int before = failures;
     QTemporaryDir root;
@@ -351,11 +351,12 @@ void testMusicCorpusEntrypoint(const QString& executable)
         }},
         {QStringLiteral("corpus"), QJsonObject{
             {QStringLiteral("render_audio"), true},
-            {QStringLiteral("drum_only_audio"), false},
+            {QStringLiteral("drum_only_audio"), meterGrooves},
+            {QStringLiteral("library_meter_grooves"), meterGrooves},
             {QStringLiteral("matched_complexity_seeds"), true},
             {QStringLiteral("samples_per_cell"), 2},
-            {QStringLiteral("fixed_bars"), 4},
-            {QStringLiteral("profile_id"), QStringLiteral("funk_static_pocket")},
+            {QStringLiteral("fixed_bars"), meterGrooves ? 32 : 4},
+            {QStringLiteral("profile_id"), meterGrooves ? QStringLiteral("pop_loop") : QStringLiteral("funk_static_pocket")},
         }},
     }), "music corpus fixture writes its bounded single-profile scenario");
     const ProcessResult process = runProcess(
@@ -383,8 +384,22 @@ void testMusicCorpusEntrypoint(const QString& executable)
             result.value(QStringLiteral("samples")).toInt() == 6 &&
             result.value(QStringLiteral("audio_mixes")).toInt() == 2 &&
             corpus.value(QStringLiteral("samples")).toArray().size() == 6 &&
-            wavFiles >= 4,
+            wavFiles >= (meterGrooves ? 2 : 4),
         "staged single-profile corpus generates structure, full mixes, and drum WAVs");
+    if (meterGrooves) {
+        const auto samples = corpus.value(QStringLiteral("samples")).toArray();
+        expect(samples.size() == 6, "authored meter corpus retains two seeds at each of three complexity levels");
+        for (const auto& value : samples) {
+            const auto sample = value.toObject();
+            const auto recipe = sample.value(QStringLiteral("recipe")).toObject();
+            expect(sample.value(QStringLiteral("requested_bars")).toInt() == 32 &&
+                sample.value(QStringLiteral("requested_meter")).toString() == QStringLiteral("6-8") &&
+                recipe.value(QStringLiteral("groove")).toObject().value(QStringLiteral("id")).toString() ==
+                    QStringLiteral("library-pop-ballad-6-8") &&
+                recipe.value(QStringLiteral("bpm")).toInt() == 72,
+                "authoring command uses the exact library backbone, meter and pulse tempo");
+        }
+    }
     if (failures != before) {
         root.setAutoRemove(false);
         std::cerr << "music corpus artifacts retained at "
@@ -415,6 +430,8 @@ int main(int argc, char** argv)
         testLifecycleEntrypoint(executable);
     } else if (mode == QStringLiteral("corpus")) {
         testMusicCorpusEntrypoint(executable);
+    } else if (mode == QStringLiteral("meter-corpus")) {
+        testMusicCorpusEntrypoint(executable, true);
     } else {
         std::cerr << "unknown debug diagnostic test mode\n";
         return 2;

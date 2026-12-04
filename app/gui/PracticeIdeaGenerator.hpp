@@ -20,6 +20,8 @@ struct ChordIdeaRequest {
     QString profileId;
     QString formId;
     QString meterId;
+    // Optional authored Groove Library backbone. Validated against profile/meter.
+    QString grooveId;
     QString productionFamilyId;
     QString modeId;
     PracticeIdeaParts parts = PracticeIdeaParts::FullArrangement;
