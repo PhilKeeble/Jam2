@@ -221,7 +221,8 @@ Snapshot snapshotControl(
         fail(QStringLiteral("exact control snapshot %1 omitted required state").arg(id));
         return result;
     }
-    result.activeModal = event.value(QStringLiteral("window")).toObject()
+    result.window = event.value(QStringLiteral("window")).toObject();
+    result.activeModal = result.window
         .value(QStringLiteral("active_modal")).toBool();
     result.jam = event.value(QStringLiteral("jam")).toObject();
     result.content = event.value(QStringLiteral("content")).toObject();
@@ -1659,6 +1660,31 @@ int main(int argc, char* argv[])
         QJsonObject hello;
         if (!receive(coordinator.peer(index), QStringLiteral("hello"), hello)) {
             return 1;
+        }
+    }
+
+    if (startupOnly) {
+        for (std::size_t index = 0; index < FourPeerCoordinator::kPeerCount; ++index) {
+            auto& peer = coordinator.peer(index);
+            const QString prefix = QStringLiteral("async-local-startup-%1-").arg(index + 1);
+            const QString cancel = QStringLiteral("application.local-engine.cancel");
+            const auto initial = waitForControl(peer, prefix + "ready", cancel);
+            if (!initial.activeModal ||
+                initial.window.value(QStringLiteral("event_loop_level")).toInt() != 1) {
+                fail(QStringLiteral("startup dialog must leave the main event loop unnested"));
+                return 1;
+            }
+            const QString duplicate = prefix + "duplicate-open";
+            if (!send(peer, {{"type", "application.local-dialog.open"}, {"id", duplicate}}) ||
+                !receiveApplied(peer, duplicate)) return 1;
+            const auto repeated = snapshotControl(peer, prefix + "single-dialog", cancel);
+            if (!repeated.controls.contains(cancel) ||
+                repeated.window.value(QStringLiteral("event_loop_level")).toInt() != 1) {
+                fail(QStringLiteral("repeated startup requests must reuse the existing asynchronous dialog"));
+                return 1;
+            }
+            closeModal(peer, prefix + "cancel", cancel);
+            (void)waitForControlAbsent(peer, prefix + "closed", cancel);
         }
     }
 

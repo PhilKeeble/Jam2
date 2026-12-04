@@ -5,6 +5,7 @@
 #include "ConnectionGuidance.hpp"
 #include "GuiControlContract.hpp"
 #include "GuiInteractionPolicy.hpp"
+#include "GuiPresentation.hpp"
 #include "PerformanceWidgets.hpp"
 #include "SectionTimeline.hpp"
 #include "SessionStartupDialogs.hpp"
@@ -36,6 +37,7 @@
 #include <QTabBar>
 #include <QTextEdit>
 #include <QThreadPool>
+#include <QThread>
 #include <QTimer>
 #include <QToolTip>
 #include <QHelpEvent>
@@ -59,6 +61,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <vector>
 #include <ctime>
 #if defined(_WIN32)
@@ -582,6 +585,126 @@ void testLocalEngineDialogState()
         "local engine dialog trims both edited channel lists");
     expect(edited.saveDefaults,
         "local engine dialog returns the edited persistence choice");
+}
+
+void testLocalEngineDialogAsync()
+{
+    using namespace jam2::gui;
+    const auto drain = [] {
+        QEventLoop events;
+        QTimer::singleShot(0, &events, &QEventLoop::quit);
+        events.exec();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+    SessionAudioDeviceList devices;
+    SessionAudioDeviceChoice device;
+    device.label = QStringLiteral("Fake device");
+    device.id = QStringLiteral("17");
+    device.stableId = device.id;
+#ifdef Q_OS_MACOS
+    device.backend = QStringLiteral("CoreAudio");
+#else
+    device.backend = QStringLiteral("ASIO");
+#endif
+    device.inputChannels = 2;
+    device.outputChannels = 2;
+    devices.devices = {device};
+    devices.selectedId = QStringLiteral("17");
+    LocalEngineDialogState initial;
+    initial.selectedDeviceId = devices.selectedId;
+    initial.inputChannels = QStringLiteral("1");
+    initial.outputChannels = QStringLiteral("1,2");
+    QWidget owner;
+    owner.resize(1000, 800);
+    owner.show();
+    int completions = 0;
+    int completionLoopLevel = -1;
+    LocalEngineDialogState accepted;
+    bool heartbeat = false;
+    int heartbeatLoopLevel = -1;
+    QTimer::singleShot(0, &owner, [&] {
+        heartbeat = true;
+        heartbeatLoopLevel = QThread::currentThread()->loopLevel();
+    });
+    int deviceTests = 0;
+    auto dialog = LocalEngineDialog::showAsync(owner, initial, devices,
+        {[&](const AudioDeviceTestRequest& request, QPushButton*, QWidget*) {
+            expect(request.outputDeviceId == 17, "async Test Device receives the selected device");
+            ++deviceTests;
+        }},
+        [&](LocalEngineDialogState state) {
+            expect(QApplication::activeModalWidget() == nullptr,
+                "audio-start completion runs after the startup modal has closed");
+            ++completions;
+            completionLoopLevel = QThread::currentThread()->loopLevel();
+            accepted = std::move(state);
+        });
+    expect(dialog && dialog->parentWidget() == &owner && dialog->isVisible() &&
+            dialog->windowModality() == Qt::WindowModal &&
+            QApplication::activeModalWidget() == dialog.data(),
+        "async startup presents a visible window-modal dialog owned by the main window");
+    expect(!heartbeat && completions == 0,
+        "presenting startup returns without pumping events or waiting for a user response");
+    drain();
+    expect(heartbeat && heartbeatLoopLevel == 1 && dialog,
+        "the main event loop continues while the startup dialog stays open");
+    if (!dialog) return;
+    auto* inputs = qobject_cast<QLineEdit*>(findControl(*dialog,
+        QStringLiteral("application.local-engine.input-channels")));
+    auto* save = qobject_cast<QCheckBox*>(findControl(*dialog,
+        QStringLiteral("application.local-engine.save-defaults")));
+    auto* start = qobject_cast<QAbstractButton*>(findControl(*dialog,
+        QStringLiteral("application.local-engine.start")));
+    expect(inputs && save && start, "async startup exposes its real editing and Start controls");
+    if (!inputs || !save || !start) return;
+    inputs->setText(QStringLiteral(" 2 "));
+    save->setChecked(true);
+    expect(clickControl(*dialog, QStringLiteral("application.local-engine.test-device")) &&
+            deviceTests == 1 && completions == 0,
+        "Test Device remains interactive without accepting or starting audio");
+    sendMouse(*start, QEvent::MouseButtonPress, start->rect().center(), Qt::LeftButton, Qt::LeftButton);
+    sendMouse(*start, QEvent::MouseButtonRelease, start->rect().center(), Qt::LeftButton, Qt::NoButton);
+    expect(completions == 0 && !dialog->isVisible(),
+        "Start closes the modal before queuing the typed completion");
+    drain();
+    expect(completions == 1 && completionLoopLevel == 1 && !dialog &&
+            accepted.selectedDeviceId == QStringLiteral("17") &&
+            accepted.sampleRate == initial.sampleRate && accepted.bufferSize == initial.bufferSize &&
+            accepted.inputChannels == QStringLiteral("2") &&
+            accepted.outputChannels == initial.outputChannels && accepted.saveDefaults,
+        "Start delivers edited typed state exactly once and releases the dialog");
+
+    for (int cancelMethod = 0; cancelMethod < 3; ++cancelMethod) {
+        dialog = LocalEngineDialog::showAsync(owner, initial, devices, {},
+            [&](LocalEngineDialogState) { ++completions; });
+        if (cancelMethod == 0) {
+            (void)clickControl(*dialog, QStringLiteral("application.local-engine.cancel"));
+        } else if (cancelMethod == 1) {
+            QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QApplication::sendEvent(dialog.data(), &escape);
+        } else {
+            dialog->close();
+        }
+        drain();
+        expect(!dialog && completions == 1 && QApplication::activeModalWidget() == nullptr,
+            "Cancel, Escape and window close release the modal without starting audio or saving edits");
+    }
+
+    for (bool acceptBeforeDestruction : {false, true}) {
+        auto parent = std::make_unique<QWidget>();
+        dialog = LocalEngineDialog::showAsync(*parent, initial, devices, {},
+            [&](LocalEngineDialogState) { ++completions; });
+        if (acceptBeforeDestruction) {
+            auto* button = qobject_cast<QAbstractButton*>(findControl(*dialog,
+                QStringLiteral("application.local-engine.start")));
+            expect(button != nullptr, "owned dialog has a Start control");
+            if (button) button->click();
+        }
+        parent.reset();
+        drain();
+        expect(!dialog && completions == 1,
+            "destroying the owner cleans up an open dialog and cancels any queued audio start");
+    }
 }
 
 void testCreateDialogCommitsFreshIdentity()
@@ -2159,6 +2282,12 @@ void benchmarkPerformanceRendering(bool staticViews = false)
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--local-engine-async")) {
+        installCompactDialogPolicy(app);
+        testLocalEngineDialogState();
+        testLocalEngineDialogAsync();
+        return failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == QStringLiteral("--performance-background")) {
         testPerformanceBackgroundPresentation();
         return failures == 0 ? 0 : 1;

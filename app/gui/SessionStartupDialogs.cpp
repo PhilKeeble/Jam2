@@ -19,6 +19,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -176,6 +177,30 @@ void applyJoinTuning(
 }
 
 } // namespace
+
+QPointer<LocalEngineDialog> LocalEngineDialog::showAsync(
+    QWidget& owner,
+    LocalEngineDialogState initial,
+    SessionAudioDeviceList devices,
+    LocalEngineDialogCallbacks callbacks,
+    std::function<void(LocalEngineDialogState)> accepted)
+{
+    QPointer<LocalEngineDialog> dialog = new LocalEngineDialog(
+        std::move(initial), std::move(devices), std::move(callbacks), &owner);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    QObject::connect(dialog, &QDialog::finished, &owner,
+        [dialog, &owner, accepted = std::move(accepted)](int result) mutable {
+            auto completion = std::exchange(accepted, {});
+            if (result != QDialog::Accepted || !completion) return;
+            QTimer::singleShot(0, &owner,
+                [state = dialog->state(), completion = std::move(completion)]() mutable {
+                    completion(std::move(state));
+                });
+        });
+    // Keep the application's native event loop in charge during startup.
+    dialog->open();
+    return dialog;
+}
 
 LocalEngineDialog::LocalEngineDialog(
     LocalEngineDialogState initial,

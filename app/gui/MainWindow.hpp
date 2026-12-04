@@ -41,6 +41,7 @@
 #include <QList>
 #include <QMap>
 #include <QPair>
+#include <QPointer>
 #include <QSet>
 #include <QSlider>
 #include <QSpinBox>
@@ -163,6 +164,7 @@ private:
     QJsonObject automationTransferSnapshot() const;
     void clearAutomationTransferPause();
     void showLocalPerformSetup();
+    void applyLocalPerformSetup(const jam2::gui::LocalEngineDialogState& state);
     void startLocalPerform();
     void showStartJamDialog();
     void showJoinJamDialog();
@@ -918,6 +920,7 @@ private:
     QTimer trackTimelineTimer_;
     QTimer playbackGridTimer_;
     bool shuttingDown_ = false;
+    QPointer<jam2::gui::LocalEngineDialog> localPerformSetupDialog_;
     bool automationHeadlessAudio_ = false;
     Jam2TestInputMode automationTestInput_ = Jam2TestInputMode::Silence;
     bool automationSuppressDialogs_ = false;

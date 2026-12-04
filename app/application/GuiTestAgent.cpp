@@ -39,6 +39,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QThread>
 #include <QTimer>
 #include <QWidget>
 
@@ -634,6 +635,7 @@ void GuiTestAgent::handle(const QJsonObject& command)
                 {QStringLiteral("title"), boundedText(window_.windowTitle())},
                 {QStringLiteral("visible"), window_.isVisible()},
                 {QStringLiteral("enabled"), window_.isEnabled()},
+                {QStringLiteral("event_loop_level"), QThread::currentThread()->loopLevel()},
                 {QStringLiteral("width"), window_.width()},
                 {QStringLiteral("height"), window_.height()},
                 {QStringLiteral("active_modal"), QApplication::activeModalWidget() != nullptr},

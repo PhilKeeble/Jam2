@@ -2108,7 +2108,12 @@ void MainWindow::updateJamSessionHeaderStatus(
 
 void MainWindow::showLocalPerformSetup()
 {
-    if (jam2_.isRunning()) {
+    if (jam2_.isRunning() || shuttingDown_) {
+        return;
+    }
+    if (localPerformSetupDialog_) {
+        localPerformSetupDialog_->raise();
+        localPerformSetupDialog_->activateWindow();
         return;
     }
     refreshDevices();
@@ -2141,23 +2146,17 @@ void MainWindow::showLocalPerformSetup()
         const jam2::gui::AudioDeviceTestRequest& request, QPushButton* button, QWidget* parent) {
         testDeviceSelection(request, button, parent);
     };
-    jam2::gui::LocalEngineDialog dialog(
-        initial, devices, std::move(callbacks), this);
-    const auto centerDialog = [this, &dialog] {
-        const QPoint center = frameGeometry().center();
-        const QSize dialogFrame = dialog.frameGeometry().size();
-        dialog.move(
-            center.x() - dialogFrame.width() / 2,
-            center.y() - dialogFrame.height() / 2);
-    };
-    dialog.show();
-    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-    centerDialog();
-    QTimer::singleShot(50, &dialog, centerDialog);
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-    const jam2::gui::LocalEngineDialogState state = dialog.state();
+    localPerformSetupDialog_ = jam2::gui::LocalEngineDialog::showAsync(
+        *this, initial, devices, std::move(callbacks),
+        [this](jam2::gui::LocalEngineDialogState state) {
+            if (!shuttingDown_ && !jam2_.isRunning()) applyLocalPerformSetup(state);
+        });
+    QObject::connect(localPerformSetupDialog_, &QDialog::finished, this,
+        [this] { localPerformSetupDialog_.clear(); });
+}
+
+void MainWindow::applyLocalPerformSetup(const jam2::gui::LocalEngineDialogState& state)
+{
     if (state.selectedDeviceId.isEmpty()) {
         QMessageBox::warning(
             this,

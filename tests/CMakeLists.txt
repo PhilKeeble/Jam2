@@ -1122,6 +1122,16 @@ qt_add_resources(jam2_gui_widget_boundary_tests "jam2_widget_performance_assets"
     FILES "${CMAKE_SOURCE_DIR}/assets/performance-nebula-v1.png")
 add_test(NAME jam2_gui_widget_boundary_units
     COMMAND $<TARGET_FILE:jam2_gui_widget_boundary_tests>)
+add_test(NAME jam2_local_engine_async_units
+    COMMAND $<TARGET_FILE:jam2_gui_widget_boundary_tests> --local-engine-async)
+set_tests_properties(jam2_local_engine_async_units PROPERTIES
+    LABELS "unit;gui;widget;audio;dialog;session-startup"
+    TIMEOUT 15
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(WIN32)
+    set_tests_properties(jam2_local_engine_async_units PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
+endif()
 add_test(NAME jam2_looper_waveform_alignment_units
     COMMAND $<TARGET_FILE:jam2_gui_widget_boundary_tests> --looper-waveform)
 set_tests_properties(jam2_looper_waveform_alignment_units PROPERTIES

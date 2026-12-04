@@ -4,6 +4,7 @@
 #include "AudioDeviceUiSupport.hpp"
 
 #include <QDialog>
+#include <QPointer>
 #include <QString>
 #include <QVector>
 
@@ -85,6 +86,15 @@ struct JoinJamDialogCallbacks {
 
 class LocalEngineDialog final : public QDialog {
 public:
+    // The window owns the dialog. Accepted state is delivered on a later event
+    // turn, after closing the modal, and is cancelled if the owner is destroyed.
+    static QPointer<LocalEngineDialog> showAsync(
+        QWidget& owner,
+        LocalEngineDialogState initial,
+        SessionAudioDeviceList devices,
+        LocalEngineDialogCallbacks callbacks,
+        std::function<void(LocalEngineDialogState)> accepted);
+
     LocalEngineDialog(
         LocalEngineDialogState initial,
         SessionAudioDeviceList devices,
