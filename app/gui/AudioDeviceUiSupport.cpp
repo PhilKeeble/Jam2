@@ -138,8 +138,12 @@ AudioDeviceControls::AudioDeviceControls(QFormLayout* form, QComboBox* device,
     pairLayout->addWidget(secondaryBox_, 1, Qt::AlignTop);
     auto* secondaryForm = new QFormLayout(secondaryBox_);
     secondaryDriver_ = new QComboBox(secondaryBox_);
-    secondaryDriver_->addItem(QStringLiteral("WASAPI"), static_cast<int>(jam2::audio::SecondaryInputBackend::Wasapi));
-    secondaryDriver_->addItem(QStringLiteral("ASIO"), static_cast<int>(jam2::audio::SecondaryInputBackend::Asio));
+    if (coreAudioHost)
+        secondaryDriver_->addItem(QStringLiteral("CoreAudio"), static_cast<int>(jam2::audio::SecondaryInputBackend::CoreAudio));
+    else {
+        secondaryDriver_->addItem(QStringLiteral("WASAPI"), static_cast<int>(jam2::audio::SecondaryInputBackend::Wasapi));
+        secondaryDriver_->addItem(QStringLiteral("ASIO"), static_cast<int>(jam2::audio::SecondaryInputBackend::Asio));
+    }
     secondaryDevice_ = new QComboBox(secondaryBox_);
     secondaryDevice_->setMinimumContentsLength(20);
     secondaryDevice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -151,7 +155,10 @@ AudioDeviceControls::AudioDeviceControls(QFormLayout* form, QComboBox* device,
     secondaryForm->addRow(QStringLiteral("Device"), secondaryDevice_);
     secondaryForm->addRow(QStringLiteral("Input channels"), secondaryChannels_);
     secondaryForm->addRow(QStringLiteral("Buffer size"), secondaryBuffer_);
-    auto* note = new QLabel(QStringLiteral("Secondary Input intended for communication only. Inputs intended for recording should route through your audio interface"), secondaryBox_);
+    secondaryForm->setRowVisible(secondaryDriver_, !coreAudioHost);
+    auto* note = new QLabel(coreAudioHost
+        ? QStringLiteral("Both inputs use the selected sample rate and buffer size. CoreAudio synchronizes the devices in a private aggregate.")
+        : QStringLiteral("Secondary Input intended for communication only. Inputs intended for recording should route through your audio interface"), secondaryBox_);
     note->setWordWrap(true); note->setTextFormat(Qt::PlainText);
     note->setMinimumWidth(240);
     secondaryForm->addRow(note);
@@ -171,6 +178,7 @@ AudioDeviceControls::AudioDeviceControls(QFormLayout* form, QComboBox* device,
     detailsForm->addRow(QStringLiteral("Queue capacity"), secondaryCapacity_);
     detailsForm->addRow(QStringLiteral("Correction limit"), secondaryCorrection_);
     secondaryForm->addRow(detailsButton); secondaryForm->addRow(details); details->hide();
+    secondaryForm->setRowVisible(detailsButton, !coreAudioHost);
     QObject::connect(detailsButton, &QToolButton::toggled, details, &QWidget::setVisible);
     auto* remove = new QPushButton(QStringLiteral("Remove secondary input"), secondaryBox_);
     secondaryForm->addRow(remove);
@@ -178,7 +186,6 @@ AudioDeviceControls::AudioDeviceControls(QFormLayout* form, QComboBox* device,
     int inputRow = 0; form_->getWidgetPosition(inputChannels_, &inputRow, &role);
     form_->insertRow(inputRow + 1, QString(), addSecondary_);
     inputPair_->hide();
-    addSecondary_->setVisible(!coreAudioHost);
     for (const auto& item : {std::pair<QWidget*, QString>{addSecondary_, QStringLiteral("add-secondary-input")},
         {remove, QStringLiteral("secondary.remove")}, {secondaryDriver_, QStringLiteral("secondary.driver")},
         {secondaryDevice_, QStringLiteral("secondary.device")}, {secondaryChannels_, QStringLiteral("secondary.input-channels")},
@@ -279,9 +286,11 @@ void AudioDeviceControls::populateSecondary(const QString& selected)
     const auto backend = static_cast<jam2::audio::SecondaryInputBackend>(secondaryDriver_->currentData().toInt());
     const QSignalBlocker blocker(secondaryDevice_);
     secondaryDevice_->clear();
-    const auto name = backend == jam2::audio::SecondaryInputBackend::Asio ? QStringLiteral("ASIO") : QStringLiteral("WASAPI");
+    const auto name = backend == jam2::audio::SecondaryInputBackend::CoreAudio ? QStringLiteral("CoreAudio") :
+        backend == jam2::audio::SecondaryInputBackend::Asio ? QStringLiteral("ASIO") : QStringLiteral("WASAPI");
     for (const auto& choice : choices_)
-        if (choice.backend == name && (name == QStringLiteral("ASIO") || choice.direction == jam2::audio::EndpointDirection::Input))
+        if (choice.backend == name && (name == QStringLiteral("CoreAudio") ? choice.inputChannels > 0 :
+                name == QStringLiteral("ASIO") || choice.direction == jam2::audio::EndpointDirection::Input))
             secondaryDevice_->addItem(choice.label, choice.stableId);
     if (!selected.isEmpty()) {
         int index = secondaryDevice_->findData(selected);
@@ -295,7 +304,7 @@ void AudioDeviceControls::populateSecondary(const QString& selected)
 void AudioDeviceControls::applySecondary(const jam2::audio::SecondaryInputConfig& config)
 {
     const QSignalBlocker blocker(secondaryDriver_);
-    secondaryDriver_->setCurrentIndex(config.backend == jam2::audio::SecondaryInputBackend::Asio ? 1 : 0);
+    secondaryDriver_->setCurrentIndex(qMax(0, secondaryDriver_->findData(static_cast<int>(config.backend))));
     populateSecondary(QString::fromStdString(config.device_id));
     QStringList channels;
     for (int channel : config.channels) channels.append(QString::number(channel + 1));
@@ -604,6 +613,21 @@ QString audioDeviceRuntimeText(const jam2::audio::StreamInfo& stream,
         .arg(secondary.underrun_frames).arg(secondary.overrun_frames).arg(secondary.discontinuities)
         .arg(secondary.failed ? QStringLiteral("yes") : QStringLiteral("no")).arg(secondary.error) : QString{};
     if (stream.device.backend == "CoreAudio") {
+        const auto channelText = [](const std::vector<int>& channels) {
+            QStringList numbers;
+            for (const int channel : channels) numbers.append(QString::number(channel + 1));
+            return numbers.isEmpty() ? QStringLiteral("None") : numbers.join(QLatin1Char(','));
+        };
+        QStringList devices;
+        for (const auto& device : stream.coreaudio_devices)
+            devices.append(QStringLiteral("%1 (%2)")
+                .arg(QString::fromStdString(device.name).toHtmlEscaped(),
+                     QString::fromStdString(jam2::audio::stable_device_id(device)).toHtmlEscaped()));
+        const QString inputs = stream.secondary_input.enabled()
+            ? QStringLiteral("<br>Primary input channels: %1<br>Secondary input: %2 | Channels: %3")
+                .arg(channelText(stream.channels.input),
+                     QString::fromStdString(stream.secondary_input_device_name).toHtmlEscaped(),
+                     channelText(stream.secondary_input.channels)) : QString{};
         return QStringLiteral("<b>CoreAudio</b><br>Input: %1 | Output: %2<br>"
             "Private aggregate: %3 | Clock: output | Input drift correction: %4<br>"
             "Sample rate %5 Hz | Buffer %6 frames | Input/output latency %7/%8 frames")
@@ -612,7 +636,10 @@ QString audioDeviceRuntimeText(const jam2::audio::StreamInfo& stream,
                  stream.private_aggregate ? QStringLiteral("yes") : QStringLiteral("no"),
                  stream.input_drift_compensation ? QStringLiteral("on (CoreAudio)") : QStringLiteral("off"))
             .arg(stream.sample_rate, 0, 'f', 0).arg(stream.buffer_size)
-            .arg(stream.input_latency_frames).arg(stream.output_latency_frames);
+            .arg(stream.input_latency_frames).arg(stream.output_latency_frames) + inputs +
+            QStringLiteral("<br>Devices: %1<br>Stream input channels: %2 | Stream output channels: %3")
+                .arg(devices.join(QStringLiteral("; ")), channelText(stream.coreaudio_channels.input),
+                     channelText(stream.coreaudio_channels.output));
     }
     if (stream.device.backend != "WASAPI") return secondaryText;
     return QStringLiteral("<b>WASAPI shared</b><br>Input: %1 | Output: %2<br>"

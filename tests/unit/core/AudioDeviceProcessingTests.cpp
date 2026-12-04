@@ -343,6 +343,17 @@ void testCoreAudioBufferProcessing()
             std::all_of(disabledSamples.begin(), disabledSamples.end(),
                 [](std::int32_t sample) { return sample == 0; }),
         "CoreAudio disabled streams retain global channel numbering and render selected null input as silence");
+    const std::array<coreaudio::ConstFloatChannelView, 2> selectedViews{enabled, disabled};
+    std::array<std::int32_t, 8> selectedScratch{};
+    std::array<const std::int32_t*, 2> selectedPointers{};
+    expect(coreaudio::copy_input_channels(selectedViews, 4, 4, selectedScratch, selectedPointers) &&
+        selectedPointers[0] == selectedScratch.data() && selectedPointers[1] == selectedScratch.data() + 4 &&
+        selectedPointers[0][0] == coreaudio::float_to_i32(.1f) && selectedPointers[1][0] == 0,
+        "selected CoreAudio device views convert to stable logical slots with unavailable input silent");
+    expect(!coreaudio::copy_input_channels(selectedViews, 5, 4, selectedScratch, selectedPointers) &&
+        !coreaudio::copy_input_channels(selectedViews, 4, 4, std::span(selectedScratch).first(4), selectedPointers) &&
+        !coreaudio::copy_input_channels(selectedViews, 4, 4, selectedScratch, std::span(selectedPointers).first(1)),
+        "CoreAudio input conversion rejects oversized callbacks and invalid storage before accessing samples");
     disabledList->mBuffers[0].mDataByteSize = 0;
     expect(coreaudio::buffer_frames(disabledList) == 4 && coreaudio::input_channel(disabledList, 2).available(),
         "disabled aggregate streams with zero-sized buffers must not suppress active device callbacks");

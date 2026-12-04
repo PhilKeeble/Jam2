@@ -115,7 +115,8 @@ void loadAudio(QSettings& settings, AudioDevicePreference& value)
     auto& secondary = value.secondaryInput;
     const int backend = settings.value(QStringLiteral("secondary/backend"), 0).toInt();
     secondary.backend = backend == 1 ? jam2::audio::SecondaryInputBackend::Wasapi :
-        backend == 2 ? jam2::audio::SecondaryInputBackend::Asio : jam2::audio::SecondaryInputBackend::None;
+        backend == 2 ? jam2::audio::SecondaryInputBackend::Asio :
+        backend == 3 ? jam2::audio::SecondaryInputBackend::CoreAudio : jam2::audio::SecondaryInputBackend::None;
     secondary.device_id = settings.value(QStringLiteral("secondary/device_id")).toString().toStdString();
     secondary.channels = {0};
     if (settings.contains(QStringLiteral("secondary/channels"))) {

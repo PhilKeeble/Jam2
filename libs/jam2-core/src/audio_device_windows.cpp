@@ -1010,8 +1010,11 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
     int id, double rate, long frames, InputChannels input_channels, ChannelSelection channels,
     MonoRingBuffer& capture, MonoRingBuffer& pitch, MonoRingBuffer& playback,
     std::size_t prefill, StreamControl& control, OutputRecorder* recorder,
-    TrackTakeRecorder* takes, const WasapiConfig& wasapi, const CoreAudioConfig& coreaudio)
+    TrackTakeRecorder* takes, const WasapiConfig& wasapi, const CoreAudioConfig& coreaudio,
+    const SecondaryInputConfig& secondary)
 {
+    if (secondary.backend == SecondaryInputBackend::CoreAudio)
+        throw std::runtime_error("CoreAudio is only available on macOS");
     if (!coreaudio.output_device_uid.empty()) throw std::runtime_error("CoreAudio is only available on macOS");
     if (!wasapi.output_endpoint_id.empty()) return start_wasapi_stream(
         id, rate, frames, wasapi, capture, pitch, playback, prefill, control, recorder, takes);

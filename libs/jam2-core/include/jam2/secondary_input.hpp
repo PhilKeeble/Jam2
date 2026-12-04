@@ -10,7 +10,7 @@
 
 namespace jam2::audio {
 
-enum class SecondaryInputBackend : std::uint8_t { None, Wasapi, Asio };
+enum class SecondaryInputBackend : std::uint8_t { None, Wasapi, Asio, CoreAudio };
 
 struct SecondaryInputConfig {
     SecondaryInputBackend backend = SecondaryInputBackend::None;
@@ -26,6 +26,7 @@ struct SecondaryInputConfig {
 
 struct SecondaryInputStatus {
     bool enabled = false;
+    bool coreaudio_managed = false; // Queue/correction fields do not apply to native CoreAudio aggregation.
     bool failed = false;
     long error = 0;
     std::size_t channels = 0;

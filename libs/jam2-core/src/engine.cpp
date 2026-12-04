@@ -1259,8 +1259,10 @@ void Engine::start(const EngineConfig& requested)
                     if (device.id == impl_->config.audio_device_id && audio::stable_device_id(device) == secondary.device_id)
                         throw std::runtime_error("Primary and secondary ASIO inputs must use different drivers");
             }
-            impl_->secondary_stream = audio::start_secondary_input(secondary, impl_->config.sample_rate);
-            control.secondary_input = &impl_->secondary_stream->buffer();
+            if (secondary.backend != audio::SecondaryInputBackend::CoreAudio) {
+                impl_->secondary_stream = audio::start_secondary_input(secondary, impl_->config.sample_rate);
+                control.secondary_input = &impl_->secondary_stream->buffer();
+            }
         }
         const auto pattern = impl_->config.metronome_pattern;
         control.prepared_source = impl_->prepared_source.get();
@@ -1363,7 +1365,8 @@ void Engine::start(const EngineConfig& requested)
                 impl_->recorder.get(),
                 impl_->track_take_recorder.get(),
                 impl_->config.wasapi,
-                impl_->config.coreaudio);
+                impl_->config.coreaudio,
+                impl_->config.secondary_input);
         }
         impl_->stream_info = impl_->stream != nullptr ? impl_->stream->info() : audio::StreamInfo{};
         impl_->stream_info.secondary_input = impl_->config.secondary_input;
@@ -1667,6 +1670,8 @@ EngineSnapshot Engine::snapshot() const noexcept
         result.device_status = impl_->stream->status();
         if (impl_->secondary_stream)
             result.secondary_input_status = impl_->secondary_stream->buffer().status();
+        else
+            result.secondary_input_status = impl_->stream->secondary_input_status();
     }
     if (impl_->recorder != nullptr) {
         const auto recording = impl_->recorder->snapshot();

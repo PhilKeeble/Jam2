@@ -58,7 +58,8 @@ bool ApplicationRuntime::ensureEngine(
         if (!requested.wasapi.output_endpoint_id.empty())
             requested.channels = jam2::audio::automatic_wasapi_channels(requested.wasapi, jam2::audio::list_devices());
         if (!requested.coreaudio.output_device_uid.empty()) {
-            const auto plan = jam2::audio::plan_coreaudio_devices(requested.coreaudio, requested.channels, jam2::audio::list_devices());
+            const auto plan = jam2::audio::plan_coreaudio_devices(requested.coreaudio, requested.channels,
+                jam2::audio::list_devices(), requested.secondary_input);
             requested.channels = plan.device_channels;
             requested.audio_device_id = plan.output.id;
         }

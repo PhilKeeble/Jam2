@@ -512,19 +512,23 @@ public:
         ScopedCF uuidText(CFUUIDCreateString(kCFAllocatorDefault, uuid.get()));
         ScopedCF uid(CFStringCreateWithFormat(kCFAllocatorDefault, nullptr, CFSTR("org.jam2.private.%@"), uuidText.get()));
         ScopedCF outputUid(CFStringCreateWithCString(kCFAllocatorDefault, stable_device_id(plan.output).c_str(), kCFStringEncodingUTF8));
-        ScopedCF inputUid(CFStringCreateWithCString(kCFAllocatorDefault, stable_device_id(plan.input).c_str(), kCFStringEncodingUTF8));
         const int one = 1, zero = 0;
         ScopedCF enabled(CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &one));
         ScopedCF disabled(CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &zero));
         const void* subKeys[]{CFSTR(kAudioSubDeviceUIDKey), CFSTR(kAudioSubDeviceDriftCompensationKey)};
-        const void* outputValues[]{outputUid.get(), disabled.get()};
-        const void* inputValues[]{inputUid.get(), enabled.get()};
-        ScopedCF output(CFDictionaryCreate(kCFAllocatorDefault, subKeys, outputValues, 2,
-            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
-        ScopedCF input(CFDictionaryCreate(kCFAllocatorDefault, subKeys, inputValues, 2,
-            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
-        const void* entries[]{output.get(), input.get()};
-        ScopedCF subdevices(CFArrayCreate(kCFAllocatorDefault, entries, 2, &kCFTypeArrayCallBacks));
+        ScopedCF subdevices(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
+        std::size_t expected_inputs = 0, expected_outputs = 0;
+        for (const auto& device : plan.subdevices) {
+            ScopedCF deviceUid(CFStringCreateWithCString(kCFAllocatorDefault,
+                stable_device_id(device).c_str(), kCFStringEncodingUTF8));
+            const void* subValues[]{deviceUid.get(),
+                stable_device_id(device) == stable_device_id(plan.output) ? disabled.get() : enabled.get()};
+            ScopedCF entry(CFDictionaryCreate(kCFAllocatorDefault, subKeys, subValues, 2,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+            CFArrayAppendValue(subdevices.get(), entry.get());
+            expected_inputs += device.input_channel_count;
+            expected_outputs += device.output_channel_count;
+        }
         const void* keys[]{CFSTR(kAudioAggregateDeviceUIDKey), CFSTR(kAudioAggregateDeviceNameKey),
             CFSTR(kAudioAggregateDeviceIsPrivateKey), CFSTR(kAudioAggregateDeviceIsStackedKey),
             CFSTR(kAudioAggregateDeviceMainSubDeviceKey), CFSTR(kAudioAggregateDeviceSubDeviceListKey)};
@@ -538,14 +542,14 @@ public:
         bool ready = false;
         while (std::chrono::steady_clock::now() < deadline) {
             if (device_channels(result->object, kAudioDevicePropertyScopeInput) ==
-                    plan.output.input_channel_count + plan.input.input_channel_count &&
+                    expected_inputs &&
                 device_channels(result->object, kAudioDevicePropertyScopeOutput) ==
-                    plan.output.output_channel_count + plan.input.output_channel_count) {
+                    expected_outputs) {
                 const auto active = get_object_ids(result->object, kAudioAggregateDevicePropertyActiveSubDeviceList, kAudioObjectPropertyScopeGlobal);
-                if (active.size() == 2) {
+                if (active.size() == plan.subdevices.size()) {
                     ready = true;
                     for (std::size_t i = 0; i < active.size(); ++i) {
-                        const auto expected = i == 0 ? stable_device_id(plan.output) : stable_device_id(plan.input);
+                        const auto expected = stable_device_id(plan.subdevices[i]);
                         if (get_cf_string_property(active[i], kAudioDevicePropertyDeviceUID) != expected) { ready = false; break; }
                     }
                     // ActiveSubDeviceList contains physical AudioDevices. Drift
@@ -555,15 +559,17 @@ public:
                     for (const auto subdevice : owned) {
                         if (get_property<AudioClassID>(subdevice, address(kAudioObjectPropertyClass), "Read aggregate child class") != kAudioSubDeviceClassID) continue;
                         const auto subUid = get_cf_string_property(subdevice, kAudioDevicePropertyDeviceUID);
-                        if (subUid != stable_device_id(plan.output) && subUid != stable_device_id(plan.input)) continue;
-                        UInt32 drift = subUid == stable_device_id(plan.input) ? 1 : 0;
+                        if (std::none_of(plan.subdevices.begin(), plan.subdevices.end(), [&](const auto& device) {
+                                return subUid == stable_device_id(device);
+                            })) continue;
+                        UInt32 drift = subUid == stable_device_id(plan.output) ? 0 : 1;
                         const auto property = address(kAudioSubDevicePropertyDriftCompensation);
                         require_ok(AudioObjectSetPropertyData(subdevice, &property, 0, nullptr, sizeof(drift), &drift), "Set aggregate input clock correction");
                         if (get_property<UInt32>(subdevice, property, "Verify aggregate clock correction") != drift)
                             throw std::runtime_error("CoreAudio aggregate drift correction was not applied");
                         ++configured;
                     }
-                    ready = ready && configured == 2;
+                    ready = ready && configured == plan.subdevices.size();
                     if (ready) break;
                 }
             }
@@ -930,13 +936,8 @@ OSStatus duplex_io_proc(
         auto* source_router = context->control != nullptr ?
             context->control->input_source_router : nullptr;
         if (source_router != nullptr) {
-            for (std::size_t selected = 0; selected < context->channels.input.size(); ++selected) {
-                auto* destination = context->physical_input_scratch.data() + selected * context->capture_scratch.size();
-                context->input_source_pointers[selected] = destination;
-                coreaudio::copy_input_channel(
-                    context->input_channel_views[selected],
-                    std::span<std::int32_t>(destination, input_frames));
-            }
+            coreaudio::copy_input_channels(context->input_channel_views, input_frames,
+                context->capture_scratch.size(), context->physical_input_scratch, context->input_source_pointers);
             if (auto* calibration = context->control->recording_calibration) {
                 const auto channel = calibration->input_channel();
                 calibration->capture_input(channel < context->input_source_pointers.size()
@@ -1213,7 +1214,10 @@ public:
         std::unique_ptr<PrivateAggregate> aggregate,
         CoreAudioConfig coreaudio_config,
         ChannelSelection device_channels,
-        std::string input_name)
+        std::string input_name,
+        SecondaryInputConfig secondary,
+        std::string secondary_name,
+        std::vector<DeviceInfo> devices)
         : aggregate_(std::move(aggregate)), device_(device),
           info_(std::move(info)),
           buffer_size_(buffer_size),
@@ -1222,6 +1226,7 @@ public:
           input_channels_(input_channels),
           channels_(std::move(device_channels)),
           coreaudio_config_(std::move(coreaudio_config)), input_name_(std::move(input_name)),
+          secondary_(std::move(secondary)), secondary_name_(std::move(secondary_name)), devices_(std::move(devices)),
           sample_rate_(sample_rate)
     {
         context_.input_channels = input_channels;
@@ -1338,6 +1343,18 @@ public:
         return context_.playback_prefilled.load(std::memory_order_relaxed);
     }
 
+    SecondaryInputStatus secondary_input_status() const noexcept override
+    {
+        SecondaryInputStatus result;
+        if (secondary_.enabled()) {
+            result.enabled = true;
+            result.coreaudio_managed = true;
+            result.channels = secondary_.channels.size();
+            result.callbacks = static_cast<std::uint64_t>(callbacks());
+        }
+        return result;
+    }
+
     StreamInfo info() const override
     {
         StreamInfo result;
@@ -1371,6 +1388,10 @@ public:
         result.private_aggregate = aggregate_ != nullptr;
         result.input_drift_compensation = aggregate_ != nullptr;
         result.input_device_name = input_name_;
+        result.secondary_input = secondary_;
+        result.secondary_input_device_name = secondary_name_;
+        result.coreaudio_devices = devices_;
+        result.coreaudio_channels = context_.channels;
         return result;
     }
 
@@ -1520,6 +1541,9 @@ private:
     ChannelSelection channels_;
     CoreAudioConfig coreaudio_config_;
     std::string input_name_;
+    SecondaryInputConfig secondary_;
+    std::string secondary_name_;
+    std::vector<DeviceInfo> devices_;
     double sample_rate_ = 0.0;
     CoreAudioDuplexContext context_;
 };
@@ -1572,27 +1596,34 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
     OutputRecorder* recorder,
     TrackTakeRecorder* track_take_recorder,
     const WasapiConfig& wasapi,
-    const CoreAudioConfig& coreaudio_config)
+    const CoreAudioConfig& coreaudio_config,
+    const SecondaryInputConfig& secondary)
 {
     if (!wasapi.output_endpoint_id.empty()) throw std::runtime_error("WASAPI is only available on Windows");
+    if (secondary.enabled() && coreaudio_config.output_device_uid.empty())
+        throw std::runtime_error("Select a CoreAudio output device before adding a secondary input");
     SelectedDevice selected;
     if (coreaudio_config.output_device_uid.empty()) selected = select_device(id);
     std::unique_ptr<PrivateAggregate> aggregate;
     auto device_channels_selected = channels;
     std::string input_name = selected.info.name;
+    std::string secondary_name;
+    std::vector<DeviceInfo> devices;
     if (!coreaudio_config.output_device_uid.empty()) {
-        const auto plan = plan_coreaudio_devices(coreaudio_config, channels, list_devices());
+        const auto plan = plan_coreaudio_devices(coreaudio_config, channels, list_devices(), secondary);
         selected.info = plan.output;
         selected.object = device_with_uid(stable_device_id(plan.output));
-        configure_device(selected.object, requested_sample_rate, requested_buffer_size);
+        devices = plan.subdevices;
+        for (const auto& device : devices)
+            configure_device(device_with_uid(stable_device_id(device)), requested_sample_rate, requested_buffer_size);
         if (plan.aggregate) {
-            configure_device(device_with_uid(stable_device_id(plan.input)), requested_sample_rate, requested_buffer_size);
             aggregate = PrivateAggregate::create(plan);
             selected.object = aggregate->object;
         }
         channels = plan.stream_channels;
         device_channels_selected = plan.device_channels;
         input_name = plan.has_input ? plan.input.name : "None";
+        secondary_name = plan.has_secondary_input ? plan.secondary_input.name : "";
     }
     const UInt32 input_channels = device_channels(selected.object, kAudioDevicePropertyScopeInput);
     const UInt32 output_channels = device_channels(selected.object, kAudioDevicePropertyScopeOutput);
@@ -1618,6 +1649,7 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
 
     configure_device(selected.object, requested_sample_rate, requested_buffer_size);
     if (!aggregate) selected.info = make_device_info(selected.info.id, selected.object);
+    if (devices.empty()) devices.push_back(selected.info);
     const long buffer_size =
         static_cast<long>(get_u32_property_or_zero(selected.object, kAudioDevicePropertyBufferFrameSize));
     if (buffer_size <= 0) {
@@ -1648,7 +1680,8 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
         recorder,
         track_take_recorder,
         sample_rate > 0.0 ? sample_rate : requested_sample_rate,
-        std::move(aggregate), coreaudio_config, device_channels_selected, input_name);
+        std::move(aggregate), coreaudio_config, device_channels_selected, input_name,
+        secondary, secondary_name, std::move(devices));
     stream->start();
     return stream;
 }

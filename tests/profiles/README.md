@@ -414,3 +414,21 @@ partially satisfied and empty goals, saturated batches and cancellation;
 requirements. The drift units additionally verify that suspension clears the
 old offset baseline, and the larger-prefix units retain an empty established
 contributor guard. Current combined results are recorded in `REGRESSION.md`.
+
+For the native secondary-input aggregate, set `JAM2_COREAUDIO_OUTPUT_UID`,
+`JAM2_COREAUDIO_INPUT_UID` (amp/interface), and `JAM2_COREAUDIO_SECONDARY_UID`
+(microphone) to explicit UIDs from `jam2 list-devices`, then run:
+
+```sh
+bash ./compile.sh --tests secondary-input --test-name jam2_coreaudio_secondary_aggregate_hardware
+```
+
+This opens the selected inputs and output through the production CoreAudio
+stream, checks channel mapping, callbacks and source routing, and verifies
+cleanup after stop, missing-secondary startup and failed startup. It also opens
+the production Engine to check that CoreAudio secondary capture has no Jam2
+queue. The test skips without all three explicit UIDs. It does not simulate
+physical unplug/replug; observe that separately with the same devices selected
+in the GUI. The deterministic `jam2_coreaudio_aggregate_four_peer` case covers
+the native channel conversion and source router under packet impairment,
+including a temporarily unavailable input buffer, without opening hardware.

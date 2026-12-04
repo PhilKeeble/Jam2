@@ -4,6 +4,8 @@
 #include "audio_device_processing.hpp"
 #include "duplex_processing.hpp"
 #include "wasapi_processing.hpp"
+#include "coreaudio_device_setup.hpp"
+#include "coreaudio_buffer_processing.hpp"
 #include "engine.hpp"
 #include "input_source.hpp"
 #include "network_session.hpp"
@@ -1524,7 +1526,7 @@ void clockExperiments()
 }
 // Full production capture bridge -> duplex graph -> authenticated peer streams
 // -> mixer -> duplex render, with exactly four independent endpoint pairs.
-class WasapiSink final : public jam2::PeerStreamPlayback {
+class DeviceInputSink final : public jam2::PeerStreamPlayback {
 public:
     jam2::audio::MonoRingBuffer captured{8192, true}, pitch{8192}, rendered{8192};
     jam2::audio::StreamControl control;
@@ -1533,9 +1535,20 @@ public:
     std::unique_ptr<jam2::audio::SecondaryInputBuffer> secondary;
     std::unique_ptr<jam2::audio::InputSourceRouter> sources;
     std::array<std::int32_t, 480> input{};
+#if defined(JAM2_PLATFORM_MACOS)
+    struct AggregateBuffers { UInt32 count = 3; AudioBuffer buffers[3]{}; } aggregateBuffers;
+    std::array<std::array<float, 960>, 3> aggregateSamples{};
+    std::array<std::int32_t, 960> aggregateScratch{};
+    std::array<jam2::audio::coreaudio_processing::ConstFloatChannelView, 2> aggregateViews;
+    std::array<const std::int32_t*, 2> aggregatePointers{};
+    std::vector<int> aggregateChannels;
+#endif
+    bool aggregate = false;
+    bool missingSecondaryBuffer = false;
     std::size_t period;
     std::uint64_t signalFrames = 0;
-    explicit WasapiSink(std::size_t frames, std::size_t prefill = 960, bool withSecondary = false) : period(frames) {
+    explicit DeviceInputSink(std::size_t frames, std::size_t prefill = 960, bool withSecondary = false,
+        bool withAggregate = false) : aggregate(withAggregate), period(frames) {
         control.network_capture_requested_enabled.store(true);
         control.network_capture_generation_requested.store(1);
         control.network_playback_enabled.store(true);
@@ -1548,12 +1561,31 @@ public:
             config.backend = jam2::audio::SecondaryInputBackend::Wasapi; config.device_id = "injected-secondary";
             secondary = std::make_unique<jam2::audio::SecondaryInputBuffer>(config, rate);
             control.secondary_input = secondary.get();
+        }
+        if (withSecondary || withAggregate) {
             sources = std::make_unique<jam2::audio::InputSourceRouter>(480, 2);
             expect(sources->configure(0, {jam2::audio::InputSourceKind::Audio, 0, jam2::audio::kNoInputChannel, 1000000, true}), "primary input routing");
             expect(sources->configure(1, {jam2::audio::InputSourceKind::Audio, 1, jam2::audio::kNoInputChannel, 1000000, true}), "secondary input routing");
             control.input_source_router = sources.get();
+            sources->set_recording_source(0);
         }
-        jam2::audio::device_processing::prepare_duplex_processing(processing, 480, 1, rate);
+#if defined(JAM2_PLATFORM_MACOS)
+        if (withAggregate) {
+            using namespace jam2::audio;
+            std::vector<DeviceInfo> devices(3);
+            for (int i = 0; i < 3; ++i) {
+                devices[i].backend = "CoreAudio"; devices[i].clsid = "aggregate-" + std::to_string(i);
+                devices[i].input_channel_count = 2; devices[i].output_channel_count = i == 0 ? 2 : 0;
+            }
+            CoreAudioConfig config; config.setup = AudioDeviceSetup::SeparateInputOutput;
+            config.output_device_uid = "aggregate-0"; config.input_device_uid = "aggregate-1";
+            SecondaryInputConfig secondaryConfig; secondaryConfig.backend = SecondaryInputBackend::CoreAudio;
+            secondaryConfig.device_id = "aggregate-2";
+            aggregateChannels = plan_coreaudio_devices(config, {{1}, {0, 1}}, devices, secondaryConfig).stream_channels.input;
+            expect(aggregateChannels == std::vector<int>({3, 4}), "aggregate fixture selects amp channel 2 and mic channel 1");
+        }
+#endif
+        jam2::audio::device_processing::prepare_duplex_processing(processing, 480, withAggregate ? 2 : 1, rate);
         bridge.configure(1, rate, {});
     }
     std::size_t depthFrames() const noexcept override { return rendered.available_read(); }
@@ -1576,22 +1608,44 @@ public:
         const jam2::audio::DeviceClockSample clock{processing.engine_frame_counter, now};
         for (std::size_t offset = 0; offset < period;) {
             const auto frames = std::min<std::size_t>(128, period - offset);
-            bridge.pull(writable, frames);
-            jam2::audio::device_processing::process_duplex_block(processing, readable, frames,
-                true, clock);
+            if (aggregate) {
+#if defined(JAM2_PLATFORM_MACOS)
+                using namespace jam2::audio::coreaudio_processing;
+                for (std::size_t i = 0; i < 3; ++i)
+                    aggregateBuffers.buffers[i] = {2, static_cast<UInt32>(frames * 2 * sizeof(float)),
+                        i == 2 && missingSecondaryBuffer ? nullptr : aggregateSamples[i].data() + offset * 2};
+                for (std::size_t i = 0; i < aggregateViews.size(); ++i)
+                    aggregateViews[i] = input_channel(reinterpret_cast<const AudioBufferList*>(&aggregateBuffers), aggregateChannels[i]);
+                expect(copy_input_channels(aggregateViews, frames, 480, aggregateScratch, aggregatePointers),
+                    "production CoreAudio conversion accepts aggregate channel storage");
+                jam2::audio::device_processing::process_duplex_block(processing, aggregatePointers, frames, true, clock);
+                const auto primarySample = float_to_i32(aggregateSamples[1][offset * 2 + 1]);
+                const auto secondarySample = missingSecondaryBuffer ? 0 : float_to_i32(aggregateSamples[2][offset * 2]);
+                const auto expectedMix = (static_cast<std::int64_t>(primarySample) + secondarySample) / 2;
+                expect(std::abs(static_cast<std::int64_t>(processing.capture_scratch[0]) - expectedMix) <= 2,
+                    "aggregate send mix uses selected channels and silences only the unavailable input buffer");
+                std::array<std::int32_t, 128> recording{};
+                expect(sources->copy_recording_source(frames, std::span(recording).first(frames)) &&
+                    recording[0] == float_to_i32(aggregateSamples[1][offset * 2 + 1]),
+                    "aggregate microphone cannot enter a recording that selects only the guitar");
+#endif
+            } else {
+                bridge.pull(writable, frames);
+                jam2::audio::device_processing::process_duplex_block(processing, readable, frames, true, clock);
+            }
             for (std::size_t i = 0; i < frames; ++i) signalFrames += processing.playback_scratch[i] != 0;
             offset += frames;
         }
     }
 };
 
-void wasapiMesh(bool fast = false, bool withSecondary = false)
+void deviceInputMesh(bool fast = false, bool withSecondary = false, bool withAggregate = false)
 {
     const std::array<std::size_t, 4> periods = fast
         ? std::array<std::size_t, 4>{336, 480, 128, 480}
         : std::array<std::size_t, 4>{128, 192, 480, 96};
     constexpr std::array<double, 4> inputPpm{-350, 100, 450, -100}, outputPpm{100, -100, 200, 0};
-    std::array<std::unique_ptr<WasapiSink>, 4> sinks;
+    std::array<std::unique_ptr<DeviceInputSink>, 4> sinks;
     std::array<std::unique_ptr<jam2::NetworkSession>, 4> sessions;
     std::array<double, 4> captureDue{}, renderDue{};
     std::array<double, 4> secondaryDue{};
@@ -1607,7 +1661,7 @@ void wasapiMesh(bool fast = false, bool withSecondary = false)
         config.adaptive_playback_cushion = false;
     }
     for (std::size_t i = 0; i < participants; ++i) {
-        sinks[i] = std::make_unique<WasapiSink>(periods[i], fast ? 64 : 960, withSecondary);
+        sinks[i] = std::make_unique<DeviceInputSink>(periods[i], fast ? 64 : 960, withSecondary, withAggregate);
         std::vector<jam2::NetworkPeerDescriptor> peers;
         for (std::size_t other = 0; other < participants; ++other) if (other != i)
             peers.push_back({{other + 1}, jam2::resolve_udp_endpoint({"127.0.0.1", static_cast<std::uint16_t>(32100 + other)}),
@@ -1632,6 +1686,18 @@ void wasapiMesh(bool fast = false, bool withSecondary = false)
         const auto now = base + tick * 32 * 1000000 / rate;
         for (std::size_t i = 0; i < participants; ++i) {
             auto& sink = *sinks[i];
+#if defined(JAM2_PLATFORM_MACOS)
+            if (withAggregate) {
+                sink.aggregateSamples[0].fill(.9f); // Unselected input on the output device.
+                sink.aggregateSamples[1].fill(.9f); // Unselected amp channel 1.
+                sink.aggregateSamples[2].fill(.9f); // Unselected mic channel 2.
+                for (std::size_t frame = 0; frame < periods[i]; ++frame) {
+                    sink.aggregateSamples[1][frame * 2 + 1] = static_cast<float>(i + 1) * .02f;
+                    sink.aggregateSamples[2][frame * 2] = -.2f;
+                }
+                sink.missingSecondaryBuffer = tick >= 9000 && tick <= 9300;
+            }
+#endif
             if (withSecondary) {
                 secondaryDue[i] += 32 * (1. + inputPpm[(i + 1) % participants] / 1000000.);
                 const std::size_t secondaryPeriod = i % 2 ? 240 : 480;
@@ -1645,7 +1711,7 @@ void wasapiMesh(bool fast = false, bool withSecondary = false)
                 if (i == 0 && tick == 18000) sink.secondary->fail(-17);
             }
             captureDue[i] += 32 * (1. + inputPpm[i] / 1000000.);
-            if (captureDue[i] >= periods[i]) {
+            if (!withAggregate && captureDue[i] >= periods[i]) {
                 captureDue[i] -= periods[i];
                 std::array<float, 480> source{}; source.fill(static_cast<float>(i + 1) * .02f);
                 sink.bridge.push({reinterpret_cast<const std::uint8_t*>(source.data()), periods[i] * sizeof(float)},
@@ -1657,7 +1723,7 @@ void wasapiMesh(bool fast = false, bool withSecondary = false)
                 Pending packet{i, ++sequence[i], 0, now + 2000, {}};
                 expect(sink.captured.pop_exact_timed(packet.samples, packet.frame) == packetFrames,
                     "WASAPI render-paced capture must packetize contiguous device-time audio");
-                if (withSecondary && packet.samples[0] < 0) ++mixedSecondaryPackets[i];
+                if ((withSecondary || withAggregate) && packet.samples[0] < 0) ++mixedSecondaryPackets[i];
                 if (packet.sequence % 43 == 0) continue; // Deterministic loss.
                 packet.due += packet.sequence % 7 == 0 ? 4000 : packet.sequence % 3 * 333; // Jitter/reordering.
                 pending.push_back(packet);
@@ -1690,6 +1756,8 @@ void wasapiMesh(bool fast = false, bool withSecondary = false)
     }
     expect(accepted > 10000 && duplicates > 0, "four WASAPI-shaped peers must exchange authenticated audio under impairment");
     for (std::size_t i = 0; i < participants; ++i) {
+        if (withAggregate)
+            expect(mixedSecondaryPackets[i] > 1000, "selected aggregate microphone reaches every peer's send stream");
         if (withSecondary) {
             expect(mixedSecondaryPackets[i] > 1000 && sinks[i]->secondary->status().overrun_frames == 0 &&
                 sinks[i]->secondary->status().failed == (i == 0),
@@ -1728,9 +1796,12 @@ int main(int argc, char** argv)
                     "comparison final minute has no underruns, source trimming or recovery padding");
             }
         }
-        else if (experiment == "secondary-input") wasapiMesh(false, true);
-        else if (experiment == "wasapi") wasapiMesh();
-        else if (experiment == "wasapi-fast") wasapiMesh(true);
+        else if (experiment == "secondary-input") deviceInputMesh(false, true);
+#if defined(JAM2_PLATFORM_MACOS)
+        else if (experiment == "coreaudio-aggregate") deviceInputMesh(false, false, true);
+#endif
+        else if (experiment == "wasapi") deviceInputMesh();
+        else if (experiment == "wasapi-fast") deviceInputMesh(true);
         else if (experiment == "capture") captureOverflow();
         else if (experiment == "interruption") {
             for (const char* profile : {"fast", "moderate"}) {

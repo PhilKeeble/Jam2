@@ -707,6 +707,9 @@ struct StreamInfo {
     bool private_aggregate = false;
     bool input_drift_compensation = false;
     std::string input_device_name;
+    std::string secondary_input_device_name;
+    std::vector<DeviceInfo> coreaudio_devices;
+    ChannelSelection coreaudio_channels;
     double input_mix_sample_rate = 0;
     double output_mix_sample_rate = 0;
     long input_period_frames = 0;
@@ -799,6 +802,7 @@ public:
     virtual StreamInfo info() const = 0;
     virtual CallbackTimingStats callback_timing_stats() const = 0;
     virtual DeviceStreamStatus status() const noexcept { return {}; }
+    virtual SecondaryInputStatus secondary_input_status() const noexcept { return {}; }
 
 protected:
     DeviceStream() = default;
@@ -820,7 +824,8 @@ std::unique_ptr<DeviceStream> start_duplex_stream(
     OutputRecorder* recorder,
     TrackTakeRecorder* track_take_recorder = nullptr,
     const WasapiConfig& wasapi = {},
-    const CoreAudioConfig& coreaudio = {});
+    const CoreAudioConfig& coreaudio = {},
+    const SecondaryInputConfig& secondary = {});
 
 // Called once per device callback before capture is pushed. This is fixed-work,
 // allocation-free, lock-free, and is shared by real and headless devices.

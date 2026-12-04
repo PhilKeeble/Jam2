@@ -3147,6 +3147,7 @@ QJsonObject MainWindow::automationPerformanceSnapshot() const
         {QStringLiteral("audio_device_recovery_completions"), static_cast<qint64>(engine.device_status.recovery_completions)},
         {QStringLiteral("audio_device_software_clock_frames"), static_cast<qint64>(engine.device_status.software_clock_frames)},
         {QStringLiteral("secondary_input_enabled"), engine.secondary_input_status.enabled},
+        {QStringLiteral("secondary_input_coreaudio_managed"), engine.secondary_input_status.coreaudio_managed},
         {QStringLiteral("secondary_input_failed"), engine.secondary_input_status.failed},
         {QStringLiteral("secondary_input_error"), static_cast<qint64>(engine.secondary_input_status.error)},
         {QStringLiteral("secondary_input_depth_frames"), static_cast<qint64>(engine.secondary_input_status.queued_frames)},

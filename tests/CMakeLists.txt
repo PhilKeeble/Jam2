@@ -2737,8 +2737,14 @@ add_dependencies(jam2_tests_all jam2_coreaudio_device_setup_tests)
 add_custom_target(jam2_tests_coreaudio DEPENDS jam2 jam2_coreaudio_device_setup_tests jam2_coreaudio_gui_tests
     jam2_gui_widget_boundary_tests jam2_recording_calibration_tests jam2_user_preferences_tests jam2_cli_boundary_tests
     jam2_multiplex_session_lifecycle_tests)
+add_dependencies(jam2_tests_secondary_input jam2_coreaudio_device_setup_tests jam2_coreaudio_gui_tests)
+set_property(TEST jam2_coreaudio_device_setup_units jam2_coreaudio_gui_units APPEND PROPERTY LABELS secondary-input)
 set_property(TEST jam2_multiplex_four_session_lifecycle_integration APPEND PROPERTY LABELS coreaudio)
 if(APPLE)
+    add_test(NAME jam2_coreaudio_aggregate_four_peer COMMAND $<TARGET_FILE:jam2_audio_flow_interaction_tests> coreaudio-aggregate)
+    set_tests_properties(jam2_coreaudio_aggregate_four_peer PROPERTIES
+        LABELS "integration;network;audio;four-peer;fake-audio;network-impairment;coreaudio;secondary-input" TIMEOUT 120)
+    add_dependencies(jam2_tests_coreaudio jam2_audio_flow_interaction_tests)
     target_sources(jam2_multiplex_session_lifecycle_tests PRIVATE integration/application/CoreAudioSessionReuseIntegration.cpp)
     add_executable(jam2_coreaudio_hardware_gui_tests EXCLUDE_FROM_ALL integration/gui/CoreAudioHardwareGuiIntegration.cpp)
     jam2_configure_test_target(jam2_coreaudio_hardware_gui_tests)
@@ -2784,9 +2790,13 @@ if(APPLE)
     jam2_configure_test_target(jam2_coreaudio_aggregate_tests)
     target_link_libraries(jam2_coreaudio_aggregate_tests PRIVATE jam2_core)
     add_test(NAME jam2_coreaudio_aggregate_integration COMMAND $<TARGET_FILE:jam2_coreaudio_aggregate_tests>)
+    add_test(NAME jam2_coreaudio_secondary_aggregate_hardware COMMAND $<TARGET_FILE:jam2_coreaudio_aggregate_tests> --secondary-input)
     set_tests_properties(jam2_coreaudio_aggregate_integration PROPERTIES
         LABELS "integration;hardware;audio;coreaudio" TIMEOUT 45 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+    set_tests_properties(jam2_coreaudio_secondary_aggregate_hardware PROPERTIES
+        LABELS "integration;hardware;audio;coreaudio;secondary-input" TIMEOUT 45 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
     add_dependencies(jam2_tests_coreaudio jam2_coreaudio_aggregate_tests jam2_coreaudio_recording_timing_tests jam2_audio_device_processing_tests)
+    add_dependencies(jam2_tests_secondary_input jam2_coreaudio_aggregate_tests)
     add_dependencies(jam2_tests_hardware jam2_coreaudio_aggregate_tests)
     add_dependencies(jam2_tests_all jam2_coreaudio_aggregate_tests)
     set_property(TEST jam2_coreaudio_recording_timing_units APPEND PROPERTY LABELS coreaudio)

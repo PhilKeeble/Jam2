@@ -95,6 +95,17 @@ The aggregate is removed when the engine stops and is not saved as a system
 audio device. Diagnostics show the physical device names, aggregate state,
 clock source, drift-correction state, buffer size and reported latency.
 
+**Add secondary input** selects another CoreAudio capture device with its own
+device-relative input channels. The primary and secondary selections appear as
+separate sources in the input mixer and support up to 16 selected channels in
+total. The output and both inputs share one private aggregate; a physical device
+used for output and secondary capture is included once. CoreAudio handles clock
+synchronization using the shared sample rate and buffer settings. There is no
+separate Jam2 secondary queue or 20 ms queue target on macOS. Diagnostics include
+device UIDs and the actual stream channel mapping; CSV marks this path with
+`secondary_input_coreaudio_managed=yes`. Missing saved devices remain visibly
+unavailable. Live unplug/replug behaviour still needs hardware investigation.
+
 Setup offers 44100/48000 jam rates. ASIO keeps the 32/64/128/256 frame presets;
 WASAPI always uses the automatic minimum period and has no buffer-size selector.
 Windows converts the jam rate when it differs from the endpoint mix

@@ -137,6 +137,22 @@ inline void copy_input_channel(
     std::fill(destination.begin() + copy_frames, destination.end(), 0);
 }
 
+// Selected views are already in logical primary/secondary order. Missing HAL
+// buffers become silence in their own slots without shifting another device.
+inline bool copy_input_channels(std::span<const ConstFloatChannelView> channels,
+    std::size_t frames, std::size_t stride, std::span<std::int32_t> scratch,
+    std::span<const std::int32_t*> pointers) noexcept
+{
+    if (stride == 0 || frames > stride || channels.size() > scratch.size() / stride ||
+        pointers.size() != channels.size()) return false;
+    for (std::size_t i = 0; i < channels.size(); ++i) {
+        auto destination = scratch.subspan(i * stride, frames);
+        copy_input_channel(channels[i], destination);
+        pointers[i] = destination.data();
+    }
+    return true;
+}
+
 inline void write_mono_output(
     std::span<const std::int32_t> source,
     std::span<const FloatChannelView> destinations) noexcept

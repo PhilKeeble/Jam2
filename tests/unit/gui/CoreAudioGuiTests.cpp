@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 
 #include <iostream>
 #include <stdexcept>
@@ -308,6 +309,103 @@ void settings() {
         text.contains(QStringLiteral("Clock: output")), "diagnostics must expose the aggregate clock and escape device names");
 }
 
+void secondaryInputs() {
+    using jam2::audio::SecondaryInputBackend;
+    const QString prefix = QStringLiteral("application.local-engine.");
+    LocalEngineDialogState initial; initial.selectedDeviceId = QStringLiteral("0");
+    initial.audio = preference(); initial.inputChannels = QStringLiteral("2,1");
+    initial.outputChannels = QStringLiteral("1,2");
+    SessionAudioDeviceList list{audioDeviceChoices(devices()), QStringLiteral("0")};
+    int tested = 0;
+    LocalEngineDialog dialog(initial, list, {[&](const AudioDeviceTestRequest& request, QPushButton*, QWidget*) {
+        require(request.outputDeviceId == 0 && request.secondaryDeviceId == 2,
+            "Test Device must dispatch the selected CoreAudio secondary input"); ++tested;
+    }});
+    dialog.show(); QApplication::processEvents();
+    const auto normalSize = dialog.size();
+    auto* add = control<QPushButton>(&dialog, prefix + QStringLiteral("add-secondary-input"));
+    require(add->isVisible() && !dialog.state().audio.secondaryInput.enabled(), "CoreAudio secondary capture is opt-in");
+    add->click(); QApplication::processEvents();
+    auto* device = control<QComboBox>(&dialog, prefix + QStringLiteral("secondary.device"));
+    require(device->isVisible() && device->count() == 2 && device->findData(QStringLiteral("uid-1")) < 0,
+        "CoreAudio secondary selector offers capture-capable devices only");
+    require(!control<QComboBox>(&dialog, prefix + QStringLiteral("secondary.driver"))->isVisible() &&
+        !control<QComboBox>(&dialog, prefix + QStringLiteral("secondary.buffer-size"))->isVisible() &&
+        !control<QToolButton>(&dialog, prefix + QStringLiteral("secondary.details"))->isVisible(),
+        "CoreAudio uses the aggregate buffer and exposes no independent queue controls");
+    device->setCurrentIndex(device->findData(QStringLiteral("uid-2")));
+    control<QLineEdit>(&dialog, prefix + QStringLiteral("secondary.input-channels"))->setText(QStringLiteral("2,1"));
+    control<QPushButton>(&dialog, prefix + QStringLiteral("test-device"))->click();
+    const auto state = dialog.state();
+    require(tested == 1 && state.inputChannels == QStringLiteral("2,1") &&
+        state.audio.secondaryInput.backend == SecondaryInputBackend::CoreAudio &&
+        state.audio.secondaryInput.device_id == "uid-2" && state.audio.secondaryInput.channels == std::vector<int>({1, 0}),
+        "primary and secondary channel selections produce independent typed dialog state");
+    require(dialog.width() > normalSize.width(), "secondary input expands the CoreAudio dialog");
+    control<QPushButton>(&dialog, prefix + QStringLiteral("secondary.remove"))->click(); QApplication::processEvents();
+    require(add->isVisible() && !device->isVisible() && !dialog.state().audio.secondaryInput.enabled() &&
+        dialog.size() == normalSize && control<QLineEdit>(&dialog, prefix + QStringLiteral("input-channels"))->text() == QStringLiteral("2,1"),
+        "removing secondary restores the layout and preserves primary channel selection");
+    initial.audio = state.audio;
+    LocalEngineDialog restored(initial, list, {}); restored.show(); QApplication::processEvents();
+    require(restored.state().audio.secondaryInput == state.audio.secondaryInput,
+        "restoring CoreAudio secondary configuration keeps its UID and channel order");
+    StartJamDialogState create; create.audio = state.audio; create.selectedDeviceId = QStringLiteral("0");
+    StartJamDialog creator(create, list, {});
+    JoinJamDialogState join; join.audio = state.audio; join.selectedDeviceId = QStringLiteral("0");
+    JoinJamDialog listener(join, list, {});
+    require(creator.state().audio.secondaryInput == state.audio.secondaryInput &&
+        listener.state().audio.secondaryInput == state.audio.secondaryInput,
+        "Create and Join preserve the same secondary input selections");
+    auto missing = initial; missing.audio.secondaryInput.device_id = "disconnected-mic";
+    LocalEngineDialog unavailable(missing, list, {});
+    require(unavailable.state().audio.secondaryInput.device_id == "disconnected-mic" &&
+        control<QComboBox>(&unavailable, prefix + QStringLiteral("secondary.device"))->currentText() == QStringLiteral("Unavailable saved input"),
+        "missing saved secondary input remains visibly unavailable without selecting another device");
+    capture(restored, QStringLiteral("secondary-coreaudio-local.png"));
+
+    QTemporaryDir folder; QString error;
+    require(folder.isValid() && UserPreferencesStore::setFilePathForTesting(folder.filePath(QStringLiteral("secondary.ini")), error),
+        "isolated secondary settings required");
+    SettingsDialogInput settingsInput; settingsInput.devices = devices(); settingsInput.localAudio = state.audio;
+    settingsInput.preferences.localAudio = state.audio; settingsInput.preferences.networkAudio = state.audio;
+    SettingsDialogCallbacks callbacks;
+    callbacks.testDevice = [&](const AudioDeviceTestRequest& request, QPushButton*, QWidget*) {
+        require(request.secondaryDeviceId == 2, "Settings Test Device includes the displayed secondary mic"); ++tested;
+    };
+    QTimer::singleShot(0, [&] {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!modal) return;
+        try {
+            control<QLineEdit>(modal, QStringLiteral("application.settings-dialog.audio.local.secondary.input-channels"))->setText(QStringLiteral("1"));
+            control<QPushButton>(modal, QStringLiteral("application.settings-dialog.audio.local.test-device"))->click();
+            control<QPushButton>(modal, QStringLiteral("application.settings-dialog.save"))->click();
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; modal->reject(); }
+    });
+    const auto saved = SettingsDialog::run(settingsInput, callbacks);
+    require(saved && tested == 2 && saved->preferences.localAudio.secondaryInput.channels == std::vector<int>{0} &&
+        saved->preferences.networkAudio.secondaryInput == state.audio.secondaryInput,
+        "Settings Save retains independent local and network secondary selections");
+    require(UserPreferencesStore::saveChecked(saved->preferences), "save CoreAudio secondary preferences");
+    const auto loaded = UserPreferencesStore::load();
+    require(loaded.localAudio.secondaryInput == saved->preferences.localAudio.secondaryInput &&
+        loaded.networkAudio.secondaryInput == state.audio.secondaryInput, "CoreAudio backend and device-relative channels survive persistence");
+    QTimer::singleShot(0, [] {
+        if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            control<QPushButton>(modal, QStringLiteral("application.settings-dialog.audio.local.secondary.remove"))->click();
+            modal->reject();
+        }
+    });
+    require(!SettingsDialog::run(settingsInput, {}) && settingsInput.localAudio.secondaryInput == state.audio.secondaryInput,
+        "Settings Cancel discards secondary removal");
+    jam2::audio::StreamInfo stream; stream.device.backend = "CoreAudio";
+    stream.secondary_input = state.audio.secondaryInput; stream.secondary_input_device_name = "<USB mic>";
+    stream.channels.input = {1}; stream.coreaudio_channels.input = {1, 3, 2};
+    const auto text = audioDeviceRuntimeText(stream, {});
+    require(text.contains(QStringLiteral("&lt;USB mic&gt;")) && text.contains(QStringLiteral("Stream input channels: 2,4,3")) &&
+        !text.contains(QStringLiteral("Queue")), "CoreAudio diagnostics expose mapping and mic name without a fictitious queue");
+}
+
 void settingsPeerName() {
     QTemporaryDir folder; QString error;
     require(folder.isValid() && UserPreferencesStore::setFilePathForTesting(folder.filePath(QStringLiteral("name.ini")), error),
@@ -382,7 +480,7 @@ void settingsPeerName() {
 }
 int main(int argc, char** argv) {
     QApplication app(argc, argv); installJam2Style();
-    try { startup(); dualDeviceTestingAndGuidance(); settings(); settingsPeerName(); }
+    try { startup(); dualDeviceTestingAndGuidance(); settings(); secondaryInputs(); settingsPeerName(); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     std::cout << "CoreAudio setup controls, modal actions and persistence passed\n";
 }
