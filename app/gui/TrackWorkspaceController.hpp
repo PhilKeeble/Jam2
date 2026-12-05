@@ -120,6 +120,9 @@ public:
     LooperProject looperProject;
     TrackEditController trackEditor{looperProject};
     std::optional<TrackFrameRange> punchRecordingRange;
+    TrackRecordMode recordingMode = TrackRecordMode::NewTake;
+    QMap<QString, TrackRecordingInput> recordingInputs;
+    QString stoppingRecordingGroupId;
     TrackRecordingWorkflow recordingWorkflow;
     TrackSeekController trackSeek{recordingWorkflow};
     BeatGridModel songModel;

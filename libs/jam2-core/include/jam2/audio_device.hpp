@@ -536,6 +536,7 @@ struct StreamControl {
     // Source configuration itself uses the router's lock-free atomics.
     InputSourceRouter* input_source_router = nullptr;
     PreparedTrackSource* prepared_source = nullptr;
+    LiveLoopOverdub* live_overdub = nullptr;
     std::atomic<std::uint64_t> prepared_source_frame{0};
     std::atomic<std::uint64_t> prepared_source_scheduled_start_frame{0};
     std::atomic<std::uint64_t> prepared_source_actual_start_frame{0};

@@ -331,6 +331,9 @@ private:
     void cancelUnreferencedLooperAssetTransfer(const QString& hash);
     void renameSelectedLooperLane();
     bool armSelectedLooperLaneRecording();
+    void requestRecordingGroupStop();
+    void handleRecordingGroupStop(const QJsonObject& message);
+    QVector<TrackInputChoice> recordingInputChoices() const;
     bool showLaneRecordingDialog(
         const QString& bankId,
         const QString& laneId,

@@ -1,4 +1,5 @@
 #pragma once
+#include "live_loop_overdub.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -83,10 +84,12 @@ public:
 
     TrackTakeRecorderSnapshot snapshot() const noexcept;
     int consume_gui_peak_ppm() noexcept { return gui_peak_ppm_.exchange(0, std::memory_order_acq_rel); }
+    LiveLoopOverdub& overdub() noexcept { return overdub_; }
     TrackTakeRecorderStats stats() const;
     TrackTakeRecorderCompletion consume_completion();
 
 private:
+    LiveLoopOverdub overdub_;
     std::atomic<int> gui_peak_ppm_{0};
     struct SampleQueue;
     struct WavWriter;

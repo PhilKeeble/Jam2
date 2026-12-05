@@ -67,39 +67,40 @@ bool isValidTrackOffer(const QJsonObject& track)
     const auto signature = track.value("reference_source_signature").toString();
     qint64 fadeIn=0,fadeOut=0;
     return optionalText("reference_kind", 16) && optionalText("reference_source_signature", 64) &&
-        optionalText("track_id",limits::kMaximumLooperIdCharacters) &&
-        (track.value("item_kind").isUndefined() || isBoundedInteger(track.value("item_kind"),0,2)) &&
-        (track.value("take_number").isUndefined() || isBoundedInteger(track.value("take_number"),0,1000000)) &&
-        (track.value("item_kind").toInt()==0 ? track.value("track_id").toString().isEmpty() : !track.value("track_id").toString().isEmpty()) &&
-        readJsonFrame(track.value("fade_in_frames"),0,fadeIn) && fadeIn>=0 && fadeIn<=limits::kMaximumAssetFrames &&
-        readJsonFrame(track.value("fade_out_frames"),0,fadeOut) && fadeOut>=0 && fadeOut<=limits::kMaximumAssetFrames &&
-        (signature.isEmpty() || isSha256Hex(signature)) &&
-        (bpm.isUndefined() || (bpm.isDouble() && std::isfinite(bpm.toDouble()) &&
-            bpm.toDouble() >= 0 && bpm.toDouble() <= 400)) &&
-        (track.value("reference_stale").isUndefined() || track.value("reference_stale").isBool()) &&
-        isUuid(track.value(QStringLiteral("recording_id")).toString()) &&
-        isBoundedInteger(track.value(QStringLiteral("bank")), 0,
-            limits::kMaximumLooperBankCount - 1) &&
-        !targetLaneId.isEmpty() && targetLaneId.size() <= 80 &&
-        isSha256Hex(hash) && isBoundedString(track.value(QStringLiteral("name")), 512) &&
-        isBoundedInteger(track.value(QStringLiteral("sample_rate")),
-            limits::kMinimumSampleRate, limits::kMaximumSampleRate) &&
-        readJsonFrame(track.value(QStringLiteral("source_frames")), 0, sourceFrames) &&
-        readJsonFrame(track.value(QStringLiteral("start_frame")), 0, startFrame) &&
-        readJsonFrame(track.value(QStringLiteral("stop_frame")), -1, stopFrame) &&
-        readJsonFrame(track.value(QStringLiteral("loop_start_frame")), -1, loopStartFrame) &&
-        readJsonFrame(track.value(QStringLiteral("loop_end_frame")), -1, loopEndFrame) &&
-        sourceFrames >= 0 && sourceFrames <= limits::kMaximumAssetFrames &&
-        startFrame >= 0 && startFrame <= limits::kMaximumLooperTimelineFrames &&
-        (stopFrame < 0 || stopFrame >= startFrame) &&
-        (stopFrame < 0 || stopFrame <= limits::kMaximumLooperTimelineFrames) &&
-        (loopStartFrame < 0 || loopStartFrame <= limits::kMaximumAssetFrames) &&
-        (loopEndFrame < 0 || loopEndFrame <= limits::kMaximumAssetFrames) &&
-        (loopStartFrame < 0 || loopEndFrame < 0 || loopEndFrame > loopStartFrame) &&
-        (sourceFrames <= 0 || loopStartFrame < 0 || loopStartFrame < sourceFrames) &&
-        (sourceFrames <= 0 || loopEndFrame < 0 || loopEndFrame <= sourceFrames) &&
-        (track.value(QStringLiteral("loop_enabled")).isUndefined() ||
-         track.value(QStringLiteral("loop_enabled")).isBool());
+           optionalText("track_id", limits::kMaximumLooperIdCharacters) &&
+           (track.value("item_kind").isUndefined() || isBoundedInteger(track.value("item_kind"), 0, 3)) &&
+           (track.value("take_number").isUndefined() ||
+            isBoundedInteger(track.value("take_number"), 0, 1000000)) &&
+           (track.value("item_kind").toInt() == 0 ? track.value("track_id").toString().isEmpty()
+                                                  : !track.value("track_id").toString().isEmpty()) &&
+           readJsonFrame(track.value("fade_in_frames"), 0, fadeIn) && fadeIn >= 0 &&
+           fadeIn <= limits::kMaximumAssetFrames &&
+           readJsonFrame(track.value("fade_out_frames"), 0, fadeOut) && fadeOut >= 0 &&
+           fadeOut <= limits::kMaximumAssetFrames && (signature.isEmpty() || isSha256Hex(signature)) &&
+           (bpm.isUndefined() || (bpm.isDouble() && std::isfinite(bpm.toDouble()) && bpm.toDouble() >= 0 &&
+                                  bpm.toDouble() <= 400)) &&
+           (track.value("reference_stale").isUndefined() || track.value("reference_stale").isBool()) &&
+           isUuid(track.value(QStringLiteral("recording_id")).toString()) &&
+           isBoundedInteger(track.value(QStringLiteral("bank")), 0, limits::kMaximumLooperBankCount - 1) &&
+           !targetLaneId.isEmpty() && targetLaneId.size() <= 80 && isSha256Hex(hash) &&
+           isBoundedString(track.value(QStringLiteral("name")), 512) &&
+           isBoundedInteger(track.value(QStringLiteral("sample_rate")), limits::kMinimumSampleRate,
+                            limits::kMaximumSampleRate) &&
+           readJsonFrame(track.value(QStringLiteral("source_frames")), 0, sourceFrames) &&
+           readJsonFrame(track.value(QStringLiteral("start_frame")), 0, startFrame) &&
+           readJsonFrame(track.value(QStringLiteral("stop_frame")), -1, stopFrame) &&
+           readJsonFrame(track.value(QStringLiteral("loop_start_frame")), -1, loopStartFrame) &&
+           readJsonFrame(track.value(QStringLiteral("loop_end_frame")), -1, loopEndFrame) &&
+           sourceFrames >= 0 && sourceFrames <= limits::kMaximumAssetFrames && startFrame >= 0 &&
+           startFrame <= limits::kMaximumLooperTimelineFrames && (stopFrame < 0 || stopFrame >= startFrame) &&
+           (stopFrame < 0 || stopFrame <= limits::kMaximumLooperTimelineFrames) &&
+           (loopStartFrame < 0 || loopStartFrame <= limits::kMaximumAssetFrames) &&
+           (loopEndFrame < 0 || loopEndFrame <= limits::kMaximumAssetFrames) &&
+           (loopStartFrame < 0 || loopEndFrame < 0 || loopEndFrame > loopStartFrame) &&
+           (sourceFrames <= 0 || loopStartFrame < 0 || loopStartFrame < sourceFrames) &&
+           (sourceFrames <= 0 || loopEndFrame < 0 || loopEndFrame <= sourceFrames) &&
+           (track.value(QStringLiteral("loop_enabled")).isUndefined() ||
+            track.value(QStringLiteral("loop_enabled")).isBool());
 }
 
 bool isOptionalBoundedString(const QJsonObject& object, const QString& key, qsizetype maximum)
@@ -330,16 +331,18 @@ bool validateRemoteLooper(const QJsonObject& looper, QString& reason)
                 return false;
             }
             const QJsonObject lane = laneValue.toObject();
-            if (!isOptionalBoundedString(
-                    lane, QStringLiteral("id"), limits::kMaximumLooperIdCharacters) ||
-                !isOptionalBoundedString(
-                    lane, QStringLiteral("asset_path"), limits::kMaximumLooperPathCharacters) ||
+            if (!isOptionalBoundedString(lane, QStringLiteral("id"), limits::kMaximumLooperIdCharacters) ||
+                !isOptionalBoundedString(lane, QStringLiteral("asset_path"),
+                                         limits::kMaximumLooperPathCharacters) ||
                 !isOptionalBoundedString(lane, QStringLiteral("asset_hash"), 64) ||
-                !isOptionalBoundedString(
-                    lane, QStringLiteral("name"), limits::kMaximumLooperNameCharacters) ||
-                !isOptionalBoundedString(lane, QStringLiteral("track_id"), limits::kMaximumLooperIdCharacters) ||
-                (!lane.value("item_kind").isUndefined() && !isBoundedInteger(lane.value("item_kind"),0,2)) ||
-                (!lane.value("take_number").isUndefined() && !isBoundedInteger(lane.value("take_number"),0,1000000)) ||
+                !isOptionalBoundedString(lane, QStringLiteral("name"),
+                                         limits::kMaximumLooperNameCharacters) ||
+                !isOptionalBoundedString(lane, QStringLiteral("track_id"),
+                                         limits::kMaximumLooperIdCharacters) ||
+                (!lane.value("item_kind").isUndefined() &&
+                 !isBoundedInteger(lane.value("item_kind"), 0, 3)) ||
+                (!lane.value("take_number").isUndefined() &&
+                 !isBoundedInteger(lane.value("take_number"), 0, 1000000)) ||
                 !isOptionalBoundedString(lane, QStringLiteral("reference_kind"), 16) ||
                 !isOptionalBoundedString(lane, QStringLiteral("reference_source_signature"), 64) ||
                 !isOptionalBoolean(lane, QStringLiteral("muted")) ||
@@ -448,28 +451,25 @@ bool validateRemoteSong(const QJsonObject& song, QString& reason)
 
 bool jam2::application::isTrackSyncControlMessageType(const QString& type) noexcept
 {
-    return type == QStringLiteral("song.set") ||
-        type == QStringLiteral("practice.references.render") ||
-        type == QStringLiteral("looper.track.share.request") ||
-        type == QStringLiteral("looper.track.batch.offer") ||
-        type == QStringLiteral("looper.track.batch.complete") ||
-        type == QStringLiteral("looper.recording.state") ||
-        type == QStringLiteral("looper.recording.group.start") ||
-        type == QStringLiteral("looper.recording.group.finish") ||
-        type == QStringLiteral("looper.recording.group.recover.request") ||
-        type == QStringLiteral("looper.recording.group.recover") ||
-        type == QStringLiteral("looper.recording.resync.request") ||
-        type == QStringLiteral("looper.recording.resync.state") ||
-        type == QStringLiteral("looper.asset.request") ||
-        type == QStringLiteral("looper.asset.start") ||
-        type == QStringLiteral("looper.asset.unavailable") ||
-        type == QStringLiteral("looper.asset.done") ||
-        type == QStringLiteral("bank.request") ||
-        type == QStringLiteral("bank.prepare") ||
-        type == QStringLiteral("bank.ready") ||
-        type == QStringLiteral("bank.cancel") ||
-        type == QStringLiteral("bank.switch") ||
-        type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set");
+    return type == QStringLiteral("song.set") || type == QStringLiteral("practice.references.render") ||
+           type == QStringLiteral("looper.track.share.request") ||
+           type == QStringLiteral("looper.track.batch.offer") ||
+           type == QStringLiteral("looper.track.batch.complete") ||
+           type == QStringLiteral("looper.recording.state") ||
+           type == QStringLiteral("looper.recording.group.start") ||
+           type == QStringLiteral("looper.recording.group.finish") ||
+           type == QStringLiteral("looper.recording.group.stop") ||
+           type == QStringLiteral("looper.recording.group.recover.request") ||
+           type == QStringLiteral("looper.recording.group.stop.request") ||
+           type == QStringLiteral("looper.recording.group.recover") ||
+           type == QStringLiteral("looper.recording.resync.request") ||
+           type == QStringLiteral("looper.recording.resync.state") ||
+           type == QStringLiteral("looper.asset.request") || type == QStringLiteral("looper.asset.start") ||
+           type == QStringLiteral("looper.asset.unavailable") ||
+           type == QStringLiteral("looper.asset.done") || type == QStringLiteral("bank.request") ||
+           type == QStringLiteral("bank.prepare") || type == QStringLiteral("bank.ready") ||
+           type == QStringLiteral("bank.cancel") || type == QStringLiteral("bank.switch") ||
+           type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set");
 }
 
 bool jam2::application::isManualTrackShareControlMessageType(const QString& type) noexcept
@@ -848,6 +848,21 @@ bool jam2::application::validateControlMessage(
             targetBeat <= static_cast<quint64>((std::numeric_limits<qint64>::max)())
             ? true : (reason = QStringLiteral("recording group start is invalid"), false);
     }
+    if (type == QStringLiteral("looper.recording.group.stop.request") ||
+        type == QStringLiteral("looper.recording.group.stop")) {
+        if (!isUuid(message.value(QStringLiteral("group_id")).toString())) {
+            reason = QStringLiteral("recording stop group is invalid");
+            return false;
+        }
+        if (type.endsWith(QStringLiteral(".request")))
+            return true;
+        const auto target = message.value(QStringLiteral("target_abs_beat"));
+        bool ok = false;
+        target.toString().toULongLong(&ok);
+        if (!ok)
+            reason = QStringLiteral("recording stop beat is invalid");
+        return ok;
+    }
     if (type == QStringLiteral("looper.recording.group.finish")) {
         return isUuid(message.value(QStringLiteral("group_id")).toString())
             ? true : (reason = QStringLiteral("recording group finish is invalid"), false);
@@ -920,36 +935,29 @@ jam2::application::ControlMessageDecision jam2::application::evaluateControlMess
     }
 
     const QString type = message.value(QStringLiteral("type")).toString();
-    const bool coordinatorOnly = type == QStringLiteral("track.seek.set") || type == QStringLiteral("session.udp.introduce") ||
-        type == QStringLiteral("session.connection.failure") ||
-        type == QStringLiteral("session.contract") ||
-        type == QStringLiteral("session.membership") ||
-        type == QStringLiteral("session.heartbeat") ||
-        type == QStringLiteral("session.end") ||
-        type == QStringLiteral("jam.sync.set") ||
-        type == QStringLiteral("jam.metronome.state.set") ||
-        type == QStringLiteral("jam.listening.cancel") ||
-        type == QStringLiteral("jam.listening.state") ||
-        type == QStringLiteral("jam.listening.reset") ||
-        type == QStringLiteral("bank.prepare") ||
-        type == QStringLiteral("bank.cancel") ||
-        type == QStringLiteral("bank.switch") ||
-        type == QStringLiteral("looper.recording.group.start") ||
+    const bool coordinatorOnly =
+        type == QStringLiteral("track.seek.set") || type == QStringLiteral("session.udp.introduce") ||
+        type == QStringLiteral("session.connection.failure") || type == QStringLiteral("session.contract") ||
+        type == QStringLiteral("session.membership") || type == QStringLiteral("session.heartbeat") ||
+        type == QStringLiteral("session.end") || type == QStringLiteral("jam.sync.set") ||
+        type == QStringLiteral("jam.metronome.state.set") || type == QStringLiteral("jam.listening.cancel") ||
+        type == QStringLiteral("jam.listening.state") || type == QStringLiteral("jam.listening.reset") ||
+        type == QStringLiteral("bank.prepare") || type == QStringLiteral("bank.cancel") ||
+        type == QStringLiteral("bank.switch") || type == QStringLiteral("looper.recording.group.start") ||
         type == QStringLiteral("looper.recording.group.finish") ||
+        type == QStringLiteral("looper.recording.group.stop") ||
         type == QStringLiteral("looper.recording.group.recover") ||
         type == QStringLiteral("looper.recording.resync.state");
 
-    const bool peerOnly = type == QStringLiteral("track.seek.request") || (type == QStringLiteral("jam.listening.applied")) ||
-        type == QStringLiteral("session.udp.recover") ||
-        type == QStringLiteral("session.heartbeat.ack") ||
-        type == QStringLiteral("session.endpoint.update") ||
-        type == QStringLiteral("jam.sync.request") ||
+    const bool peerOnly =
+        type == QStringLiteral("track.seek.request") || (type == QStringLiteral("jam.listening.applied")) ||
+        type == QStringLiteral("session.udp.recover") || type == QStringLiteral("session.heartbeat.ack") ||
+        type == QStringLiteral("session.endpoint.update") || type == QStringLiteral("jam.sync.request") ||
         type == QStringLiteral("jam.metronome.state.request") ||
-        type == QStringLiteral("jam.listening.request") ||
-        type == QStringLiteral("jam.listening.failed") ||
-        type == QStringLiteral("bank.ready") ||
-        type == QStringLiteral("bank.request") ||
+        type == QStringLiteral("jam.listening.request") || type == QStringLiteral("jam.listening.failed") ||
+        type == QStringLiteral("bank.ready") || type == QStringLiteral("bank.request") ||
         type == QStringLiteral("looper.recording.group.recover.request") ||
+        type == QStringLiteral("looper.recording.group.stop.request") ||
         type == QStringLiteral("looper.recording.resync.request");
     const bool authorized = coordinatorOnly
             ? source == ControlMessageSource::Coordinator ||

@@ -65,6 +65,32 @@ bool positiveBeatFrames(
 
 }
 
+std::optional<jam2::gui::RecordingStopSchedule>
+jam2::gui::recording_stop_schedule(const PlaybackGrid::Position& position, int beatsPerBar,
+                                   std::optional<std::uint64_t> requestedBeat) noexcept
+{
+    if (!position.engineAnchored || position.sampleRate <= 0 || beatsPerBar <= 0 ||
+        !std::isfinite(position.secondsPerBeat) || position.secondsPerBeat <= 0 ||
+        position.absoluteBeat > UINT64_MAX - 65ULL * beatsPerBar || position.rawCurrentFrame == UINT64_MAX)
+        return std::nullopt;
+    auto beat = requestedBeat.value_or((position.absoluteBeat / beatsPerBar + 1) * beatsPerBar);
+    if (beat > position.absoluteBeat + 64ULL * beatsPerBar ||
+        (beat < position.absoluteBeat && position.absoluteBeat - beat > static_cast<unsigned>(beatsPerBar)))
+        return std::nullopt;
+    for (int i = 0; i < 64; ++i) {
+        const auto musical = position.frameAtBeat(beat);
+        const auto raw = rawFrameFromMusicalFrame(musical, position.renderOffsetFrames);
+        // A delayed authenticated stop still finishes capture locally. It must
+        // never leave one peer recording forever after the agreed boundary.
+        if (requestedBeat ||
+            (raw > position.rawCurrentFrame &&
+             raw - position.rawCurrentFrame > static_cast<unsigned>(position.sampleRate) / 4))
+            return RecordingStopSchedule{beat, qMax(raw, position.rawCurrentFrame + 1), musical};
+        beat += beatsPerBar;
+    }
+    return std::nullopt;
+}
+
 std::optional<jam2::gui::RecordingBeatSchedule> jam2::gui::shared_recording_schedule(
     const PlaybackGrid::Position& position, std::uint64_t countdownBeat,
     std::uint64_t targetBeat, int beatsPerBar) noexcept
@@ -817,6 +843,42 @@ std::optional<int> TrackRecordingWorkflow::takeReadyPendingCountIn(
     return std::nullopt;
 }
 
+bool TrackRecordingWorkflow::configureRecording(TrackRecordingPlan plan, int level) noexcept
+{
+    if (input_take_active_ || plan.firstFrame < 0 ||
+        (plan.looping() &&
+         (plan.loopStart < 0 || plan.firstFrame < plan.loopStart || plan.firstFrame >= plan.loopEnd)) ||
+        (plan.punching() && plan.looping() &&
+         (plan.punchStart < plan.loopStart || plan.punchEnd > plan.loopEnd)))
+        return false;
+    recording_plan_ = plan;
+    overdub_level_ppm_ = qBound(0, level, 16000000);
+    return true;
+}
+
+void TrackRecordingWorkflow::alignRecordingOrigin(std::uint64_t& target) noexcept
+{
+    if (!recording_plan_.looping())
+        return;
+    const auto snap = snapshot_provider_ ? snapshot_provider_() : jam2::EngineSnapshot{};
+    if (!snap.prepared_source_playing && !global_transport_playing_) {
+        recording_plan_.firstFrame = recording_plan_.loopStart;
+        return;
+    }
+    const auto advance = target > snap.engine_frame ? target - snap.engine_frame : 0;
+    const auto source = snap.prepared_source_playing              ? snap.prepared_source_frame + advance
+                        : target >= global_transport_start_frame_ ? target - global_transport_start_frame_
+                                                                  : 0;
+    const auto first = static_cast<std::uint64_t>(recording_plan_.loopStart);
+    const auto period = static_cast<std::uint64_t>(recording_plan_.loopEnd - recording_plan_.loopStart);
+    if (source < first) {
+        target += first - source;
+        recording_plan_.firstFrame = recording_plan_.loopStart;
+    } else
+        recording_plan_.firstFrame =
+            recording_plan_.loopStart + static_cast<qint64>((source - first) % period);
+}
+
 bool TrackRecordingWorkflow::armTrackTake(
     const QString& id,
     const QString& output,
@@ -825,6 +887,19 @@ bool TrackRecordingWorkflow::armTrackTake(
 {
     jam2::EngineCommand command;
     command.type = jam2::EngineCommandType::ArmTrackTake;
+    command.recording_overdub = recording_plan_.mode == TrackRecordMode::Overdub && recording_plan_.looping();
+    command.recording_loop_frames =
+        recording_plan_.looping() ? recording_plan_.loopEnd - recording_plan_.loopStart : 0;
+    command.recording_gate_start =
+        recording_plan_.punching() && recording_plan_.looping()
+            ? (recording_plan_.punchStart - recording_plan_.firstFrame + command.recording_loop_frames) %
+                  command.recording_loop_frames
+            : 0;
+    command.recording_gate_end =
+        recording_plan_.punching()
+            ? command.recording_gate_start + recording_plan_.punchEnd - recording_plan_.punchStart
+            : command.recording_loop_frames;
+    command.recording_overdub_level_ppm = overdub_level_ppm_;
     if (!jam2::engine_command_set_id(command, id.toStdString()) ||
         !jam2::engine_command_set_text(command, output.toStdString())) {
         return false;
@@ -832,7 +907,8 @@ bool TrackRecordingWorkflow::armTrackTake(
     command.value = capture_mode_ == CaptureMode::CurrentJam
         ? static_cast<std::int32_t>(jam2::audio::TrackTakeSource::CurrentJam)
         : static_cast<std::int32_t>(jam2::audio::TrackTakeSource::Input);
-    if (includePrepared) command.value |= jam2::audio::kTrackTakeIncludePrepared;
+    if (includePrepared && recording_plan_.mode != TrackRecordMode::Overdub)
+        command.value |= jam2::audio::kTrackTakeIncludePrepared;
     if (includeMetronome) command.value |= jam2::audio::kTrackTakeIncludeMetronome;
     return submitTakeCommand(command);
 }
@@ -841,7 +917,7 @@ bool TrackRecordingWorkflow::startTrackTake(
     std::uint64_t targetFrame,
     std::uint64_t durationFrames) noexcept
 {
-    if (punch_end_frame_ > punch_start_frame_) {
+    if (!recording_plan_.looping() && punch_end_frame_ > punch_start_frame_) {
         if (targetFrame > (std::numeric_limits<std::uint64_t>::max)() - punch_end_frame_) return false;
         targetFrame += punch_start_frame_;
         durationFrames = punch_end_frame_ - punch_start_frame_;
@@ -879,37 +955,45 @@ bool TrackRecordingWorkflow::startTrackTakeAtSchedule(
     bool transportLocalOnly,
     QString& error) noexcept
 {
-    jam2::EngineCommand seek;
-    seek.type = jam2::EngineCommandType::PreparedSeek;
-    seek.frame = target;
-    if (!submitTakeCommand(seek)) {
-        error = QStringLiteral("engine command queue unavailable while scheduling track reset for recording");
-        return false;
-    }
-    jam2::EngineCommand play;
-    play.type = jam2::EngineCommandType::PreparedPlay;
-    play.frame = target;
-    if (!submitTakeCommand(play)) {
-        error = QStringLiteral("engine command queue unavailable while scheduling track playback for recording");
-        return false;
+    const auto snapshot = snapshot_provider_ ? snapshot_provider_() : jam2::EngineSnapshot{};
+    const bool continuing = snapshot.prepared_source_playing || global_transport_playing_;
+    if (!continuing) {
+        jam2::EngineCommand seek;
+        seek.type = jam2::EngineCommandType::PreparedSeek;
+        seek.frame = target;
+        seek.frame_end = recording_plan_.looping() ? recording_plan_.firstFrame : 0;
+        if (!submitTakeCommand(seek)) {
+            error = QStringLiteral("engine queue unavailable while scheduling recording playback");
+            return false;
+        }
+        jam2::EngineCommand play;
+        play.type = jam2::EngineCommandType::PreparedPlay;
+        play.frame = target;
+        if (!submitTakeCommand(play)) {
+            error = QStringLiteral("engine queue unavailable while starting recording playback");
+            return false;
+        }
     }
     if (!startTrackTake(target, durationFrames)) {
         error = QStringLiteral("engine command queue unavailable while scheduling the recording take or its bar limit");
         return false;
     }
-    jam2::EngineCommand transport;
-    transport.type = jam2::EngineCommandType::ScheduleTransport;
-    transport.transport_local_only = transportLocalOnly;
-    transport.transport_action = jam2::EngineTransportAction::RecordStart;
-    transport.transport_target_frame = target;
-    transport.transport_musical_frame = targetMusicalFrame;
-    transport.transport_countdown_start_frame = countdownStart;
-    if (!submitTakeCommand(transport)) {
-        error = QStringLiteral("engine command queue unavailable while publishing the recording schedule");
-        return false;
+    if (!continuing) {
+        jam2::EngineCommand transport;
+        transport.type = jam2::EngineCommandType::ScheduleTransport;
+        transport.transport_local_only = transportLocalOnly;
+        transport.transport_action = jam2::EngineTransportAction::RecordStart;
+        transport.transport_target_frame = target;
+        transport.transport_musical_frame = targetMusicalFrame;
+        transport.transport_countdown_start_frame = countdownStart;
+        if (!submitTakeCommand(transport)) {
+            error =
+                QStringLiteral("engine command queue unavailable while publishing the recording schedule");
+            return false;
+        }
     }
     recording_countdown_start_frame_ = countdownStart;
-    recording_start_frame_ = target + punch_start_frame_;
+    recording_start_frame_ = target + (recording_plan_.looping() ? 0 : punch_start_frame_);
     return true;
 }
 
@@ -968,6 +1052,10 @@ bool TrackRecordingWorkflow::startInputTake(
             .arg(engine.sample_rate, 0, 'f', 0);
         return false;
     }
+    if (countInBars)
+        alignRecordingOrigin(scheduledTargetFrame);
+    else
+        alignRecordingOrigin(targetFrame);
     const QString takeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     clearTakeCommandCookies();
     if (!armTrackTake(
@@ -1003,7 +1091,7 @@ bool TrackRecordingWorkflow::startInputTake(
     input_take_active_ = true;
     last_capture_path_ = outputPath;
     if (!countInBars) {
-        recording_start_frame_ = targetFrame + punch_start_frame_;
+        recording_start_frame_ = targetFrame + (recording_plan_.looping() ? 0 : punch_start_frame_);
     }
     return true;
 }
@@ -1047,6 +1135,7 @@ bool TrackRecordingWorkflow::startInputTakeAtSchedule(
         error = QStringLiteral("shared recording duration exceeds the engine clock range");
         return false;
     }
+    alignRecordingOrigin(targetFrame);
     const QString takeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     clearTakeCommandCookies();
     if (!armTrackTake(
@@ -1077,7 +1166,7 @@ bool TrackRecordingWorkflow::startInputTakeAtSchedule(
     input_take_active_ = true;
     last_capture_path_ = outputPath;
     recording_countdown_start_frame_ = countdownStartFrame;
-    recording_start_frame_ = targetFrame + punch_start_frame_;
+    recording_start_frame_ = targetFrame + (recording_plan_.looping() ? 0 : punch_start_frame_);
     return true;
 }
 
@@ -1103,9 +1192,13 @@ bool TrackRecordingWorkflow::scheduleRecordingTransport(
     bool localOnly) noexcept
 {
     if (targetFrame == 0 || countdownStartFrame > targetFrame) return false;
+    const auto snapshot = snapshot_provider_ ? snapshot_provider_() : jam2::EngineSnapshot{};
+    if (snapshot.prepared_source_playing || global_transport_playing_)
+        return true;
     jam2::EngineCommand seek;
     seek.type = jam2::EngineCommandType::PreparedSeek;
     seek.frame = targetFrame;
+    seek.frame_end = recording_plan_.looping() ? recording_plan_.firstFrame : 0;
     if (!submit(seek)) return false;
     jam2::EngineCommand play;
     play.type = jam2::EngineCommandType::PreparedPlay;

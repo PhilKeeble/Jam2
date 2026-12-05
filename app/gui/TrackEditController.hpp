@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <QSet>
+#include "TrackRecordingOptions.hpp"
 
 struct TrackFrameRange
 {
@@ -27,6 +28,7 @@ public:
     }
     QString undoText() const;
     QString redoText() const;
+    int workingTakeNumber(int bank, int item) const noexcept;
     int undoCount() const
     {
         return static_cast<int>(undo_.size());
@@ -69,6 +71,7 @@ public:
     bool rename(int bank, int item, const QString& name);
     bool attachRecording(int bank, int track, LooperLane recording, std::optional<TrackFrameRange> punch = {},
                          bool includesPreroll = false);
+    bool attachRecordingPasses(int bank, int track, LooperLane recording, const TrackRecordingPlan& plan);
     QString lastRecordedItemId() const
     {
         return lastRecordedItemId_;
@@ -93,4 +96,6 @@ private:
     bool apply(const Edit& edit, bool reverse);
     static LooperLane slice(const LooperLane& lane, TrackFrameRange range);
     static void eraseRange(QVector<LooperLane>& lanes, const QString& owner, TrackFrameRange range);
+    bool attachPass(int bank, const QString& owner, LooperLane pass, TrackRecordMode mode, int take,
+                    bool promote);
 };

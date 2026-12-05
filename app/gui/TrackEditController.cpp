@@ -546,8 +546,8 @@ void TrackEditController::eraseRange(QVector<LooperLane>& lanes, const QString& 
     const auto original = lanes;
     for (const auto& l : original)
     {
-        if (ownerId(l) != owner || l.itemKind == TrackItemKind::Take || l.assetHash.isEmpty() ||
-            endFrame(l) <= range.start || l.startFrame >= range.end)
+        if (ownerId(l) != owner || l.itemKind == TrackItemKind::Take || l.itemKind == TrackItemKind::Layer ||
+            l.assetHash.isEmpty() || endFrame(l) <= range.start || l.startFrame >= range.end)
             continue;
         const int index = findItem(lanes, l.id);
         QVector<LooperLane> pieces;
@@ -590,16 +590,286 @@ bool TrackEditController::comp(int bank, int take, TrackFrameRange range)
                                       qMin(range.end, endFrame(source))};
         if (!bounded.valid())
             return false;
-        eraseRange(lanes, ownerId(source), bounded);
-        auto clip = slice(source, bounded);
-        clip.id = freshId();
-        clip.itemKind = TrackItemKind::Clip;
-        const qint64 fade = qMin<qint64>(clip.sampleRate / 200, (bounded.end - bounded.start) / 2);
-        clip.fadeInFrames = clip.fadeOutFrames = fade;
-        lanes.append(clip);
+        const auto alternatives = lanes;
+        bool added = false;
+        for (const auto& section : alternatives)
+        {
+            if (section.itemKind != TrackItemKind::Take || ownerId(section) != ownerId(source) ||
+                (source.takeNumber > 0 ? section.takeNumber != source.takeNumber : section.id != source.id))
+                continue;
+            const TrackFrameRange overlap{qMax(range.start, section.startFrame),
+                                          qMin(range.end, endFrame(section))};
+            if (!overlap.valid())
+                continue;
+            eraseRange(lanes, ownerId(source), overlap);
+            auto clip = slice(section, overlap);
+            clip.id = freshId();
+            clip.itemKind = TrackItemKind::Clip;
+            const qint64 fade = qMin<qint64>(clip.sampleRate / 200, (overlap.end - overlap.start) / 2);
+            clip.fadeInFrames = clip.fadeOutFrames = fade;
+            lanes.append(clip);
+            added = true;
+        }
+        if (!added)
+            return false;
         return true;
     });
 }
+int TrackEditController::workingTakeNumber(int bank, int item) const noexcept
+{
+    if (!validIndex(project_, bank, item))
+        return 0;
+    const auto owner = ownerId(project_.banks()[bank].lanes[item]);
+    int active = 0, latest = 0;
+    for (const auto& lane : project_.banks()[bank].lanes)
+    {
+        if (ownerId(lane) != owner || lane.itemKind == TrackItemKind::Layer)
+            continue;
+        latest = qMax(latest, lane.takeNumber);
+        if (lane.itemKind != TrackItemKind::Take && !lane.assetHash.isEmpty())
+            active = qMax(active, lane.takeNumber);
+    }
+    return active > 0 ? active : latest;
+}
+
+bool TrackEditController::attachPass(int bank, const QString& owner, LooperLane pass, TrackRecordMode mode,
+                                     int targetTake, bool promote)
+{
+    return change(bank,
+                  mode == TrackRecordMode::Overdub       ? QStringLiteral("Overdub layer")
+                  : mode == TrackRecordMode::ReplaceTake ? QStringLiteral("Replace take")
+                                                         : QStringLiteral("New take"),
+                  [&](auto& lanes)
+                  {
+        const int anchor = findItem(lanes, owner);
+        if (anchor < 0 || lanes[anchor].itemKind != TrackItemKind::Track)
+            return false;
+        const auto track = lanes[anchor];
+        const TrackFrameRange range{pass.startFrame, endFrame(pass)};
+        if (!range.valid())
+            return false;
+        pass.trackId = owner;
+        pass.name = track.name;
+        pass.gainDb = track.gainDb;
+        pass.muted = track.muted;
+        pass.solo = track.solo;
+        if (mode == TrackRecordMode::Overdub)
+        {
+            int layer = 0;
+            for (const auto& lane : lanes)
+                if (ownerId(lane) == owner && lane.itemKind == TrackItemKind::Layer)
+                    layer = qMax(layer, lane.takeNumber);
+            pass.id = freshId();
+            pass.itemKind = TrackItemKind::Layer;
+            pass.takeNumber = layer + 1;
+            lastRecordedItemId_ = pass.id;
+            lanes.append(pass);
+            return true;
+        }
+        int number = 0;
+        for (const auto& lane : lanes)
+            if (ownerId(lane) == owner && lane.itemKind != TrackItemKind::Layer)
+                number = qMax(number, lane.takeNumber);
+        // Retain each source section of the current performance, including comped pieces.
+        const auto active = lanes;
+        for (const auto& lane : active)
+        {
+            if (ownerId(lane) != owner || lane.itemKind == TrackItemKind::Take ||
+                lane.itemKind == TrackItemKind::Layer || lane.assetHash.isEmpty())
+                continue;
+            const bool exists = std::any_of(lanes.begin(), lanes.end(),
+                                            [&](const auto& take)
+                                            {
+                return take.itemKind == TrackItemKind::Take && ownerId(take) == owner &&
+                       take.assetHash == lane.assetHash && sourceStart(take) <= sourceStart(lane) &&
+                       sourceStart(take) + endFrame(take) - take.startFrame >=
+                           sourceStart(lane) + endFrame(lane) - lane.startFrame;
+            });
+            if (exists)
+                continue;
+            auto take = lane;
+            take.takeNumber = lane.takeNumber > 0 ? lane.takeNumber : ++number;
+            take.id = freshId();
+            take.itemKind = TrackItemKind::Take;
+            take.trackId = owner;
+            const int row = findItem(lanes, lane.id);
+            lanes[row].takeNumber = take.takeNumber;
+            lanes.append(take);
+        }
+        number = qMax(number, 0);
+        const int takeNumber = mode == TrackRecordMode::NewTake ? number + 1
+                               : targetTake > 0                 ? targetTake
+                                                                : qMax(1, number);
+        if (mode == TrackRecordMode::ReplaceTake && targetTake > 0)
+        {
+            const bool found = std::any_of(lanes.begin(), lanes.end(),
+                                           [&](const auto& lane) {
+                return ownerId(lane) == owner && lane.itemKind == TrackItemKind::Take &&
+                       lane.takeNumber == targetTake;
+            });
+            if (!found)
+                return false;
+        }
+        pass.takeNumber = takeNumber;
+        const auto prior = lanes;
+        // Replace only visited sections of the selected take; preserve its untouched tail.
+        if (mode == TrackRecordMode::ReplaceTake)
+        {
+            for (const auto& lane : prior)
+            {
+                if (ownerId(lane) != owner || lane.itemKind != TrackItemKind::Take ||
+                    lane.takeNumber != takeNumber || lane.startFrame >= range.end ||
+                    endFrame(lane) <= range.start)
+                    continue;
+                const int row = findItem(lanes, lane.id);
+                lanes.removeAt(row);
+                if (lane.startFrame < range.start)
+                {
+                    auto left = slice(lane, {lane.startFrame, range.start});
+                    left.id = freshId();
+                    lanes.append(left);
+                }
+                if (endFrame(lane) > range.end)
+                {
+                    auto right = slice(lane, {range.end, endFrame(lane)});
+                    right.id = freshId();
+                    lanes.append(right);
+                }
+            }
+        }
+        auto retained = pass;
+        retained.id = freshId();
+        retained.itemKind = TrackItemKind::Take;
+        lanes.append(retained);
+        QVector<TrackFrameRange> destinations;
+        if (promote)
+        {
+            if (mode == TrackRecordMode::NewTake)
+                destinations.append(range);
+            else
+            {
+                bool hasBase = false;
+                for (const auto& lane : prior)
+                {
+                    if (ownerId(lane) != owner || lane.itemKind == TrackItemKind::Take ||
+                        lane.itemKind == TrackItemKind::Layer || lane.assetHash.isEmpty())
+                        continue;
+                    hasBase = true;
+                    if (lane.takeNumber == takeNumber)
+                    {
+                        const TrackFrameRange overlap{qMax(range.start, lane.startFrame),
+                                                      qMin(range.end, endFrame(lane))};
+                        if (overlap.valid())
+                            destinations.append(overlap);
+                    }
+                }
+                if (!hasBase)
+                    destinations.append(range);
+            }
+        }
+        lastRecordedItemId_ = retained.id;
+        for (const auto destination : destinations)
+        {
+            eraseRange(lanes, owner, destination);
+            auto clip = slice(pass, destination);
+            clip.id = freshId();
+            clip.itemKind = TrackItemKind::Clip;
+            const int row = findItem(lanes, owner);
+            const bool hasClip = std::any_of(lanes.begin(), lanes.end(),
+                                             [&](const auto& lane) {
+                return ownerId(lane) == owner && lane.itemKind == TrackItemKind::Clip &&
+                       !lane.assetHash.isEmpty();
+            });
+            if (lanes[row].assetHash.isEmpty() && !hasClip)
+            {
+                clip.id = owner;
+                clip.trackId.clear();
+                clip.itemKind = TrackItemKind::Track;
+                lanes[row] = clip;
+            }
+            else
+                lanes.append(clip);
+            lastRecordedItemId_ = clip.id;
+        }
+        const int currentRoot = findItem(lanes, owner);
+        const auto& audible = lanes[currentRoot];
+        int retainedCount = 0;
+        for (const auto& item : lanes)
+            if (ownerId(item) == owner && item.itemKind == TrackItemKind::Take)
+                ++retainedCount;
+        if (retainedCount == 1 && audible.assetHash == retained.assetHash &&
+            audible.startFrame == retained.startFrame && endFrame(audible) == endFrame(retained) &&
+            sourceStart(audible) == sourceStart(retained))
+        {
+            const int duplicate = findItem(lanes, retained.id);
+            if (duplicate >= 0)
+                lanes.removeAt(duplicate);
+        }
+        return true;
+    });
+}
+
+bool TrackEditController::attachRecordingPasses(int bank, int track, LooperLane recording,
+                                                const TrackRecordingPlan& plan)
+{
+    if (!validIndex(project_, bank, track) || recording.sourceFrames <= 0 || plan.firstFrame < 0 ||
+        (plan.looping() &&
+         (plan.loopStart < 0 || plan.firstFrame < plan.loopStart || plan.firstFrame >= plan.loopEnd)) ||
+        (plan.punching() && plan.looping() &&
+         (plan.punchStart < plan.loopStart || plan.punchEnd > plan.loopEnd)))
+        return false;
+    const auto owner = ownerId(project_.banks()[bank].lanes[track]);
+    LooperProject stagedProject = project_;
+    TrackEditController staged(stagedProject);
+    const qint64 period = plan.looping() ? plan.loopEnd - plan.loopStart : recording.sourceFrames;
+    const qint64 firstRemaining = plan.looping() ? plan.loopEnd - plan.firstFrame : recording.sourceFrames;
+    const bool completeExists =
+        plan.looping() &&
+        recording.sourceFrames >= (plan.firstFrame == plan.loopStart ? period : firstRemaining + period);
+    qint64 offset = 0;
+    while (offset < recording.sourceFrames)
+    {
+        const qint64 start = plan.looping()
+                                 ? plan.loopStart + (plan.firstFrame - plan.loopStart + offset) % period
+                                 : plan.firstFrame;
+        const qint64 count = qMin(recording.sourceFrames - offset,
+                                  plan.looping() ? plan.loopEnd - start : recording.sourceFrames);
+        const TrackFrameRange window{plan.punching() ? qMax(start, plan.punchStart) : start,
+                                     plan.punching() ? qMin(start + count, plan.punchEnd) : start + count};
+        if (window.valid())
+        {
+            auto pass = recording;
+            pass.startFrame = window.start;
+            pass.stopFrame = window.end;
+            pass.loopStartFrame = offset + window.start - start;
+            pass.loopEndFrame = pass.loopStartFrame + window.end - window.start;
+            pass.loopEnabled = false;
+            pass.fadeInFrames = pass.fadeOutFrames = 0;
+            const bool complete = start == plan.loopStart && count == period;
+            const bool promote = plan.mode != TrackRecordMode::NewTake || complete || !completeExists;
+            if (!staged.attachPass(bank, owner, pass, plan.mode, plan.replaceTake, promote))
+            {
+                error_ = staged.error();
+                return false;
+            }
+        }
+        offset += count;
+    }
+    if (staged.undo_.isEmpty())
+        return false;
+    project_ = std::move(stagedProject);
+    for (auto& edit : staged.undo_)
+    {
+        undo_.append(std::move(edit));
+        if (undo_.size() > historyLimit())
+            undo_.removeFirst();
+    }
+    redo_.clear();
+    error_.clear();
+    lastRecordedItemId_ = staged.lastRecordedItemId_;
+    return true;
+}
+
 bool TrackEditController::attachRecording(int bank, int track, LooperLane recording,
                                           std::optional<TrackFrameRange> punch, bool includesPreroll)
 {

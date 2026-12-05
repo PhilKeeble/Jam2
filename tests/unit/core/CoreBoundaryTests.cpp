@@ -1326,6 +1326,76 @@ void testQ31NetworkAudioConversion()
         "direct Q31 conversion rejects mismatched fixed-shape buffers");
 }
 
+void testLiveLoopOverdub() {
+    jam2::audio::LiveLoopOverdub loop;
+    std::string error;
+    expect(!loop.configure(1, 48000, 0, 1, 1000000, error), "overdub rejects sub-10ms loop");
+    expect(!loop.configure(480, 48000, 400, 900, 1000000, error), "overdub rejects window longer than loop");
+    expect(loop.configure(480, 48000, 0, 480, 1000000, error), "overdub allocates bounded loop");
+    loop.publish_stats();
+    expect(loop.frames() == 480 && loop.enabled(), "overdub storage exposed in stats");
+    loop.start_at(100);
+    std::array<std::int32_t, 480> in;
+    in.fill(1000 * 65536);
+    std::array<std::int32_t, 480> out{};
+    loop.capture(100, in);
+    loop.mix(100, out);
+    expect(out[0] == 0 && out[479] == 0, "first pass excludes its own live input");
+    loop.mix(580, out);
+    expect(out[0] == 1000 * 65536 && out[479] == 1000 * 65536, "next loop hears first completed layer");
+    in.fill(2000 * 65536);
+    loop.capture(580, in);
+    loop.capture(580, in);
+    out.fill(0);
+    loop.mix(580, out);
+    expect(out[0] == 1000 * 65536, "capture ahead of render excludes current pass and duplicate callback");
+    out.fill(0);
+    loop.mix(1060, out);
+    expect(out[0] == 3000 * 65536, "completed passes sum exactly once");
+    loop.end_monitor_at(1200);
+    out.fill(0);
+    loop.mix(1060, out);
+    expect(out[139] == 3000 * 65536 && out[140] == 0,
+           "prepared mix handoff ends monitor at exact scheduled frame");
+    loop.clear();
+    out.fill(0);
+    loop.mix(1060, out);
+    expect(out[0] == 0 && !loop.enabled(), "cancellation silences live monitor");
+    expect(loop.configure(480, 48000, 400, 560, 1000000, error), "wrapped punch gate accepted");
+    loop.start_at(0);
+    in.fill(-1000 * 65536);
+    loop.capture(0, in);
+    out.fill(0);
+    loop.mix(480, out);
+    expect(out[0] == -1000 * 65536 && out[79] == -1000 * 65536 && out[80] == 0 && out[399] == 0 &&
+               out[400] == -1000 * 65536,
+           "wrapped gate monitors only captured punch samples");
+    for (const auto sample : {2147418112, -2147483647}) {
+        expect(loop.configure(480, 48000, 0, 480, 16000000, error), "high gain overdub configures");
+        loop.start_at(0);
+        const std::array<std::int32_t, 1> input{sample};
+        for (std::uint64_t pass = 0; pass < 70000; ++pass)
+            loop.capture(pass * 480, input);
+        std::array<std::int32_t, 1> clipped{};
+        loop.mix(70000 * 480, clipped);
+        expect(clipped[0] == (sample > 0 ? (std::numeric_limits<std::int32_t>::max)()
+                                         : (std::numeric_limits<std::int32_t>::min)()),
+               "long high gain overdub saturates safely across pass-tag wrap");
+    }
+    std::atomic<bool> done = false;
+    std::thread callback([&] {
+        std::array<std::int32_t, 64> samples{};
+        while (!done.load())
+            loop.mix(480, samples);
+    });
+    expect(loop.configure(960, 48000, 0, 960, 1000000, error),
+           "control thread safely replaces buffer while render callback runs");
+    done.store(true);
+    callback.join();
+    expect(loop.configure(0, 48000, 0, 0, 1000000, error) && !loop.enabled(),
+           "ordinary take releases overdub storage");
+}
+
 } // namespace
 
 int main()
@@ -1333,6 +1403,7 @@ int main()
     try {
         testRingMidiAndDownmixBoundaries();
         testPreparedAndRecorderBoundaries();
+        testLiveLoopOverdub();
         testProtocolPeerAndMixerBoundaries();
         testPeerStreamDriftCalibrationRejectsDequeuedBurst();
         testShortDeliveryGapQualification();

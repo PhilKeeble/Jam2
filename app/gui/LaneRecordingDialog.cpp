@@ -55,7 +55,7 @@ LaneRecordingDialog::LaneRecordingDialog(
     , inputDraft_(input_.input)
     , loopbackDraft_(input_.loopback)
 {
-    setWindowTitle(QStringLiteral("Arm Lane Recording"));
+    setWindowTitle(QStringLiteral("Recording inputs"));
     resize(720, 430);
     auto* content = new QWidget(this);
     content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
@@ -231,7 +231,7 @@ LaneRecordingDialog::LaneRecordingDialog(
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidget(content);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    arm_ = buttons->addButton(QStringLiteral("Arm"), QDialogButtonBox::AcceptRole);
+    arm_ = buttons->addButton(QStringLiteral("Apply"), QDialogButtonBox::AcceptRole);
     arm_->setDefault(true);
 
     registerRecordingControl(

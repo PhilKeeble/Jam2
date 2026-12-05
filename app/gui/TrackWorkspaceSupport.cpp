@@ -672,6 +672,9 @@ int mergeSynchronizedLooperLanes(
                 remote.muted = muted;
                 remote.solo = solo;
                 remote.localOnly = localOnly;
+                // This is local provenance, deliberately absent from shared JSON.
+                // Retaining it also keeps recording edit history comparable after sync.
+                remote.originKind = match->originKind;
                 if (!localPath.trimmed().isEmpty() && !remote.assetHash.isEmpty()) {
                     remote.assetPath = localPath;
                 }

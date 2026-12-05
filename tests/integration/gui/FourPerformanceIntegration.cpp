@@ -497,42 +497,36 @@ int main(int argc, char* argv[])
     auto& recordingDialogProcess = coordinator.peer(recordingDialogPeer);
     const QString recordingDialogLane = QStringLiteral("looper.lane.%1")
         .arg(baselineActiveBankLaneCount);
-    if (!invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-add-lane"),
-            QStringLiteral("looper.lane.add-empty"),
-            QStringLiteral("click")) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-open"),
-            recordingDialogLane + QStringLiteral(".arm"),
-            QStringLiteral("click-async")) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-latency"),
-            QStringLiteral("looper.recording.latency-adjustment"),
-            QStringLiteral("set-value"),
-            changedRecordingLatency) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-cancel"),
-            QStringLiteral("looper.recording-dialog.cancel"),
-            QStringLiteral("click"))) return 1;
+    if (!invoke(recordingDialogProcess, QStringLiteral("recording-dialog-add-lane"),
+                QStringLiteral("looper.lane.add-empty"), QStringLiteral("click")) ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-open"),
+                recordingDialogLane + QStringLiteral(".select"), QStringLiteral("click")) ||
+        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click") ||
+        !invoke(recordingDialogProcess, "recording-inputs", "looper.recording.configure-inputs",
+                "click-async") ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-latency"),
+                QStringLiteral("looper.recording.latency-adjustment"), QStringLiteral("set-value"),
+                changedRecordingLatency) ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-cancel"),
+                QStringLiteral("looper.recording-dialog.cancel"), QStringLiteral("click")))
+        return 1;
     if (!waitForAll(coordinator, QStringLiteral("cancelled recording latency isolation"),
         [&originalRecordingLatency](std::size_t peer, const QJsonObject& state) {
             return state.value(QStringLiteral("performance")).toObject()
                 .value(QStringLiteral("recording_latency_adjustment_frames"))
                 .toInteger() == originalRecordingLatency[peer];
         }, states, 20s)) return 1;
-    if (!invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-apply-open"),
-            recordingDialogLane + QStringLiteral(".arm"),
-            QStringLiteral("click-async")) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-apply-latency"),
-            QStringLiteral("looper.recording.latency-adjustment"),
-            QStringLiteral("set-value"),
-            changedRecordingLatency) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-arm"),
-            QStringLiteral("looper.recording-dialog.arm"),
-            QStringLiteral("click"))) return 1;
+    if (!invoke(recordingDialogProcess, QStringLiteral("recording-dialog-apply-open"),
+                recordingDialogLane + QStringLiteral(".select"), QStringLiteral("click")) ||
+        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click") ||
+        !invoke(recordingDialogProcess, "recording-inputs", "looper.recording.configure-inputs",
+                "click-async") ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-apply-latency"),
+                QStringLiteral("looper.recording.latency-adjustment"), QStringLiteral("set-value"),
+                changedRecordingLatency) ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-arm"),
+                QStringLiteral("looper.recording-dialog.arm"), QStringLiteral("click")))
+        return 1;
     if (!waitForAll(coordinator, QStringLiteral("accepted recording latency locality"),
         [&originalRecordingLatency, changedRecordingLatency](
             std::size_t peer, const QJsonObject& state) {
@@ -542,23 +536,19 @@ int main(int argc, char* argv[])
                 .value(QStringLiteral("recording_latency_adjustment_frames"))
                 .toInteger() == expected;
         }, states, 20s)) return 1;
-    if (!invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-disarm"),
-            recordingDialogLane + QStringLiteral(".arm"),
-            QStringLiteral("click")) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-restore-open"),
-            recordingDialogLane + QStringLiteral(".arm"),
-            QStringLiteral("click-async")) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-restore-latency"),
-            QStringLiteral("looper.recording.latency-adjustment"),
-            QStringLiteral("set-value"),
-            originalRecordingLatency[recordingDialogPeer]) ||
-        !invoke(recordingDialogProcess,
-            QStringLiteral("recording-dialog-restore-arm"),
-            QStringLiteral("looper.recording-dialog.arm"),
-            QStringLiteral("click"))) return 1;
+    if (!invoke(recordingDialogProcess, QStringLiteral("recording-dialog-disarm"),
+                recordingDialogLane + QStringLiteral(".arm"), QStringLiteral("click")) ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-restore-open"),
+                recordingDialogLane + QStringLiteral(".select"), QStringLiteral("click")) ||
+        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click") ||
+        !invoke(recordingDialogProcess, "recording-inputs", "looper.recording.configure-inputs",
+                "click-async") ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-restore-latency"),
+                QStringLiteral("looper.recording.latency-adjustment"), QStringLiteral("set-value"),
+                originalRecordingLatency[recordingDialogPeer]) ||
+        !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-restore-arm"),
+                QStringLiteral("looper.recording-dialog.arm"), QStringLiteral("click")))
+        return 1;
     if (!waitForAll(coordinator, QStringLiteral("restored recording latency"),
         [&originalRecordingLatency](std::size_t peer, const QJsonObject& state) {
             return state.value(QStringLiteral("performance")).toObject()
@@ -877,30 +867,22 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    if (!invoke(sharedRecorder,
-            QStringLiteral("shared-recording-arm-open"),
-            sharedRecordingLane + QStringLiteral(".arm"),
-            QStringLiteral("click-async")) ||
-        !invoke(sharedRecorder,
-            QStringLiteral("shared-recording-input-mode"),
-            QStringLiteral("looper.recording-dialog.mode"),
-            QStringLiteral("set-index"), 0) ||
-        !invoke(sharedRecorder,
-            QStringLiteral("shared-recording-arm"),
-            QStringLiteral("looper.recording-dialog.arm"),
-            QStringLiteral("click")) ||
-        !invoke(sharedRecorder,
-            QStringLiteral("shared-recording-manual-stop"),
-            QStringLiteral("looper.recording.manual-stop"),
-            QStringLiteral("set-checked"), true) ||
-        !invoke(sharedRecorder,
-            QStringLiteral("shared-recording-no-count-in"),
-            QStringLiteral("looper.recording.count-in"),
-            QStringLiteral("set-checked"), false) ||
-        !invoke(sharedRecorder,
-            QStringLiteral("shared-recording-ready"),
-            QStringLiteral("looper.recording.start-stop"),
-            QStringLiteral("click"))) return 1;
+    if (!invoke(sharedRecorder, QStringLiteral("shared-recording-arm-open"),
+                sharedRecordingLane + QStringLiteral(".select"), QStringLiteral("click")) ||
+        !invoke(sharedRecorder, "shared-recording-settings", "looper.edit.record-settings", "click") ||
+        !invoke(sharedRecorder, "shared-recording-inputs", "looper.recording.configure-inputs",
+                "click-async") ||
+        !invoke(sharedRecorder, QStringLiteral("shared-recording-input-mode"),
+                QStringLiteral("looper.recording-dialog.mode"), QStringLiteral("set-index"), 0) ||
+        !invoke(sharedRecorder, QStringLiteral("shared-recording-arm"),
+                QStringLiteral("looper.recording-dialog.arm"), QStringLiteral("click")) ||
+        !invoke(sharedRecorder, QStringLiteral("shared-recording-manual-stop"),
+                QStringLiteral("looper.recording.manual-stop"), QStringLiteral("set-checked"), true) ||
+        !invoke(sharedRecorder, QStringLiteral("shared-recording-no-count-in"),
+                QStringLiteral("looper.recording.count-in"), QStringLiteral("set-checked"), false) ||
+        !invoke(sharedRecorder, QStringLiteral("shared-recording-ready"),
+                QStringLiteral("looper.recording.start-stop"), QStringLiteral("click")))
+        return 1;
 
     if (!waitForAll(coordinator, QStringLiteral("genuine shared lane recording group"),
         [](std::size_t peer, const QJsonObject& state) {
@@ -1025,23 +1007,18 @@ int main(int argc, char* argv[])
                 QStringLiteral("performance")).toObject();
             const int assetIndex = jsonStringIndex(laneIds, sharedRecordingLaneId);
             return !content.value(QStringLiteral("lane_recording_protected")).toBool() &&
-                !content.value(QStringLiteral("lane_recording_isolation_active")).toBool() &&
-                content.value(QStringLiteral("lane_recording_active_group_id"))
-                    .toString().isEmpty() &&
-                content.value(QStringLiteral("lane_recording_local_phase")).toString() ==
-                    QStringLiteral("idle") &&
-                content.value(QStringLiteral("lane_count")).toInt() ==
-                    baselineLaneCount + 1 &&
-                assetIndex >= 0 && assetIndex < hashes.size() &&
-                assetIndex < available.size() && assetIndex < bytes.size() &&
-                hashes.at(assetIndex).toString().size() == 64 &&
-                available.at(assetIndex).toBool() &&
-                bytes.at(assetIndex).toInteger() > 44 &&
-                content.value(QStringLiteral("lane_recording_import_failures"))
-                    .toInteger() == 0 &&
-                (peer != sharedRecordingPeer || content.value(
-                    QStringLiteral("lane_recording_import_busy_retries")).toInteger() == 0) &&
-                performance.value(QStringLiteral("global_transport_playing")).toBool();
+                   !content.value(QStringLiteral("lane_recording_isolation_active")).toBool() &&
+                   content.value(QStringLiteral("lane_recording_active_group_id")).toString().isEmpty() &&
+                   content.value(QStringLiteral("lane_recording_local_phase")).toString() ==
+                       (peer == sharedRecordingPeer ? QStringLiteral("armed") : QStringLiteral("idle")) &&
+                   content.value(QStringLiteral("lane_count")).toInt() == baselineLaneCount + 1 &&
+                   assetIndex >= 0 && assetIndex < hashes.size() && assetIndex < available.size() &&
+                   assetIndex < bytes.size() && hashes.at(assetIndex).toString().size() == 64 &&
+                   available.at(assetIndex).toBool() && bytes.at(assetIndex).toInteger() > 44 &&
+                   content.value(QStringLiteral("lane_recording_import_failures")).toInteger() == 0 &&
+                   (peer != sharedRecordingPeer ||
+                    content.value(QStringLiteral("lane_recording_import_busy_retries")).toInteger() == 0) &&
+                   performance.value(QStringLiteral("global_transport_playing")).toBool();
         }, states, 90s)) return 1;
     const QJsonObject sharedTake = states[0]
         .value(QStringLiteral("content")).toObject();

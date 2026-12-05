@@ -1,12 +1,14 @@
 #pragma once
 #include "TrackWidgets.hpp"
 #include "TrackEditController.hpp"
+#include "TrackRecordingOptions.hpp"
 #include <QSet>
 #include <QToolButton>
 #include <QSlider>
 #include <QLabel>
 #include <QPointer>
 #include <QScrollArea>
+class QComboBox;
 
 // The established virtual controls and lane presentation feed remain usable by
 // automation; the visible workspace groups source items into tracks and takes.
@@ -23,7 +25,17 @@ public:
     std::function<void(TrackFrameRange)> onLoopRange;
     std::function<void()> onClearLoop;
     std::function<void(bool)> onPunchChanged;
-    std::function<void(int)> onRecordAgain;
+    std::function<void()> onRecord;
+    std::function<void()> onRecordingSettings;
+    std::function<void(TrackRecordMode)> onRecordModeChanged;
+    std::function<void(int, TrackRecordingInput)> onInputChanged;
+    void setRecordingInputs(QVector<TrackInputChoice> choices, QMap<QString, TrackRecordingInput> inputs);
+    void setRecordMode(TrackRecordMode mode);
+    TrackRecordMode recordMode() const
+    {
+        return recordMode_;
+    }
+    void setRecordingStatus(bool active, const QString& summary);
     std::function<void(int, int, qint64)> onClipMoved;
     std::function<void(bool)> onGridLockChanged;
     void setLanes(QVector<LaneView>, int, int, int, int, qint64, double, int, bool);
@@ -70,6 +82,7 @@ public:
         qint64 startFrame = 0, frames = 0;
         int peakPpm = 0;
         bool active = false;
+        qint64 cursorFrame = -1;
     };
     void setRecordingPreview(RecordingPreview preview);
     QRect liveRecordingGeometry() const;
@@ -120,7 +133,6 @@ private:
     {
         Select,
         Split,
-        Comp
     };
     enum class Drag
     {
@@ -153,6 +165,7 @@ private:
         qint64 extent = 0;
         TrackFrameRange range;
         LooperLane original;
+        qint64 currentFrame = 0;
     };
     TrackEditController* editor_ = nullptr;
     QWidget* toolbar_ = nullptr;
@@ -168,6 +181,14 @@ private:
     };
     QMap<QString, GainControl> gains_;
     QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
+    QToolButton* recordButton_ = nullptr;
+    QVector<QToolButton*> recordModes_;
+    QLabel* recordingSummary_ = nullptr;
+    TrackRecordMode recordMode_ = TrackRecordMode::NewTake;
+    bool recordingActive_ = false;
+    QVector<TrackInputChoice> inputChoices_{{QStringLiteral("My inputs"), {}}};
+    QMap<QString, TrackRecordingInput> inputs_;
+    QMap<QString, QComboBox*> inputControls_;
     QToolButton *snapButton_ = nullptr, *fitButton_ = nullptr, *zoomOutButton_ = nullptr,
                 *zoomInButton_ = nullptr;
     QVector<QToolButton*> tools_;
@@ -215,6 +236,8 @@ private:
     void action(const QString&);
     void menu(int item, const QPoint&);
     void drawWave(QPainter&, int, const QRect&, bool);
+    LooperLane displayedLane(int item) const;
+    void syncInputControls();
     void selectTrack(int item, bool toggle);
     void updateSelectionSpan();
     QRect fadeHandleGeometry(int item, bool in) const;

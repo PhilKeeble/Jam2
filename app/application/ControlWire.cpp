@@ -75,6 +75,8 @@ const std::vector<Schema>& schemas()
             {RecordingState,"looper.recording.state",{{"phase",Phase},{"state_revision",U32},{"bank",U8},{"lane_id",Text},{"lane_name",Text},{"count_in_remaining",U16},{"count_in_bars",U8},{"group_id",Hex16},{"source_peer_token",Hex16}}},
             {GroupStart,"looper.recording.group.start",{{"group_id",Hex16},{"participants",Participants},{"count_in_bars",U8},{"countdown_abs_beat",FrameText},{"target_abs_beat",FrameText}}},
             {GroupFinish,"looper.recording.group.finish",{{"group_id",Hex16}}},
+            {GroupStopRequest,"looper.recording.group.stop.request",{{"group_id",Hex16}}},
+            {GroupStop,"looper.recording.group.stop",{{"group_id",Hex16},{"target_abs_beat",FrameText}}},
             {GroupRecoverRequest,"looper.recording.group.recover.request",{{"group_id",Hex16}}},
             {GroupRecover,"looper.recording.group.recover",{{"group_id",Hex16}}},
             {ResyncRequest,"looper.recording.resync.request",{}},

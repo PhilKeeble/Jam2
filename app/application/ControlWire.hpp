@@ -32,6 +32,7 @@ enum class Operation : quint16 {
     TrackSeekRequest = 61, TrackSeekSet,
     ShareRequest = 64, ShareOffer, ShareComplete, RecordingState, GroupStart,
     GroupFinish, GroupRecoverRequest, GroupRecover, ResyncRequest, ResyncState,
+    GroupStopRequest = 74, GroupStop,
     AssetRequest = 80, AssetStart, AssetProgress, AssetDone, AssetUnavailable,
     AssetChunk = 96, Receipt, Binary,
 };

@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-enum class TrackItemKind { Track, Clip, Take };
+enum class TrackItemKind { Track, Clip, Take, Layer };
 
 struct LooperLane {
     QString id;

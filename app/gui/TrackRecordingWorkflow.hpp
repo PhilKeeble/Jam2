@@ -5,6 +5,7 @@
 #include "PlaybackGrid.hpp"
 
 #include "engine.hpp"
+#include "TrackRecordingOptions.hpp"
 
 #include <QString>
 
@@ -14,6 +15,13 @@
 #include <optional>
 
 namespace jam2::gui {
+
+struct RecordingStopSchedule {
+    std::uint64_t beat = 0, rawFrame = 0, musicalFrame = 0;
+};
+std::optional<RecordingStopSchedule>
+recording_stop_schedule(const PlaybackGrid::Position& position, int beatsPerBar,
+                        std::optional<std::uint64_t> requestedBeat = std::nullopt) noexcept;
 
 struct RecordingBeatSchedule {
     std::uint64_t countdownBeat = 0, targetBeat = 0;
@@ -113,6 +121,8 @@ public:
         SnapshotProvider snapshotProvider);
 
     bool seekPrepared(std::uint64_t sourceFrame, std::uint64_t targetFrame) noexcept;
+    bool configureRecording(TrackRecordingPlan plan, int overdubLevelPpm = 720000) noexcept;
+    const TrackRecordingPlan& recordingPlan() const noexcept { return recording_plan_; }
     bool setPunchRecording(std::uint64_t startFrame, std::uint64_t endFrame) noexcept;
     static QString newTakeOutputPath(const QString& requested);
     bool setPreparedLoop(
@@ -270,79 +280,68 @@ public:
     const QString& jamRecordingFolder() const noexcept { return jam_recording_folder_; }
 
 private:
-    bool scheduleGlobalTransportStart(
-        std::uint64_t countdownStartFrame,
-        std::uint64_t targetFrame,
-        std::uint64_t musicalFrame,
-        bool localOnly = false) noexcept;
-    void clearGlobalTransport() noexcept;
-    bool submit(
-        jam2::EngineCommand command,
-        std::uint64_t* submittedCookie = nullptr) noexcept;
-    bool submitTakeCommand(jam2::EngineCommand command) noexcept;
-    bool ownsTakeCommandCookie(std::uint64_t cookie) const noexcept;
-    void clearTakeCommandCookies() noexcept;
-    void clearActiveTakeState() noexcept;
-    bool armTrackTake(
-        const QString& id,
-        const QString& output,
-        bool includePrepared,
-        bool includeMetronome) noexcept;
-    bool startTrackTake(
-        std::uint64_t targetFrame,
-        std::uint64_t durationFrames) noexcept;
-    void cancelTrackTake() noexcept;
-    bool startTrackTakeAtSchedule(
-        std::uint64_t countdownStartFrame,
-        std::uint64_t targetFrame,
-        std::uint64_t targetMusicalFrame,
-        std::uint64_t durationFrames,
-        bool transportLocalOnly,
-        QString& error) noexcept;
+  void alignRecordingOrigin(std::uint64_t& target) noexcept;
+  bool scheduleGlobalTransportStart(std::uint64_t countdownStartFrame, std::uint64_t targetFrame,
+                                    std::uint64_t musicalFrame, bool localOnly = false) noexcept;
+  void clearGlobalTransport() noexcept;
+  bool submit(jam2::EngineCommand command, std::uint64_t* submittedCookie = nullptr) noexcept;
+  bool submitTakeCommand(jam2::EngineCommand command) noexcept;
+  bool ownsTakeCommandCookie(std::uint64_t cookie) const noexcept;
+  void clearTakeCommandCookies() noexcept;
+  void clearActiveTakeState() noexcept;
+  bool armTrackTake(const QString& id, const QString& output, bool includePrepared,
+                    bool includeMetronome) noexcept;
+  bool startTrackTake(std::uint64_t targetFrame, std::uint64_t durationFrames) noexcept;
+  void cancelTrackTake() noexcept;
+  bool startTrackTakeAtSchedule(std::uint64_t countdownStartFrame, std::uint64_t targetFrame,
+                                std::uint64_t targetMusicalFrame, std::uint64_t durationFrames,
+                                bool transportLocalOnly, QString& error) noexcept;
 
-    CommandSubmitter command_submitter_;
-    SnapshotProvider snapshot_provider_;
-    std::uint64_t command_cookie_ = 0;
+  CommandSubmitter command_submitter_;
+  SnapshotProvider snapshot_provider_;
+  std::uint64_t command_cookie_ = 0;
 
-    QString last_capture_path_;
-    QString pending_transient_capture_path_;
-    QString active_take_id_;
-    int active_take_sample_rate_ = 0;
-    int last_capture_sample_rate_ = 0;
-    bool input_take_active_ = false;
-    std::array<std::uint64_t, 16> active_take_command_cookies_{};
-    std::size_t active_take_command_cookie_count_ = 0;
+  QString last_capture_path_;
+  QString pending_transient_capture_path_;
+  QString active_take_id_;
+  int active_take_sample_rate_ = 0;
+  int last_capture_sample_rate_ = 0;
+  bool input_take_active_ = false;
+  TrackRecordingPlan recording_plan_;
+  int overdub_level_ppm_ = 720000;
+  std::array<std::uint64_t, 16> active_take_command_cookies_{};
+  std::size_t active_take_command_cookie_count_ = 0;
 
-    int armed_bank_ = -1;
-    int armed_lane_ = -1;
-    CaptureMode capture_mode_ = CaptureMode::Input;
-    bool include_prepared_in_take_ = false;
-    bool include_metronome_in_take_ = false;
+  int armed_bank_ = -1;
+  int armed_lane_ = -1;
+  CaptureMode capture_mode_ = CaptureMode::Input;
+  bool include_prepared_in_take_ = false;
+  bool include_metronome_in_take_ = false;
 
-    qint64 prepared_source_frame_ = 0;
-    qint64 prepared_engine_frame_ = 0;
-    bool manual_seek_valid_ = false;
-    std::uint64_t manual_seek_source_ = 0, manual_seek_engine_ = 0;
-    std::uint64_t prepared_actual_start_frame_ = 0;
-    std::uint64_t pending_prepared_attach_target_frame_ = 0;
-    bool prepared_playing_ = false;
-    int prepared_sample_rate_ = 48000;
-    std::uint64_t observed_transport_revision_ = 0;
-    std::uint64_t observed_transport_commit_count_ = 0;
-    std::uint64_t global_transport_start_frame_ = 0;
-    double global_transport_source_origin_ = 0.0;
-    std::uint64_t pending_global_transport_countdown_start_frame_ = 0;
-    std::uint64_t pending_global_transport_start_frame_ = 0;
-    std::uint64_t pending_global_transport_stop_frame_ = 0;
-    bool global_transport_requested_playing_ = false;
-    bool global_transport_playing_ = false;
+  qint64 prepared_source_frame_ = 0;
+  qint64 prepared_engine_frame_ = 0;
+  bool manual_seek_valid_ = false;
+  std::uint64_t manual_seek_source_ = 0, manual_seek_engine_ = 0;
+  std::uint64_t prepared_actual_start_frame_ = 0;
+  std::uint64_t pending_prepared_attach_target_frame_ = 0;
+  bool prepared_playing_ = false;
+  int prepared_sample_rate_ = 48000;
+  std::uint64_t observed_transport_revision_ = 0;
+  std::uint64_t observed_transport_commit_count_ = 0;
+  std::uint64_t global_transport_start_frame_ = 0;
+  double global_transport_source_origin_ = 0.0;
+  std::uint64_t pending_global_transport_countdown_start_frame_ = 0;
+  std::uint64_t pending_global_transport_start_frame_ = 0;
+  std::uint64_t pending_global_transport_stop_frame_ = 0;
+  bool global_transport_requested_playing_ = false;
+  bool global_transport_playing_ = false;
 
-    int pending_count_in_bars_ = 0;
-    bool stop_metronome_at_recording_start_ = false;
-    std::uint64_t recording_countdown_start_frame_ = 0;
-    std::uint64_t recording_start_frame_ = 0;
-    std::uint64_t punch_start_frame_ = 0, punch_end_frame_ = 0;
-    struct PreviousLaneConfiguration {
+  int pending_count_in_bars_ = 0;
+  bool stop_metronome_at_recording_start_ = false;
+  std::uint64_t recording_countdown_start_frame_ = 0;
+  std::uint64_t recording_start_frame_ = 0;
+  std::uint64_t punch_start_frame_ = 0, punch_end_frame_ = 0;
+  struct PreviousLaneConfiguration {
         QString bankId, laneId;
         CaptureMode mode = CaptureMode::Input;
         bool includePrepared = false, includeMetronome = false;

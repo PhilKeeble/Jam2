@@ -1,3 +1,5 @@
+#include <QMenu>
+#include <QWidgetAction>
 #include "MainWindowPages.hpp"
 
 #include "MainWindow.hpp"
@@ -878,7 +880,9 @@ void MainWindowPages::build(MainWindow& w)
             .arg(w.jam2_.isRunning())
             .arg(w.performanceCountInCheck_ &&
                 w.performanceCountInCheck_->isChecked()));
-        if (w.trackRecordingWorkflow_.globalTransportRequestedPlaying() || w.trackWorkspace_.playAfterListening) {
+        if (w.trackRecordingWorkflow_.globalTransportRequestedPlaying() ||
+            w.trackWorkspace_.playAfterListening || w.trackRecordingWorkflow_.inputTakeActive() ||
+            w.loopbackRecorder_.isRunning()) {
             w.runGridLockedEngineAction(
                 QStringLiteral("track.stop"),
                 [&w](std::uint64_t targetFrame) { w.stopTrack(targetFrame); });
@@ -1417,19 +1421,69 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     form->addRow(QStringLiteral("Pitch"), pitchControl);
     form->addRow(QStringLiteral("Focus frequency"), focusControl);
 
-    recordingTop->addWidget(w.startArmedLaneRecordingButton_);
-    w.recordingGlobalControls_ = new QWidget(w.recordingContextFrame_);
-    auto* recordingControlsLayout = new QHBoxLayout(w.recordingGlobalControls_);
-    recordingControlsLayout->setContentsMargins(0, 2, 0, 0);
-    recordingControlsLayout->setSpacing(10);
-    recordingControlsLayout->addWidget(w.captureManualStopCheck_);
-    recordingControlsLayout->addWidget(w.captureDurationSpin_);
-    recordingControlsLayout->addWidget(w.captureCountInCheck_);
-    recordingControlsLayout->addWidget(w.captureCountInBarsSpin_);
-    recordingControlsLayout->addWidget(w.captureCountInMetronomeCheck_);
-    recordingControlsLayout->addWidget(w.captureKeepMetronomeCheck_);
-    recordingControlsLayout->addStretch(1);
-    recordingContextLayout->addWidget(w.recordingGlobalControls_);
+    w.startArmedLaneRecordingButton_->hide();
+    auto* recordingSettingsMenu = new QMenu(w.looperStack_);
+    w.recordingGlobalControls_ = new QWidget(recordingSettingsMenu);
+    auto* recordingControlsLayout = new QFormLayout(w.recordingGlobalControls_);
+    recordingControlsLayout->setContentsMargins(12, 10, 12, 10);
+    recordingControlsLayout->setSpacing(8);
+    const auto row = [&](QWidget* first, QWidget* second) {
+        auto* box = new QWidget(w.recordingGlobalControls_);
+        auto* line = new QHBoxLayout(box);
+        line->setContentsMargins(0, 0, 0, 0);
+        line->addWidget(first);
+        line->addWidget(second);
+        return box;
+    };
+    recordingControlsLayout->addRow(QStringLiteral("Count-in"),
+                                    row(w.captureCountInCheck_, w.captureCountInBarsSpin_));
+    recordingControlsLayout->addRow(QStringLiteral("Recording click"),
+                                    row(w.captureCountInMetronomeCheck_, w.captureKeepMetronomeCheck_));
+    recordingControlsLayout->addRow(QStringLiteral("Length"),
+                                    row(w.captureManualStopCheck_, w.captureDurationSpin_));
+    auto* configureInputs =
+        new QPushButton(QStringLiteral("Inputs / advanced settings\u2026"), w.recordingGlobalControls_);
+    registerTrack(*configureInputs, "recording.configure-inputs", "looper.recording-dialog",
+                  jam2::gui::GuiControlAvailability::Modal, "looper.recording-input");
+    recordingControlsLayout->addRow(configureInputs);
+    jam2::gui::excludeFromGuiControlInventory(*recordingSettingsMenu->menuAction(),
+                                              QStringLiteral("Recording settings popup container"));
+    auto* recordingSettingsAction = new QWidgetAction(recordingSettingsMenu);
+    jam2::gui::excludeFromGuiControlInventory(
+        *recordingSettingsAction, QStringLiteral("Contains registered recording settings controls"));
+    recordingSettingsAction->setDefaultWidget(w.recordingGlobalControls_);
+    recordingSettingsMenu->addAction(recordingSettingsAction);
+    w.looperStack_->onRecordingSettings = [recordingSettingsMenu, &w] {
+        QPoint anchor = w.looperStack_->mapToGlobal(QPoint(8, 56));
+        for (auto* tool : w.looperStack_->findChildren<QToolButton*>())
+            if (jam2::gui::guiControlId(*tool) == QStringLiteral("looper.edit.record-settings"))
+                anchor = tool->mapToGlobal(QPoint(0, tool->height() + 4));
+        recordingSettingsMenu->popup(anchor);
+    };
+    QObject::connect(configureInputs, &QPushButton::clicked, &w, [recordingSettingsMenu, &w] {
+        recordingSettingsMenu->close();
+        const int root = w.trackRecordingWorkflow_.laneArmed() ? w.trackRecordingWorkflow_.armedLane()
+                                                               : w.selectedLooperLane_;
+        if (root < 0 || root >= w.looperProject_.banks()[w.viewedBankIndex_].lanes.size())
+            return;
+        const auto& bank = w.looperProject_.banks()[w.viewedBankIndex_];
+        const auto& lane = bank.lanes[root];
+        w.showLaneRecordingDialog(bank.id, TrackEditController::ownerId(lane), lane.name);
+    });
+    w.looperStack_->onRecordModeChanged = [&w](TrackRecordMode mode) {
+        w.trackWorkspace_.recordingMode = mode;
+        w.updateSharedRecordingPresentation();
+    };
+    w.looperStack_->onInputChanged = [&w](int item, TrackRecordingInput input) {
+        if (w.sharedRecordingProtected())
+            return;
+        const auto& lane = w.looperProject_.banks()[w.viewedBankIndex_].lanes[item];
+        w.trackWorkspace_.recordingInputs[lane.id] = input;
+        if (w.trackRecordingWorkflow_.laneArmedAt(w.viewedBankIndex_, item)) {
+            w.selectedLooperLane_ = item;
+            w.armSelectedLooperLaneRecording();
+        }
+    };
 
     auto* sectionRow = new QHBoxLayout();
     auto* sectionLabel = new QLabel(QStringLiteral("SECTION"), page);
@@ -1764,8 +1818,9 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     w.looperStack_->onWavDropped = [&w](int lane, const QString& path) {
         w.importWavIntoLooperLane(lane, path);
     };
-    w.looperStack_->onArm = [&w, revealPanel](int lane) {
-        if (w.sharedRecordingProtected()) return;
+    w.looperStack_->onArm = [&w](int lane) {
+        if (w.sharedRecordingProtected())
+            return;
         w.selectedLooperLane_ = lane;
         if (w.trackRecordingWorkflow_.laneArmedAt(w.viewedBankIndex_, lane)) {
             w.trackRecordingWorkflow_.disarmLane();
@@ -1774,7 +1829,7 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
             w.appendLog(QStringLiteral("disarmed lane recording"));
             return;
         }
-        if (w.armSelectedLooperLaneRecording()) revealPanel(w.recordingContextFrame_);
+        w.armSelectedLooperLaneRecording();
     };
     w.looperStack_->onRename = [&w](int lane) { if (!w.sharedRecordingProtected()) { w.selectedLooperLane_ = lane; w.renameSelectedLooperLane(); } };
     w.looperStack_->onRemove = [&w](int lane) { if (!w.sharedRecordingProtected()) w.looperStack_->requestRemoveTrack(lane); };
@@ -1873,29 +1928,10 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
             enabled ? std::optional<TrackFrameRange>(range) : std::nullopt;
         w.trackRecordingWorkflow_.setPunchRecording(enabled ? range.start : 0, enabled ? range.end : 0);
     };
-    w.looperStack_->onRecordAgain = [&w](int root) {
-        if (w.sharedRecordingProtected())
+    w.looperStack_->onRecord = [&w] {
+        if (!w.trackRecordingWorkflow_.laneArmed() && !w.armSelectedLooperLaneRecording())
             return;
-        w.selectedLooperLane_ = root;
-        if (!w.trackRecordingWorkflow_.laneArmedAt(w.viewedBankIndex_, root))
-        {
-            const auto &bank = w.looperProject_.banks()[w.viewedBankIndex_];
-            const auto &track = bank.lanes[root];
-            if (w.looperProject_.activeBankIndex() == w.viewedBankIndex_ &&
-                w.trackRecordingWorkflow_.rearmPreviousLane(bank.id, track.id, w.viewedBankIndex_, root))
-            {
-                w.localRecordingTargetBankId_ = bank.id;
-                w.localRecordingTargetLaneId_ = track.id;
-                w.recordedLaneImportStatus_ = QStringLiteral("armed");
-                w.recordedLaneImportTargetId_ = track.id;
-                w.recordedLaneImportLastHash_.clear();
-                w.publishLocalTrackRecordingState(QStringLiteral("armed"));
-                w.refreshLooperLanes();
-            }
-            else if (!w.armSelectedLooperLaneRecording())
-                return;
-        }
-        w.startArmedLooperLaneRecording();
+        w.startArmedLaneRecordingButton_->click();
     };
     w.trackWorkspace_.trackSeek.context = [&w] {
         TrackSeekContext result;

@@ -1,4 +1,5 @@
 #include "TrackWorkspaceSupport.hpp"
+#include "TrackEditController.hpp"
 #include "ConcurrentLooperMerge.hpp"
 #include "LooperAssetMaterializer.hpp"
 #include "pcm16_wav.hpp"
@@ -725,10 +726,10 @@ void testSynchronizedLaneMerge()
     const LooperLane* localConflict = findHash(merged, hashB);
     const LooperLane* remoteConflictResult = findHash(merged, hashD);
     require(matched != nullptr && matched->name == QStringLiteral("Remote arrangement name") &&
-            matched->assetPath == sameHash.assetPath && matched->localOnly &&
-            matched->muted && matched->solo &&
-            std::abs(matched->gainDb - sameHash.gainDb) < 0.000001,
-        "same-hash merge must keep remote arrangement data and exact local mix/path state");
+                matched->assetPath == sameHash.assetPath && matched->localOnly &&
+                matched->originKind == sameHash.originKind && matched->muted && matched->solo &&
+                std::abs(matched->gainDb - sameHash.gainDb) < 0.000001,
+            "same-hash merge must keep remote arrangement data and exact local mix/path state");
     require(localConflict != nullptr && remoteConflictResult != nullptr &&
             localConflict->id != QStringLiteral("conflict") &&
             remoteConflictResult->id == QStringLiteral("conflict") &&
@@ -762,6 +763,32 @@ void testSynchronizedLaneMerge()
     require(mergeSynchronizedLooperLanes(invalid, local) == 0 && invalid == original &&
             mergeLocalOnlyLooperLanes(invalid, local) == 0 && invalid == original,
         "invalid incoming looper data must reject without mutating its song object");
+}
+
+void testSharedRecordingHistory()
+{
+    LooperProject project;
+    LooperLane root;
+    root.id = "root";
+    root.name = "Guitar";
+    require(project.appendLane(0, root), "shared recording root");
+    TrackEditController editor(project);
+    auto captured = lane("capture", QString(64, 'a'), "capture.wav", "Guitar");
+    captured.sourceFrames = 2500;
+    captured.sampleRate = 48000;
+    captured.originKind = "recorded";
+    TrackRecordingPlan plan;
+    plan.loopEnd = 1000;
+    plan.mode = TrackRecordMode::Overdub;
+    require(editor.attachRecordingPasses(0, 0, captured, plan), "record shared layers");
+    QJsonObject shared{{"looper", project.toJson(true)}};
+    mergeSynchronizedLooperLanes(shared, project);
+    require(project.loadJson(shared.value("looper").toObject()), "apply authoritative shared layer metadata");
+    require(editor.undo() && project.banks()[0].lanes.size() == 3,
+            "sharing preserves local provenance so latest recorded layer remains undoable");
+    require(editor.redo() && project.banks()[0].lanes.size() == 4, "redo restores only last shared layer");
+    project.banks()[0].lanes.last().startFrame += 1;
+    require(!editor.undo(), "actual timeline modification still protects history from conflicting undo");
 }
 
 void testLocalOnlyLaneMerge(const QString& root)
@@ -1036,6 +1063,7 @@ int main(int argc, char** argv)
         testTransactionalAssetMaterialization(root.path());
         testSynchronizedSongStructure();
         testSynchronizedLaneMerge();
+        testSharedRecordingHistory();
         testLocalOnlyLaneMerge(root.path());
         std::cout << "Track workspace support tests passed\n";
         return 0;

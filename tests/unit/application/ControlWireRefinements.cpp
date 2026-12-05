@@ -67,6 +67,19 @@ void roundTrip(wire::Codec& a,wire::Codec& b,const QJsonObject& message,wire::Co
 void controlWireRefinementFixtures()
 {
     {
+        wire::Codec a,b; wire::Codec::Encoded encoded;
+        const QString group="12345678-1234-1234-1234-123456789abc";
+        roundTrip(a,b,{{"type","looper.recording.group.stop.request"},{"group_id",group}},encoded);
+        roundTrip(a,b,{{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","128"}},encoded);
+        QString error;
+        check(!jam2::application::validateControlMessage({{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","-1"}},error),"negative group stop rejected");
+        const QJsonObject stop{{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","128"}};
+        check(!jam2::application::evaluateControlMessage(stop,jam2::application::ControlMessageSource::AuthenticatedPeer).accepted &&
+              jam2::application::evaluateControlMessage(stop,jam2::application::ControlMessageSource::Coordinator).accepted,"only coordinator can commit group stop");
+        auto layer=snapshot(1); auto entries=lanes(layer); auto item=entries[0].toObject(); item["item_kind"]=3; item["track_id"]="root"; item["take_number"]=1; entries[0]=item;
+        roundTrip(a,b,replace(layer,entries),encoded);
+    }
+    {
         wire::Codec sender,receiver,fresh; wire::Codec::Encoded first,second; wire::Codec::Decoded decoded; QString error;
         QJsonObject message{{"type","session.connection.failure"},{"a",QString(32,'a')},{"b",QString(32,'b')},{"detail","unavailable"}};
         check(sender.encode(message,first,error) && receiver.decode(first.operation,first.payload,decoded,error) && decoded.message==message,"peer definition round trip");

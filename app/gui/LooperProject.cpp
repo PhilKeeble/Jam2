@@ -30,7 +30,7 @@ bool validLaneState(const LooperLane& lane)
     const bool cropSet = lane.loopStartFrame >= 0 && lane.loopEndFrame > lane.loopStartFrame;
     return lane.id.size() <= kMaxIdCharacters &&
         lane.trackId.size() <= kMaxIdCharacters &&
-        static_cast<int>(lane.itemKind) >= 0 && static_cast<int>(lane.itemKind) <= 2 &&
+        static_cast<int>(lane.itemKind) >= 0 && static_cast<int>(lane.itemKind) <= 3 &&
         (lane.itemKind == TrackItemKind::Track ? lane.trackId.isEmpty() : !lane.trackId.isEmpty()) &&
         lane.takeNumber >= 0 && lane.takeNumber <= 1000000 &&
         lane.fadeInFrames >= 0 && lane.fadeOutFrames >= 0 &&
@@ -734,7 +734,7 @@ bool LooperProject::loadJson(const QJsonObject& object)
             lane.originKind = laneObject.value(QStringLiteral("origin_kind")).toString();
             const auto kind = laneObject.value("item_kind");
             const auto take = laneObject.value("take_number");
-            if ((!kind.isUndefined() && (!kind.isDouble() || kind.toDouble() != kind.toInt() || kind.toInt() < 0 || kind.toInt() > 2)) ||
+            if ((!kind.isUndefined() && (!kind.isDouble() || kind.toDouble() != kind.toInt() || kind.toInt() < 0 || kind.toInt() > 3)) ||
                 (!take.isUndefined() && (!take.isDouble() || take.toDouble() != take.toInt() || take.toInt() < 0 || take.toInt() > 1000000)) ||
                 (!laneObject.value("track_id").isUndefined() && !laneObject.value("track_id").isString()) ||
                 !validJsonFrameValue(laneObject.value("fade_in_frames")) ||

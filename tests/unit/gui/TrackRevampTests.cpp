@@ -20,6 +20,7 @@
 #include <QStyleOptionSlider>
 #include <QPointer>
 #include <QWheelEvent>
+#include <QComboBox>
 #include <QScrollBar>
 #include <QtEndian>
 #include <array>
@@ -200,6 +201,105 @@ void recordingAndComp()
     require(merged["looper"].toObject()["banks"].toArray()[0].toObject()["lanes"].toArray().size() == 4,
             "concurrent same-WAV clips remain distinct");
 }
+void recordingModes()
+{
+    const auto emptyProject = []
+    {
+        LooperProject p;
+        LooperLane root;
+        root.id = "root";
+        root.name = "Guitar";
+        require(p.appendLane(0, root), "mode recording target");
+        return p;
+    };
+    auto p = emptyProject();
+    TrackEditController edit(p);
+    TrackRecordingPlan plan;
+    plan.loopEnd = 1000;
+    require(edit.attachRecordingPasses(0, 0, source("capture", 'c', 2500), plan),
+            "split loop recording into passes");
+    auto count = [&](TrackItemKind kind)
+    {
+        int n = 0;
+        for (const auto& l : p.banks()[0].lanes)
+            if (l.itemKind == kind)
+                ++n;
+        return n;
+    };
+    auto root = [&]() -> const LooperLane& { return p.banks()[0].lanes[0]; };
+    require(root().takeNumber == 2 && root().loopStartFrame == 1000 &&
+                TrackEditController::endFrame(root()) == 1000,
+            "last complete pass stays active when final pass is partial");
+    require(count(TrackItemKind::Take) == 3, "complete and partial alternatives retained");
+    require(edit.workingTakeNumber(0, 0) == 2 && edit.workingTakeNumber(-1, 0) == 0,
+            "replace targets current complete take while preserving unused partial alternative");
+    require(edit.undo() && count(TrackItemKind::Take) == 2 && root().takeNumber == 2,
+            "undo removes only final partial pass");
+    require(edit.undo() && root().takeNumber == 1 && count(TrackItemKind::Take) == 0,
+            "undo next pass restores first complete recording");
+    require(edit.redo() && edit.redo(), "loop passes redo");
+    const auto beforeReplace = p.toJson();
+    plan.mode = TrackRecordMode::ReplaceTake;
+    plan.replaceTake = 2;
+    require(edit.attachRecordingPasses(0, 0, source("replacement", 'd', 1500), plan),
+            "replace two visited loop passes");
+    bool prefix = false, tail = false;
+    int maxTake = 0;
+    for (const auto& l : p.banks()[0].lanes)
+    {
+        maxTake = qMax(maxTake, l.takeNumber);
+        if (l.itemKind != TrackItemKind::Take && l.assetHash == QString(64, 'd'))
+        {
+            prefix |=
+                l.startFrame == 0 && l.loopStartFrame == 1000 && TrackEditController::endFrame(l) == 500;
+            tail |=
+                l.startFrame == 500 && l.loopStartFrame == 500 && TrackEditController::endFrame(l) == 1000;
+        }
+    }
+    require(prefix && tail && maxTake == 3,
+            "replace preserves untouched tail and creates no new take number");
+    int take = -1;
+    for (int i = 0; i < p.banks()[0].lanes.size(); ++i)
+        if (p.banks()[0].lanes[i].itemKind == TrackItemKind::Take && p.banks()[0].lanes[i].takeNumber == 2)
+        {
+            take = i;
+            break;
+        }
+    require(take >= 0 && edit.comp(0, take, {0, 1000}), "comp spans all sections of a replaced take");
+    require(edit.undo() && edit.undo() && edit.undo() && p.toJson() == beforeReplace,
+            "replace undo restores exact originals");
+    p = emptyProject();
+    edit.clearHistory();
+    plan.mode = TrackRecordMode::ReplaceTake;
+    plan.replaceTake = 0;
+    require(edit.attachRecordingPasses(0, 0, source("empty-replace", 'e', 400), plan) &&
+                !root().assetHash.isEmpty(),
+            "replace works on empty track");
+    p = emptyProject();
+    edit.clearHistory();
+    plan.mode = TrackRecordMode::Overdub;
+    require(edit.attachRecordingPasses(0, 0, source("layers", 'f', 2500), plan),
+            "overdub creates loop layers");
+    require(root().assetHash.isEmpty() && count(TrackItemKind::Layer) == 3 && count(TrackItemKind::Take) == 0,
+            "overdub layers are audible additions rather than alternatives");
+    LooperProject loaded;
+    require(loaded.loadJson(p.toJson()) && loaded.toJson() == p.toJson(), "layer metadata roundtrip");
+    require(edit.undo() && count(TrackItemKind::Layer) == 2, "undo removes latest overdub layer only");
+    const auto before = p.toJson();
+    plan.firstFrame = 1000;
+    require(!edit.attachRecordingPasses(0, 0, source("bad", 'a', 100), plan) && p.toJson() == before,
+            "invalid loop origin rolls back all passes");
+    plan.firstFrame = 0;
+    plan.punchStart = 200;
+    plan.punchEnd = 800;
+    plan.mode = TrackRecordMode::NewTake;
+    require(edit.attachRecordingPasses(0, 0, source("punch", 'a', 2200), plan),
+            "loop punch visits the same window each pass");
+    for (const auto& l : p.banks()[0].lanes)
+        if (l.itemKind == TrackItemKind::Take)
+            require(l.startFrame == 200 && TrackEditController::endFrame(l) == 800,
+                    "punch excludes outside-window audio");
+}
 void mouse(QWidget& widget, QEvent::Type type, QPoint point, Qt::MouseButton button = Qt::LeftButton,
            Qt::KeyboardModifiers modifiers = Qt::NoModifier)
 {
@@ -318,15 +418,18 @@ void trackInteractionUpdates()
     require(view->toolTip().isEmpty(), "ruler has no repeating hover tooltip");
     const QPoint trimPoint(clip.left() + 4, clip.bottom() - 8);
     mouse(*view, QEvent::MouseMove, trimPoint);
-    require(view->cursor().shape() == Qt::SizeHorCursor, "bottom trim grip displays a trim cursor");
+    require(!view->cursor().pixmap().isNull(), "bottom trim grip displays a trim cursor");
     mouse(*view, QEvent::MouseButtonPress, trimPoint);
+    const auto trimBefore = p.toJson();
     mouse(*view, QEvent::MouseMove, trimPoint + QPoint(20, 0));
+    require(view->clipGeometry(0).left() > clip.left() && p.toJson() == trimBefore,
+            "trim updates visible edge during drag before committing");
     mouse(*view, QEvent::MouseButtonRelease, trimPoint + QPoint(20, 0));
     require(p.banks()[0].lanes[0].startFrame > 0 && p.banks()[0].lanes[0].loopStartFrame > 0,
             "visible bottom grip trims the source and timeline together");
     button(*view, "undo")->click();
     mouse(*view, QEvent::MouseMove, view->clipGeometry(0).topLeft() + QPoint(8, 8));
-    require(view->cursor().shape() == Qt::SizeFDiagCursor, "round fade handle has a distinct fade cursor");
+    require(view->cursor().shape() == Qt::OpenHandCursor, "fade pull-tab uses a grab cursor");
     const auto wheel = [&](QPoint delta, QPoint pixel = {})
     {
         const QPoint pos(area.horizontalScrollBar()->value() + 650, view->rulerGeometry().center().y());
@@ -374,6 +477,14 @@ void trackInteractionUpdates()
     require(view->livePeakCount() <= 2048, "live envelope history stays bounded during long takes");
     view->setRecordingPreview({"guitar", 0, 2400, 0, true});
     require(view->livePeakCount() == 1, "a new take resets the previous recording envelope");
+    view->setRecordingPreview({"guitar", 24000, 0, 0, true, 12000});
+    require(!view->liveRecordingGeometry().isValid() && view->playheadGeometry().isValid(),
+            "punch pre-roll shows playback cursor before recording window");
+    view->setRecordingPreview({"guitar", 24000, 24000, 500000, true, 72000});
+    const auto heldWave = view->liveRecordingGeometry();
+    view->setRecordingPreview({"guitar", 24000, 24000, 0, true, 84000});
+    require(view->liveRecordingGeometry() == heldWave && view->playheadGeometry().left() > heldWave.right(),
+            "punch waveform stays visible after out while playback cursor continues");
     view->setRecordingPreview({});
     require(!view->liveRecordingGeometry().isValid() && !view->playheadGeometry().isValid() &&
                 view->livePeakCount() == 0,
@@ -487,7 +598,12 @@ void widgetPresentation()
     const auto beforeFade = p.toJson();
     const auto fadeHandle = widget.clipGeometry(0).topLeft() + QPoint(7, 7);
     mouse(widget, QEvent::MouseButtonPress, fadeHandle);
+    const auto fadeImage = widget.grab().toImage();
     mouse(widget, QEvent::MouseMove, fadeHandle + QPoint(40, 0));
+    require(p.toJson() == beforeFade && widget.grab().toImage() != fadeImage,
+            "fade shades and waveform preview update before committing the model");
+    if (!artifactFolder.isEmpty())
+        widget.grab().save(QDir(artifactFolder).filePath("track-fade-preview.png"));
     mouse(widget, QEvent::MouseButtonRelease, fadeHandle + QPoint(40, 0));
     require(p.banks()[0].lanes[0].fadeInFrames > 0,
             "visible clip corner edits a fade without a duration modal");
@@ -714,7 +830,7 @@ void widgetActions()
     button(widget, "follow")->click();
     require(!widget.followPlayhead(), "follow toggle state");
     int recorded = -1;
-    widget.onRecordAgain = [&](int root) { recorded = root; };
+    widget.onRecord = [&] { recorded = 0; };
     button(widget, "record")->click();
     require(recorded == 0, "record-again control targets selected track");
     bool punch = false;
@@ -746,8 +862,16 @@ void widgetActions()
     const auto takeRect = widget.takeGeometry(take);
     require(takeRect.isValid(), "take expander reveals alternate waveform");
     const auto before = p.toJson();
+    const auto unrelated =
+        QRect(widget.rulerGeometry().left(),
+              widget.headerActionGeometry(1, TrackTimelineWidget::HeaderAction::Arm).top() - 80, 200, 80);
+    const auto unrelatedBefore = widget.grab(unrelated).toImage();
     mouse(widget, QEvent::MouseButtonPress, takeRect.topLeft() + QPoint(20, 20));
     mouse(widget, QEvent::MouseMove, takeRect.topLeft() + QPoint(120, 20));
+    require(p.toJson() == before && widget.grab(unrelated).toImage() == unrelatedBefore,
+            "comp preview does not shade unrelated tracks or commit early");
+    if (!artifactFolder.isEmpty())
+        widget.grab().save(QDir(artifactFolder).filePath("track-comp-preview.png"));
     mouse(widget, QEvent::MouseButtonRelease, takeRect.topLeft() + QPoint(120, 20));
     require(p.toJson() != before, "dragging real take waveform comps the selected passage");
     if (!artifactFolder.isEmpty())
@@ -843,6 +967,68 @@ void widgetActions()
     require(recorded == -1 && armed == -1 && p.toJson() == pendingBefore,
             "pending WAV presentation cannot arm or edit an unrelated applied lane");
 }
+void recordingControls()
+{
+    LooperProject p;
+    LooperLane lane;
+    lane.id = "empty";
+    lane.name = "Empty";
+    require(p.appendLane(0, lane), "controls empty lane");
+    TrackEditController edit(p);
+    TrackTimelineWidget widget;
+    widget.bindEditor(edit);
+    widget.resize(1100, 650);
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
+    widget.show();
+    QApplication::processEvents();
+    require(widget.recordMode() == TrackRecordMode::NewTake && button(widget, "new-take")->isChecked(),
+            "new take is persistent default");
+    int changes = 0;
+    TrackRecordMode mode = TrackRecordMode::NewTake;
+    widget.onRecordModeChanged = [&](auto m)
+    {
+        ++changes;
+        mode = m;
+    };
+    button(widget, "replace-take")->click();
+    require(changes == 1 && mode == TrackRecordMode::ReplaceTake && !button(widget, "new-take")->isChecked(),
+            "replace is available on empty track and excludes new take");
+    button(widget, "overdub")->click();
+    require(changes == 2 && widget.recordMode() == TrackRecordMode::Overdub &&
+                !button(widget, "replace-take")->isChecked(),
+            "overdub is exclusive with replace");
+    widget.setRecordingInputs({{"My inputs", {}}, {"Input 2", {TrackInputKind::Input, 1}}}, {});
+    auto* input = widget.findChild<QComboBox*>();
+    require(input && input->currentIndex() == 0, "track defaults to my inputs");
+    TrackRecordingInput selected;
+    int selectedTrack = -1;
+    widget.onInputChanged = [&](int track, auto value)
+    {
+        selectedTrack = track;
+        selected = value;
+    };
+    input->setCurrentIndex(1);
+    require(selectedTrack == 0 && selected.kind == TrackInputKind::Input && selected.slot == 1,
+            "native lane dropdown selects typed recording source");
+    auto* identity = input;
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
+    require(widget.findChild<QComboBox*>() == identity && input->currentIndex() == 1,
+            "input selection survives routine lane refresh");
+    int records = 0;
+    widget.onRecord = [&] { ++records; };
+    button(widget, "record")->click();
+    require(records == 1, "record invokes one recording action");
+    widget.setRecordingStatus(true, "OVERDUB / PASS 2");
+    widget.setInteractionsProtected(true);
+    require(!input->isEnabled() && !button(widget, "replace-take")->isEnabled() &&
+                button(widget, "record")->isEnabled(),
+            "active capture locks setup but keeps stop-recording usable");
+    button(widget, "record")->click();
+    require(records == 2, "stop recording invokes same action while edits protected");
+    widget.setRecordingStatus(false, "NEW TAKE");
+    widget.setInteractionsProtected(false);
+    require(input->isEnabled(), "finalization restores source controls");
+}
 void punchSchedule()
 {
     std::vector<jam2::EngineCommand> commands;
@@ -855,6 +1041,22 @@ void punchSchedule()
         return true;
         },
         [&] { return snapshot; });
+    PlaybackGrid::Position clock;
+    clock.engineAnchored = true;
+    clock.sampleRate = 48000;
+    clock.secondsPerBeat = .5;
+    clock.absoluteBeat = 7;
+    clock.rawCurrentFrame = 191500;
+    const auto groupStop = jam2::gui::recording_stop_schedule(clock, 4);
+    require(groupStop && groupStop->beat == 12 && groupStop->rawFrame == 288000,
+            "global recording stop chooses complete bar with network lead");
+    clock.absoluteBeat = 12;
+    clock.rawCurrentFrame = 288200;
+    const auto late = jam2::gui::recording_stop_schedule(clock, 4, 12);
+    require(late && late->rawFrame == 288201, "late group stop cannot leave recorder running indefinitely");
+    require(!jam2::gui::recording_stop_schedule(clock, 4, 300), "unreasonable group stop rejected");
+    clock.engineAnchored = false;
+    require(!jam2::gui::recording_stop_schedule(clock, 4), "unanchored group stop rejected");
     require(workflow.setPunchRecording(48000, 96000), "configure punch");
     QString error;
     require(workflow.startInputTakeAtSchedule("take.wav", true, 48000, 10000, 20000, 20000, 0, false, false,
@@ -872,6 +1074,62 @@ void punchSchedule()
     }
     require(start && stop && backing, "punch starts/stops at exact range while backing starts for pre-roll");
     require(!workflow.setPunchRecording(0, 0), "active take cannot change punch schedule");
+    std::vector<jam2::EngineCommand> loopCommands;
+    snapshot.engine_frame = 10000;
+    snapshot.prepared_source_frame = 5000;
+    snapshot.prepared_source_playing = true;
+    TrackRecordingWorkflow looping(
+        [&](const auto& c)
+        {
+        loopCommands.push_back(c);
+        return true;
+        },
+        [&] { return snapshot; });
+    TrackRecordingPlan plan;
+    plan.mode = TrackRecordMode::Overdub;
+    plan.loopEnd = 48000;
+    plan.punchStart = 4000;
+    plan.punchEnd = 12000;
+    require(looping.configureRecording(plan) && looping.setPunchRecording(4000, 12000),
+            "configure looped overdub punch");
+    require(
+        looping.startInputTakeAtSchedule("loop.wav", true, 48000, 10000, 12000, 12000, 0, true, false, error),
+        "record joins running playback");
+    require(looping.recordingPlan().firstFrame == 7000, "retake maps actual running source position");
+    for (const auto& command : loopCommands)
+    {
+        require(command.type != jam2::EngineCommandType::PreparedSeek &&
+                    command.type != jam2::EngineCommandType::PreparedPlay &&
+                    command.type != jam2::EngineCommandType::ScheduleTransport &&
+                    command.type != jam2::EngineCommandType::StopTrackTake,
+                "record joins transport without restart or one-shot punch stop");
+        if (command.type == jam2::EngineCommandType::ArmTrackTake)
+            require(command.recording_overdub && command.recording_loop_frames == 48000 &&
+                        command.recording_gate_start == 45000 && command.recording_gate_end == 53000 &&
+                        !(command.value & jam2::audio::kTrackTakeIncludePrepared),
+                    "overdub gates map across wrapping punch window and exclude backing from capture");
+    }
+    const auto commandCount = loopCommands.size();
+    require(looping.scheduleRecordingTransport(10000, 12000, 12000, true) &&
+                loopCommands.size() == commandCount,
+            "coordinator and observers preserve running playback when joining recording group");
+    require(looping.stopInputTake(60000) &&
+                loopCommands.back().type == jam2::EngineCommandType::StopTrackTake,
+            "stopping record leaves playback untouched");
+    snapshot.prepared_source_playing = false;
+    snapshot.prepared_source_frame = 0;
+    snapshot.transport_commit_count = 1;
+    snapshot.transport_revision = 1;
+    snapshot.transport_action = jam2::EngineTransportAction::TrackPlay;
+    snapshot.transport_target_frame = 2000;
+    TrackRecordingWorkflow clickOnly([](const auto&) { return true; }, [&] { return snapshot; });
+    clickOnly.consumeSnapshot(snapshot, {});
+    require(clickOnly.configureRecording(plan) &&
+                clickOnly.startInputTakeAtSchedule("click-only.wav", true, 48000, 10000, 12000, 12000, 0,
+                                                   false, false, error) &&
+                clickOnly.recordingPlan().firstFrame == 10000,
+            "recording into empty playback follows transport position even without a prepared WAV");
+
     QTemporaryDir dir;
     require(dir.isValid(), "take path temp directory");
     const auto original = dir.filePath("custom.wav");
@@ -910,8 +1168,8 @@ void punchSchedule()
                                      TrackRecordingWorkflow::PreparedStartPosition::Cursor) &&
                 playbackCommands[0].frame_end == 24000,
             "local play starts at the chosen cursor");
-    const auto plan = playback.preparedAttachPlan(position, 480000);
-    require(plan.alignToTransport && plan.sourceFrame >= 24000,
+    const auto attachPlan = playback.preparedAttachPlan(position, 480000);
+    require(attachPlan.alignToTransport && attachPlan.sourceFrame >= 24000,
             "rebuilt backing preserves manually chosen source position");
     require(playback.stopPrepared(position.rawCurrentFrame, position.currentFrame, true),
             "stop sought track");
@@ -1096,6 +1354,20 @@ void renderedFades()
     const auto sample = [&](int i) { return qFromLittleEndian<qint16>(samples.constData() + i * 2); };
     require(sample(0) == 0 && sample(999) == 0 && sample(50) > 0 && sample(50) < sample(200),
             "rendered fade envelope affects actual PCM samples");
+    auto layer = lane;
+    layer.id = "layer";
+    layer.trackId = "guitar";
+    layer.itemKind = TrackItemKind::Layer;
+    layer.fadeInFrames = layer.fadeOutFrames = 0;
+    require(p.appendLane(0, layer), "append audible overdub layer");
+    const auto layered = PreparedMixRenderer::render(p, dir.path(), 48000, dir.filePath("layers.wav"), model);
+    QFile mixed(layered.path);
+    require(layered.error.isEmpty() && mixed.open(QIODevice::ReadOnly) && mixed.seek(44 + 400),
+            "render real overdub layer");
+    const auto pcm = mixed.read(2);
+    require(std::abs(qFromLittleEndian<qint16>(pcm.constData()) -
+                     static_cast<int>(std::lrint(std::tanh(16000.0 / 32768 * .72) * 32767))) <= 1,
+            "saved overdub PCM sums audible layers and excludes alternative takes");
     const auto duration = p.sectionPlaybackFrames(0, 4, 48000);
     require(duration == 144000, "retained take does not extend section duration");
 }
@@ -1115,9 +1387,11 @@ int main(int argc, char** argv)
         }
         modelEdits();
         recordingAndComp();
+        recordingModes();
         trackInteractionUpdates();
         widgetPresentation();
         widgetActions();
+        recordingControls();
         punchSchedule();
         renderedFades();
         std::cout << "Track revamp native checks passed\n";

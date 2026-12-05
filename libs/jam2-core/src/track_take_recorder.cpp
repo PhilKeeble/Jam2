@@ -229,6 +229,7 @@ bool TrackTakeRecorder::start_at(std::uint64_t frame, std::string& error)
         return false;
     }
     start_frame_.store(frame, std::memory_order_release);
+    overdub_.start_at(frame);
     start_requested_.store(true, std::memory_order_release);
     return true;
 }
@@ -246,6 +247,7 @@ bool TrackTakeRecorder::stop_at(std::uint64_t frame, std::string& error)
 
 void TrackTakeRecorder::cancel() noexcept
 {
+    overdub_.clear();
     const bool was_armed = armed_.exchange(false, std::memory_order_acq_rel);
     const bool was_recording = recording_.exchange(false, std::memory_order_acq_rel);
     const bool had_active_take = was_armed || was_recording ||
@@ -295,6 +297,7 @@ void TrackTakeRecorder::record(std::uint64_t audio_frame_start, std::span<const 
     if (copy_end > copy_start) {
         const std::size_t offset = static_cast<std::size_t>(copy_start - block_start);
         const std::size_t count = static_cast<std::size_t>(copy_end - copy_start);
+        overdub_.capture(copy_start, input.subspan(offset, count));
         if (queue_->available_write() < count) {
             dropped_frames_.fetch_add(count, std::memory_order_relaxed);
             drop_events_.fetch_add(1, std::memory_order_relaxed);

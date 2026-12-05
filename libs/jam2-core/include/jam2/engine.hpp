@@ -171,6 +171,10 @@ struct EngineCommand {
     // Local transport adoption/reconciliation must update the engine and GUI
     // without originating a second mesh event.
     bool transport_local_only = false;
+    bool recording_overdub = false;
+    std::uint64_t recording_loop_frames = 0;
+    std::uint64_t recording_gate_start = 0, recording_gate_end = 0;
+    int recording_overdub_level_ppm = 720000;
     EngineTransportAction transport_action = EngineTransportAction::None;
     std::uint64_t transport_target_frame = 0;
     std::uint64_t transport_musical_frame = 0;
@@ -374,6 +378,8 @@ struct EngineSnapshot {
     std::size_t listening_source_queue_depth = 0;
     std::size_t listening_source_queue_capacity = 0;
     EngineRecordingSnapshot jam_recording;
+    std::uint64_t overdub_loop_frames = 0;
+    bool overdub_monitor_active = false;
     EngineTrackTakeSnapshot track_take;
     std::size_t command_queue_capacity = 0;
     std::size_t command_queue_depth = 0;

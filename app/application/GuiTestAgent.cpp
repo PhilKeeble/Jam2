@@ -648,6 +648,22 @@ void GuiTestAgent::handle(const QJsonObject& command)
             page.insert(QStringLiteral("content"), window_.automationContentSnapshot());
             page.insert(QStringLiteral("performance"), window_.automationPerformanceSnapshot());
         }
+        if (!exactControlSnapshot) {
+            // Track headers add native source controls. Bound the combined
+            // inventory + diagnostics record, whose fixed page count can
+            // otherwise exceed the automation channel's 64 KiB frame.
+            auto controls = page.value(QStringLiteral("controls")).toArray();
+            while (controls.size() > 1 &&
+                   QJsonDocument(page).toJson(QJsonDocument::Compact).size() >
+                       static_cast<qsizetype>(AutomationChannel::kMaxFrameBytes) - 1024) {
+                controls.removeLast();
+                page.insert(QStringLiteral("controls"), controls);
+                page.insert(QStringLiteral("next_cursor"),
+                            page.value(QStringLiteral("cursor")).toInt() + controls.size());
+            }
+            if (page.value(QStringLiteral("next_cursor")).toInt() == -1)
+                pagedControls_.clear();
+        }
         emitEvent(type, std::move(page));
         return;
     }
@@ -1561,7 +1577,6 @@ QJsonObject GuiTestAgent::controlInventoryPage(int cursor, bool includeState)
         {QStringLiteral("total_controls"), count},
         {QStringLiteral("controls"), items},
     };
-    if (end >= count) pagedControls_.clear();
     return page;
 }
 

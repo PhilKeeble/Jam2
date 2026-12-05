@@ -906,6 +906,8 @@ struct Engine::Impl {
                 error = result.error;
                 return false;
             }
+            if (!track_take_recorder->armed())
+                track_take_recorder->overdub().end_monitor_at(command.frame);
             push_event(
                 EngineEventType::PreparedTrackLoaded,
                 true,
@@ -928,6 +930,7 @@ struct Engine::Impl {
         case EngineCommandType::PreparedPlay:
             return queue_prepared({audio::PreparedTrackSource::CommandType::Play, 0, command.frame, 0, 0, 1000000});
         case EngineCommandType::PreparedStop:
+            track_take_recorder->overdub().end_monitor_at(command.frame);
             return queue_prepared({audio::PreparedTrackSource::CommandType::Stop, 0, command.frame, 0, 0, 1000000});
         case EngineCommandType::PreparedSeek:
             return queue_prepared({audio::PreparedTrackSource::CommandType::Seek, 0, command.frame, command.frame_end, 0, 1000000});
@@ -970,12 +973,25 @@ struct Engine::Impl {
             return true;
         }
         case EngineCommandType::ArmTrackTake: {
+            if (track_take_recorder->armed()) {
+                error = "track take recorder is already active";
+                return false;
+            }
             std::string recorder_error;
+            if (!track_take_recorder->overdub().configure(
+                    command.recording_overdub ? command.recording_loop_frames : 0, config.sample_rate,
+                    command.recording_gate_start, command.recording_gate_end,
+                    command.recording_overdub_level_ppm, recorder_error)) {
+                error = recorder_error;
+                return false;
+            }
+            track_take_recorder->overdub().publish_stats();
             if (!track_take_recorder->arm(
                     std::string(bounded_text(command.id)),
                     std::filesystem::path(std::string(bounded_text(command.text))),
                     config.sample_rate,
                     recorder_error)) {
+                track_take_recorder->overdub().clear();
                 error = recorder_error;
                 return false;
             }
@@ -1233,6 +1249,7 @@ void Engine::start(const EngineConfig& requested)
         impl_->control = std::make_unique<audio::StreamControl>();
         impl_->recorder = std::make_unique<audio::OutputRecorder>();
         impl_->track_take_recorder = std::make_unique<audio::TrackTakeRecorder>();
+        impl_->control->live_overdub = &impl_->track_take_recorder->overdub();
         impl_->prepared_source = std::make_unique<audio::PreparedTrackSource>(
             impl_->config.prepared_track_max_frames);
         impl_->capture_ring = std::make_unique<audio::MonoRingBuffer>(impl_->config.capture_ring_frames, true);
@@ -1688,6 +1705,9 @@ EngineSnapshot Engine::snapshot() const noexcept
         result.jam_recording.queue_capacity_frames = recording.queue_capacity_frames;
     }
     if (impl_->track_take_recorder != nullptr) {
+        result.overdub_loop_frames = impl_->track_take_recorder->overdub().frames();
+        result.overdub_monitor_active =
+            impl_->track_take_recorder->overdub().monitoring_at(result.engine_frame);
         const auto take = impl_->track_take_recorder->snapshot();
         result.track_take = {
             take.armed,

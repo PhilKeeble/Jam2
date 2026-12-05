@@ -1,4 +1,5 @@
 #include "audio_device_processing.hpp"
+#include "live_loop_overdub.hpp"
 #include "engine.hpp"
 #if defined(JAM2_PLATFORM_MACOS)
 #include "coreaudio_buffer_processing.hpp"
@@ -739,6 +740,25 @@ void testResampledPlaybackDepthAccounting()
 
 void testPreparedSourceMixing()
 {
+    {
+        jam2::audio::LiveLoopOverdub loop;
+        std::string error;
+        expect(loop.configure(480, 48000, 0, 480, 1000000, error), "render overdub loop configures");
+        loop.start_at(100);
+        std::array<std::int32_t, 480> input;
+        input.fill(65536 * 1000);
+        loop.capture(100, input);
+        jam2::audio::StreamControl live;
+        live.live_overdub = &loop;
+        std::array<std::int32_t, 4> output{}, stem{};
+        processing::mix_prepared_source(&live, output, 580, stem);
+        expect(output[0] == 65536 * 1000 && stem[0] == 0,
+               "completed overdub reaches actual render path without backing source or rerecording stem");
+        loop.clear();
+        output.fill(0);
+        processing::mix_prepared_source(&live, output, 1060, stem);
+        expect(output[0] == 0, "cancelled overdub releases render path");
+    }
     jam2::audio::StreamControl control;
     std::array<std::int32_t, 4> output{7, 7, 7, 7};
     std::array<std::int32_t, 4> stem{9, 9, 9, 9};

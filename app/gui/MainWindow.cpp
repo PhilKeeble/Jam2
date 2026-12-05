@@ -860,6 +860,16 @@ MainWindow::MainWindow(
             if (jamSyncAllowsControlMessage(message)) trackWorkspace_.listeningTools.receive(message, sourcePeerToken);
             return;
         }
+        if (type == QStringLiteral("looper.recording.group.stop.request")) {
+            if (sessionController_.isServer() &&
+                message.value(QStringLiteral("group_id")).toString() == activeRecordingGroupId_)
+                requestRecordingGroupStop();
+            return;
+        }
+        if (type == QStringLiteral("looper.recording.group.stop")) {
+            handleRecordingGroupStop(message);
+            return;
+        }
         if (type == QStringLiteral("looper.recording.group.start")) {
             if (!syncedRecordingsEnabled()) return;
             handleRecordingGroupStart(message);
@@ -2618,6 +2628,7 @@ QJsonObject MainWindow::automationJamSnapshot() const
 
 QJsonObject MainWindow::automationContentSnapshot() const
 {
+    const auto engine = jam2_.engineSnapshot();
     const QJsonObject model = chordModel_.toJson();
     const QJsonObject looper = looperProject_.toJson(true);
     QJsonObject song = model;
@@ -2654,7 +2665,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         };
     }
     int laneCount = 0;
-    int trackCount=0,clipCount=0,retainedTakeCount=0;
+    int trackCount = 0, clipCount = 0, retainedTakeCount = 0, overdubLayerCount = 0;
     QJsonArray assetHashes;
     QJsonArray assetAvailable;
     QJsonArray assetBytes;
@@ -2667,7 +2678,10 @@ QJsonObject MainWindow::automationContentSnapshot() const
         for (const LooperLane& lane : bank.lanes) {
             if(lane.itemKind==TrackItemKind::Track)++trackCount;
             else if(lane.itemKind==TrackItemKind::Clip)++clipCount;
-            else ++retainedTakeCount;
+            else if (lane.itemKind == TrackItemKind::Take)
+                ++retainedTakeCount;
+            else if (lane.itemKind == TrackItemKind::Layer)
+                ++overdubLayerCount;
             assetHashes.append(lane.assetHash.toLower());
             const QFileInfo assetFile(looperAssetAbsolutePath(lane));
             assetAvailable.append(!lane.assetHash.isEmpty() && assetFile.isFile());
@@ -2793,16 +2807,15 @@ QJsonObject MainWindow::automationContentSnapshot() const
     }
     return {
         {QStringLiteral("pending_wav_views"), pendingWavViews},
-        {QStringLiteral("arrangement_revision"), static_cast<double>(
-            sessionController_.snapshot().arrangementRevision)},
+        {QStringLiteral("arrangement_revision"),
+         static_cast<double>(sessionController_.snapshot().arrangementRevision)},
         {QStringLiteral("track_sync_staged_host_revision"), trackWorkspace_.stagedHostSongRevision},
         {QStringLiteral("automatic_track_share_pending"), trackWorkspace_.automaticTrackSharePending},
         {QStringLiteral("incoming_wav_received_bytes"), assetTransfer_.incomingProgress().receivedBytes},
         {QStringLiteral("incoming_wav_total_bytes"), assetTransfer_.incomingProgress().totalBytes},
-        {QStringLiteral("track_sync_local_arrangement_revision"),
-            looperArrangementRevision_},
+        {QStringLiteral("track_sync_local_arrangement_revision"), looperArrangementRevision_},
         {QStringLiteral("track_sync_last_applied_host_arrangement_revision"),
-            lastAppliedHostArrangementRevision_},
+         lastAppliedHostArrangementRevision_},
         {QStringLiteral("model_revision"), chordModel_.revision()},
         {QStringLiteral("model_sha256"), QString::fromLatin1(digest)},
         {QStringLiteral("song_model_sha256"), QString::fromLatin1(modelDigest)},
@@ -2823,13 +2836,12 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("active_bank"), activeBankIndex},
         {QStringLiteral("listening_tools"), trackWorkspace_.listeningTools.stats()},
         {QStringLiteral("pending_bank"), pendingBankIndex_},
-        {QStringLiteral("pending_bank_absolute_beat"),
-            QString::number(pendingBankAbsoluteBeat_)},
+        {QStringLiteral("pending_bank_absolute_beat"), QString::number(pendingBankAbsoluteBeat_)},
         {QStringLiteral("shared_bank_launch_active"), sharedBankLaunch.active()},
         {QStringLiteral("shared_bank_switch_id"), sharedBankLaunch.switchId},
         {QStringLiteral("shared_bank_index"), sharedBankLaunch.bankIndex},
         {QStringLiteral("shared_bank_requested_target_beat"),
-            QString::number(sharedBankLaunch.requestedTargetBeat)},
+         QString::number(sharedBankLaunch.requestedTargetBeat)},
         {QStringLiteral("shared_bank_host_ready"), sharedBankLaunch.hostReady},
         {QStringLiteral("shared_bank_expected_peers"), sharedBankExpectedPeers},
         {QStringLiteral("shared_bank_ready_peers"), sharedBankReadyPeers},
@@ -2840,15 +2852,27 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_count"), trackCount},
         {QStringLiteral("clip_count"), clipCount},
         {QStringLiteral("retained_take_count"), retainedTakeCount},
+        {QStringLiteral("overdub_layer_count"), overdubLayerCount},
         {QStringLiteral("track_edit_undo_steps"), trackWorkspace_.trackEditor.undoCount()},
         {QStringLiteral("track_edit_redo_steps"), trackWorkspace_.trackEditor.redoCount()},
+        {QStringLiteral("track_edit_error"), trackWorkspace_.trackEditor.error()},
         {QStringLiteral("track_edit_history_limit"), TrackEditController::historyLimit()},
-        {QStringLiteral("track_live_recording_frames"), looperStack_ ? looperStack_->recordingPreview().frames : 0},
+        {QStringLiteral("track_record_mode"), static_cast<int>(trackWorkspace_.recordingMode)},
+        {QStringLiteral("track_record_loop_frames"),
+         trackRecordingWorkflow_.recordingPlan().loopEnd - trackRecordingWorkflow_.recordingPlan().loopStart},
+        {QStringLiteral("track_record_frames"), static_cast<qint64>(engine.track_take.frames_queued)},
+        {QStringLiteral("overdub_monitor_active"), engine.overdub_monitor_active},
+        {QStringLiteral("overdub_loop_frames"), QString::number(engine.overdub_loop_frames)},
+        {QStringLiteral("track_live_recording_frames"),
+         looperStack_ ? looperStack_->recordingPreview().frames : 0},
         {QStringLiteral("track_live_recording_peak_bins"), looperStack_ ? looperStack_->livePeakCount() : 0},
-        {QStringLiteral("track_live_recording_active"), looperStack_ && looperStack_->recordingPreview().active},
+        {QStringLiteral("track_live_recording_active"),
+         looperStack_ && looperStack_->recordingPreview().active},
         {QStringLiteral("track_seek_pending_source_ms"), trackWorkspace_.trackSeek.pending().sourceMs},
-        {QStringLiteral("track_seek_pending_target_beat"), QString::number(trackWorkspace_.trackSeek.pending().targetBeat)},
-        {QStringLiteral("track_seek_pending_target_frame"), QString::number(trackWorkspace_.trackSeek.pending().targetFrame)},
+        {QStringLiteral("track_seek_pending_target_beat"),
+         QString::number(trackWorkspace_.trackSeek.pending().targetBeat)},
+        {QStringLiteral("track_seek_pending_target_frame"),
+         QString::number(trackWorkspace_.trackSeek.pending().targetFrame)},
         {QStringLiteral("track_seek_minimum_lead_ms"), TrackSeekController::minimumLeadMs()},
         {QStringLiteral("asset_hashes"), assetHashes},
         {QStringLiteral("asset_available"), assetAvailable},
@@ -2859,7 +2883,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("lane_banks"), laneBanks},
         {QStringLiteral("track_file_name"), sharedTrack.fileName},
         {QStringLiteral("track_file_available"),
-            !sharedTrack.filePath.isEmpty() && QFileInfo::exists(sharedTrack.filePath)},
+         !sharedTrack.filePath.isEmpty() && QFileInfo::exists(sharedTrack.filePath)},
         {QStringLiteral("track_file_bytes"), sharedTrack.fileBytes},
         {QStringLiteral("track_sample_rate"), sharedTrack.sampleRate},
         {QStringLiteral("track_duration_ms"), sharedTrack.durationMs},
@@ -2867,86 +2891,62 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_loop_start_seconds"), sharedTrack.loopStartSeconds},
         {QStringLiteral("track_loop_end_seconds"), sharedTrack.loopEndSeconds},
         {QStringLiteral("track_loop_effective_enabled"), effectiveTrackLoop.enabled},
-        {QStringLiteral("track_loop_effective_start_frame"),
-            effectiveTrackLoop.startFrame},
+        {QStringLiteral("track_loop_effective_start_frame"), effectiveTrackLoop.startFrame},
         {QStringLiteral("track_loop_effective_end_frame"), effectiveTrackLoop.endFrame},
         {QStringLiteral("prepared_mix_frames"), activePreparedMix.frames},
         {QStringLiteral("prepared_mix_sample_rate"), activePreparedMix.sampleRate},
-        {QStringLiteral("prepared_mix_worker_running"),
-            preparedMixLifecycle_.workerRunning()},
-        {QStringLiteral("prepared_mix_worker_bank"),
-            preparedMixLifecycle_.workerBankIndex()},
-        {QStringLiteral("prepared_mix_revision"), static_cast<qint64>(
-            preparedMixLifecycle_.revision())},
-        {QStringLiteral("prepared_mix_requests"), static_cast<qint64>(
-            preparedMixLifecycle_.requests())},
-        {QStringLiteral("prepared_mix_coalesced"), static_cast<qint64>(
-            preparedMixLifecycle_.coalesced())},
-        {QStringLiteral("prepared_mix_failures"), static_cast<qint64>(
-            preparedMixLifecycle_.failures())},
-        {QStringLiteral("chord_view_section"), chordGrid_
-            ? chordGrid_->selectedSectionIndex() : -1},
-        {QStringLiteral("beat_view_section"), beatGrid_
-            ? beatGrid_->selectedSectionIndex() : -1},
-        {QStringLiteral("lyric_view_section"), lyricGrid_
-            ? lyricGrid_->selectedSectionIndex() : -1},
+        {QStringLiteral("prepared_mix_worker_running"), preparedMixLifecycle_.workerRunning()},
+        {QStringLiteral("prepared_mix_worker_bank"), preparedMixLifecycle_.workerBankIndex()},
+        {QStringLiteral("prepared_mix_revision"), static_cast<qint64>(preparedMixLifecycle_.revision())},
+        {QStringLiteral("prepared_mix_requests"), static_cast<qint64>(preparedMixLifecycle_.requests())},
+        {QStringLiteral("prepared_mix_coalesced"), static_cast<qint64>(preparedMixLifecycle_.coalesced())},
+        {QStringLiteral("prepared_mix_failures"), static_cast<qint64>(preparedMixLifecycle_.failures())},
+        {QStringLiteral("chord_view_section"), chordGrid_ ? chordGrid_->selectedSectionIndex() : -1},
+        {QStringLiteral("beat_view_section"), beatGrid_ ? beatGrid_->selectedSectionIndex() : -1},
+        {QStringLiteral("lyric_view_section"), lyricGrid_ ? lyricGrid_->selectedSectionIndex() : -1},
         {QStringLiteral("pending_asset_count"), pendingLooperAssetHashes_.size()},
-        {QStringLiteral("pending_track_contribution_count"),
-            pendingTrackContributions_.size()},
+        {QStringLiteral("pending_track_contribution_count"), pendingTrackContributions_.size()},
         {QStringLiteral("pending_track_contributions"), pendingTrackContributions},
-        {QStringLiteral("outgoing_track_batch_count"),
-            trackWorkspace_.outgoingTrackSharePendingPeers.size()},
+        {QStringLiteral("outgoing_track_batch_count"), trackWorkspace_.outgoingTrackSharePendingPeers.size()},
         {QStringLiteral("outgoing_track_batches"), outgoingTrackBatches},
-        {QStringLiteral("incoming_asset_active"),
-            incomingAssetWorkflow_ != IncomingAssetWorkflow::None},
+        {QStringLiteral("incoming_asset_active"), incomingAssetWorkflow_ != IncomingAssetWorkflow::None},
         {QStringLiteral("incoming_asset_hash"), incomingAssetHash_},
         {QStringLiteral("incoming_asset_source"), incomingAssetSourcePeerToken_},
-        {QStringLiteral("incoming_asset_retry_count"),
-             trackWorkspace_.incomingAssetRetryAttempts.size()},
+        {QStringLiteral("incoming_asset_retry_count"), trackWorkspace_.incomingAssetRetryAttempts.size()},
         {QStringLiteral("incoming_asset_retry_source_count"),
-             trackWorkspace_.incomingAssetRetrySources.size()},
+         trackWorkspace_.incomingAssetRetrySources.size()},
         {QStringLiteral("incoming_asset_retry_sources"), incomingAssetRetrySources},
-        {QStringLiteral("asset_request_start_timeouts"), static_cast<qint64>(
-             trackWorkspace_.assetRequestStartTimeouts)},
-        {QStringLiteral("incoming_asset_request_generation"), static_cast<qint64>(
-             trackWorkspace_.incomingAssetRequestGeneration)},
+        {QStringLiteral("asset_request_start_timeouts"),
+         static_cast<qint64>(trackWorkspace_.assetRequestStartTimeouts)},
+        {QStringLiteral("incoming_asset_request_generation"),
+         static_cast<qint64>(trackWorkspace_.incomingAssetRequestGeneration)},
         {QStringLiteral("pending_track_asset_sources"), pendingTrackAssetSources},
         {QStringLiteral("validated_track_asset_hashes"), validatedTrackAssetHashes},
-        {QStringLiteral("lane_recording_isolation_active"),
-            laneRecordingIsolationActive()},
+        {QStringLiteral("lane_recording_isolation_active"), laneRecordingIsolationActive()},
         {QStringLiteral("lane_recording_protected"), sharedRecordingProtected()},
         {QStringLiteral("lane_recording_local_phase"), localTrackRecordingPhase_},
         {QStringLiteral("lane_recording_active_group_id"), activeRecordingGroupId_},
         {QStringLiteral("lane_recording_group_participants"),
-            QJsonArray::fromStringList(activeRecordingGroupParticipants_)},
+         QJsonArray::fromStringList(activeRecordingGroupParticipants_)},
         {QStringLiteral("lane_recording_peer_states"), recordingPeerStates},
-        {QStringLiteral("lane_recording_import_retry_attempts"),
-            recordedLaneImportRetryAttempts_},
-        {QStringLiteral("lane_recording_import_busy_retries"), static_cast<qint64>(
-            recordedLaneImportBusyRetries_)},
-        {QStringLiteral("lane_recording_import_failures"), static_cast<qint64>(
-            recordedLaneImportFailures_)},
+        {QStringLiteral("lane_recording_import_retry_attempts"), recordedLaneImportRetryAttempts_},
+        {QStringLiteral("lane_recording_import_busy_retries"),
+         static_cast<qint64>(recordedLaneImportBusyRetries_)},
+        {QStringLiteral("lane_recording_import_failures"), static_cast<qint64>(recordedLaneImportFailures_)},
         {QStringLiteral("lane_recording_import_status"), recordedLaneImportStatus_},
-        {QStringLiteral("lane_recording_import_target_id"),
-            recordedLaneImportTargetId_},
-        {QStringLiteral("lane_recording_import_last_hash"),
-            recordedLaneImportLastHash_},
-        {QStringLiteral("loopback_recording_running"),
-            loopbackRecorder_.isRunning()},
-        {QStringLiteral("loopback_capture_path"),
-            laneRecordingState_.outputPath},
+        {QStringLiteral("lane_recording_import_target_id"), recordedLaneImportTargetId_},
+        {QStringLiteral("lane_recording_import_last_hash"), recordedLaneImportLastHash_},
+        {QStringLiteral("loopback_recording_running"), loopbackRecorder_.isRunning()},
+        {QStringLiteral("loopback_capture_path"), laneRecordingState_.outputPath},
         {QStringLiteral("loopback_capture_available"),
-            !laneRecordingState_.outputPath.isEmpty() &&
-                QFileInfo::exists(laneRecordingState_.outputPath)},
+         !laneRecordingState_.outputPath.isEmpty() && QFileInfo::exists(laneRecordingState_.outputPath)},
         {QStringLiteral("file_tasks_active"), fileWorkerTasksActive_},
         {QStringLiteral("file_tasks_high_water"), fileWorkerTasksHighWater_},
-        {QStringLiteral("file_tasks_completed"), static_cast<qint64>(
-            fileWorkerTasksCompleted_)},
-        {QStringLiteral("file_tasks_rejected"), static_cast<qint64>(
-            fileWorkerTasksRejected_)},
+        {QStringLiteral("file_tasks_completed"), static_cast<qint64>(fileWorkerTasksCompleted_)},
+        {QStringLiteral("file_tasks_rejected"), static_cast<qint64>(fileWorkerTasksRejected_)},
         {QStringLiteral("transfer"), automationTransferSnapshot()},
-        {QStringLiteral("track_transfer_status"), performanceHome_
-            ? performanceHome_->trackTransferStatus() : QString{}},
+        {QStringLiteral("track_transfer_status"),
+         performanceHome_ ? performanceHome_->trackTransferStatus() : QString{}},
     };
 }
 
@@ -3914,13 +3914,30 @@ void MainWindow::handleEngineSnapshot(const jam2::EngineSnapshot& snapshot)
         const auto loopback = loopbackRecorder_.consumePreview();
         if (viewed) {
             preview.trackId = looperProject_.banks()[viewedBankIndex_].lanes[lane].id;
-            preview.startFrame = trackWorkspace_.punchRecordingRange ? trackWorkspace_.punchRecordingRange->start : 0;
             const bool input = trackRecordingWorkflow_.inputTakeActive();
-            preview.frames = static_cast<qint64>(input ? snapshot.track_take.frames_queued : loopback.frames);
+            const auto total =
+                static_cast<qint64>(input ? snapshot.track_take.frames_queued : loopback.frames);
+            const auto& plan = trackRecordingWorkflow_.recordingPlan();
+            preview.startFrame = plan.firstFrame;
+            preview.frames = total;
+            if (plan.looping()) {
+                const auto period = plan.loopEnd - plan.loopStart;
+                const auto phase = plan.firstFrame - plan.loopStart + total;
+                preview.startFrame = phase >= period ? plan.loopStart : plan.firstFrame;
+                preview.frames = phase >= period ? phase % period : total;
+            }
+            preview.cursorFrame = preview.startFrame + preview.frames;
+            if (plan.punching()) {
+                const auto end = qMin(preview.cursorFrame, plan.punchEnd);
+                preview.startFrame = qMax(preview.startFrame, plan.punchStart);
+                preview.frames = qMax<qint64>(0, end - preview.startFrame);
+            }
             preview.peakPpm = input ? peaks.recording_peak_ppm : loopback.peakPpm;
-            preview.active = preview.frames > 0 && (input || loopbackRecorder_.isRunning());
+            preview.active = total > 0 && (input || loopbackRecorder_.isRunning());
         }
         looperStack_->setRecordingPreview(std::move(preview));
+        if (trackRecordingWorkflow_.inputTakeActive() || loopbackRecorder_.isRunning())
+            updateSharedRecordingPresentation();
     }
     if (performanceHome_) {
         performanceHome_->setAudioPeaks(peaks);
@@ -7599,6 +7616,7 @@ void MainWindow::refreshLooperLanes()
         }
         views.push_back(std::move(view));
     }
+    looperStack_->setRecordingInputs(recordingInputChoices(), trackWorkspace_.recordingInputs);
     const int armedLane = trackRecordingWorkflow_.armedBank() == viewedBankIndex_
         ? trackRecordingWorkflow_.armedLane() : -1;
     int markerRate = trackRecordingWorkflow_.preparedSampleRate();
@@ -9148,6 +9166,13 @@ bool MainWindow::armSelectedLooperLaneRecording()
         return false;
     }
 
+    const auto selectedOwner =
+        TrackEditController::ownerId(looperProject_.banks()[viewedBankIndex_].lanes[selectedLooperLane_]);
+    for (int i = 0; i < looperProject_.banks()[viewedBankIndex_].lanes.size(); ++i)
+        if (looperProject_.banks()[viewedBankIndex_].lanes[i].id == selectedOwner) {
+            selectedLooperLane_ = i;
+            break;
+        }
     const int bankIndex = viewedBankIndex_;
     const int laneIndex = selectedLooperLane_;
     const LooperLane& lane = looperProject_.banks().at(bankIndex).lanes.at(laneIndex);
@@ -9155,9 +9180,59 @@ bool MainWindow::armSelectedLooperLaneRecording()
     const QString laneId = lane.id;
     const QString laneName = lane.name;
 
-    return showLaneRecordingDialog(bankId, laneId, laneName);
+    const auto input = trackWorkspace_.recordingInputs.value(laneId);
+    recordingInputSourceSlot_ = input.kind == TrackInputKind::Input && input.slot >= 0
+                                    ? std::optional<std::size_t>(input.slot)
+                                    : std::nullopt;
+    if (auto* router = jam2_.inputSourceRouter())
+        router->set_recording_source(recordingInputSourceSlot_.value_or(jam2::audio::kCombinedInputSources));
+    const auto mode = input.kind == TrackInputKind::Desktop  ? TrackRecordingWorkflow::CaptureMode::Loopback
+                      : input.kind == TrackInputKind::JamMix ? TrackRecordingWorkflow::CaptureMode::CurrentJam
+                                                             : TrackRecordingWorkflow::CaptureMode::Input;
+    laneRecordingState_.outputPath = timestampedCapturePath(
+        safeFileName(laneName).isEmpty() ? QStringLiteral("take") : safeFileName(laneName),
+        jamAssetFolder(JamStorage::AssetKind::Recorded));
+    trackRecordingWorkflow_.armLane(bankIndex, laneIndex, mode, false, false);
+    localRecordingTargetBankId_ = bankId;
+    localRecordingTargetLaneId_ = laneId;
+    trackRecordingWorkflow_.rememberLaneConfiguration(bankId, laneId);
+    recordedLaneImportStatus_ = QStringLiteral("armed");
+    recordedLaneImportTargetId_ = laneId;
+    recordedLaneImportLastHash_.clear();
+    localTrackRecordingCountInBars_ = 0;
+    publishLocalTrackRecordingState(QStringLiteral("armed"));
+    refreshLooperLanes();
+    return true;
 }
 
+QVector<TrackInputChoice> MainWindow::recordingInputChoices() const
+{
+    QVector<TrackInputChoice> result{{QStringLiteral("My inputs"), {}},
+                                     {QStringLiteral("Jam mix"), {TrackInputKind::JamMix, -1}},
+                                     {QStringLiteral("Desktop audio"), {TrackInputKind::Desktop, -1}}};
+    if (auto* router = jam2_.inputSourceRouter()) {
+        const auto options = runtimeOptions();
+        for (std::size_t slot = 0; slot < router->physical_channels() && slot < audioPluginSources_.size();
+             ++slot) {
+            const auto& source = audioPluginSources_[slot];
+            if (source.firstChannel == jam2::audio::kNoInputChannel)
+                continue;
+            QString name = QStringLiteral("Input %1")
+                               .arg(source.firstChannel < options.channel_selection.input.size()
+                                        ? options.channel_selection.input[source.firstChannel] + 1
+                                        : source.firstChannel + 1);
+            if (!source.name.isEmpty())
+                name += QStringLiteral(" \u00b7 ") + source.name;
+            result.append({name, {TrackInputKind::Input, static_cast<int>(slot)}});
+        }
+    }
+    for (const auto& source : midiPluginSources_)
+        if (source && source->host)
+            result.append({QString::fromStdString(source->deviceInfo.name) + QStringLiteral(" \u00b7 ") +
+                               source->pluginName,
+                           {TrackInputKind::Input, static_cast<int>(source->routerSlot)}});
+    return result;
+}
 
 bool MainWindow::showLaneRecordingDialog(
     const QString& bankId,
@@ -9166,49 +9241,19 @@ bool MainWindow::showLaneRecordingDialog(
 {
     LaneRecordingDialog::Input input;
     input.laneName = laneName;
-    input.preferredMode = preferences_.recording.preferredMode;
+    const auto trackInput = trackWorkspace_.recordingInputs.value(laneId);
+    input.preferredMode = trackInput.kind == TrackInputKind::Desktop  ? QStringLiteral("loopback")
+                          : trackInput.kind == TrackInputKind::JamMix ? QStringLiteral("current-jam")
+                                                                      : QStringLiteral("input");
     input.engineRunning = jam2_.isRunning();
     input.leaderAudio = leaderAudioModeActive();
     input.inputSources.push_back({QStringLiteral("Combined My Send mix"), -1});
-    const Jam2RuntimeOptions sourceOptions = runtimeOptions();
-    if (auto* sourceRouter = jam2_.inputSourceRouter()) {
-        for (std::size_t slot = 0; slot < sourceRouter->physical_channels() &&
-             slot < audioPluginSources_.size(); ++slot) {
-            const auto& source = audioPluginSources_[slot];
-            if (source.firstChannel == jam2::audio::kNoInputChannel) continue;
-            const int firstNumber = source.firstChannel <
-                    sourceOptions.channel_selection.input.size()
-                ? sourceOptions.channel_selection.input[source.firstChannel] + 1
-                : static_cast<int>(source.firstChannel + 1);
-            QString name = QStringLiteral("Input %1").arg(firstNumber);
-            if (source.secondChannel != jam2::audio::kNoInputChannel) {
-                const int secondNumber = source.secondChannel <
-                        sourceOptions.channel_selection.input.size()
-                    ? sourceOptions.channel_selection.input[source.secondChannel] + 1
-                    : static_cast<int>(source.secondChannel + 1);
-                name = QStringLiteral("Inputs %1 + %2 (plugin output -> mono)")
-                    .arg(firstNumber).arg(secondNumber);
-            }
-            if (sourceOptions.secondary_input.enabled()) {
-                name = QString::fromStdString(jam2::audio::input_channel_label(source.firstChannel,
-                    sourceOptions.channel_selection.input, sourceOptions.secondary_input));
-                if (source.secondChannel != jam2::audio::kNoInputChannel)
-                    name += QStringLiteral(" + ") + QString::fromStdString(jam2::audio::input_channel_label(
-                        source.secondChannel, sourceOptions.channel_selection.input, sourceOptions.secondary_input));
-            }
-            if (!source.name.isEmpty()) name += QStringLiteral(" - %1").arg(source.name);
-            input.inputSources.push_back({name, static_cast<qulonglong>(slot)});
-        }
-    }
-    for (const auto& source : midiPluginSources_) {
-        if (!source || !source->host) continue;
-        input.inputSources.push_back({
-            QStringLiteral("%1 - %2")
-                .arg(QString::fromStdString(source->deviceInfo.name), source->pluginName),
-            static_cast<qulonglong>(source->routerSlot),
-        });
-    }
-    input.selectedInputSource = recordingInputSourceSlot_;
+    for (const auto& choice : recordingInputChoices())
+        if (choice.input.kind == TrackInputKind::Input)
+            input.inputSources.push_back({choice.label, static_cast<qulonglong>(choice.input.slot)});
+    input.selectedInputSource = trackInput.kind == TrackInputKind::Input && trackInput.slot >= 0
+                                    ? std::optional<std::size_t>(trackInput.slot)
+                                    : std::nullopt;
     const auto loopbackChoices = [this] {
         QVector<LaneRecordingDialog::Choice> choices;
         choices.reserve(laneRecordingState_.loopbackSources.size());
@@ -9263,6 +9308,12 @@ bool MainWindow::showLaneRecordingDialog(
     if (dialog.exec() != QDialog::Accepted) return false;
     const LaneRecordingDialog::Result result = dialog.result();
 
+    trackWorkspace_.recordingInputs[laneId] =
+        result.mode == QStringLiteral("loopback")      ? TrackRecordingInput{TrackInputKind::Desktop, -1}
+        : result.mode == QStringLiteral("current-jam") ? TrackRecordingInput{TrackInputKind::JamMix, -1}
+        : result.inputSource
+            ? TrackRecordingInput{TrackInputKind::Input, static_cast<int>(*result.inputSource)}
+            : TrackRecordingInput{};
     laneRecordingState_.outputPath = result.outputPath;
     const bool loopback = result.mode == QStringLiteral("loopback");
     const InputRecordingPreference& inputDraft = result.input;
@@ -9397,6 +9448,42 @@ void MainWindow::startArmedLooperLaneRecording()
     }
     const bool engineCapture =
         trackRecordingWorkflow_.captureMode() != TrackRecordingWorkflow::CaptureMode::Loopback;
+    const auto& bank = looperProject_.banks()[trackRecordingWorkflow_.armedBank()];
+    const auto& track = bank.lanes[trackRecordingWorkflow_.armedLane()];
+    localRecordingTargetBankId_ = bank.id;
+    localRecordingTargetLaneId_ = track.id;
+    TrackRecordingPlan plan;
+    plan.mode = trackWorkspace_.recordingMode;
+    const auto loopRange = looperStack_->loopRange();
+    plan.loopStart = loopRange.start;
+    plan.loopEnd = loopRange.end;
+    plan.firstFrame = loopRange.start;
+    if (trackWorkspace_.punchRecordingRange) {
+        plan.punchStart = trackWorkspace_.punchRecordingRange->start;
+        plan.punchEnd = trackWorkspace_.punchRecordingRange->end;
+    }
+    plan.replaceTake = trackWorkspace_.trackEditor.workingTakeNumber(trackRecordingWorkflow_.armedBank(),
+                                                                     trackRecordingWorkflow_.armedLane());
+    if (std::abs(trackController_.model().speed - 1.0) > 0.00001) {
+        appendLog(QStringLiteral("Set playback speed to 1.00 before loop recording."));
+        return;
+    }
+    if (!engineCapture && plan.mode == TrackRecordMode::Overdub) {
+        QMessageBox::information(
+            this, QStringLiteral("Overdub input"),
+            QStringLiteral("Choose My inputs, an individual input, or Jam mix for live Overdub. Desktop "
+                           "audio captures the output, including the loop layers."));
+        return;
+    }
+    const bool anotherTrackSolo = std::any_of(bank.lanes.cbegin(), bank.lanes.cend(), [](const auto& lane) {
+        return lane.itemKind == TrackItemKind::Track && lane.solo && !lane.muted;
+    });
+    const auto monitorLevel =
+        track.muted || (anotherTrackSolo && !track.solo)
+            ? 0
+            : qRound(720000 * gainFromDb(track.gainDb + trackController_.model().trackGainDb));
+    if (!trackRecordingWorkflow_.configureRecording(plan, monitorLevel))
+        return;
     // Capture coordination does not determine whether the completed WAV is shared.
     // Only explicit recovery of a stalled group keeps the resulting take private.
     localLaneTakeForcedLocal_ = false;
@@ -9894,12 +9981,66 @@ void MainWindow::finalizePendingLaneTake()
     importLastCaptureToArmedLane();
 }
 
+void MainWindow::requestRecordingGroupStop()
+{
+    if (activeRecordingGroupId_.isEmpty())
+        return;
+    if (!sessionController_.isServer()) {
+        sendControl({{"type", "looper.recording.group.stop.request"}, {"group_id", activeRecordingGroupId_}});
+        return;
+    }
+    const auto schedule = jam2::gui::recording_stop_schedule(metronomeTransport_.grid().position(),
+                                                             currentMetronomePattern().beats_per_bar);
+    if (!schedule)
+        return;
+    const auto beat = schedule->beat;
+    const QJsonObject stop{{"type", "looper.recording.group.stop"},
+                           {"group_id", activeRecordingGroupId_},
+                           {"target_abs_beat", QString::number(beat)}};
+    sendControl(stop);
+    handleRecordingGroupStop(stop);
+}
+
+void MainWindow::handleRecordingGroupStop(const QJsonObject& message)
+{
+    const auto id = message.value("group_id").toString();
+    if (id.isEmpty() || id != activeRecordingGroupId_ || trackWorkspace_.stoppingRecordingGroupId == id)
+        return;
+    bool ok = false;
+    const auto beat = message.value("target_abs_beat").toString().toULongLong(&ok);
+    const auto schedule =
+        ok ? jam2::gui::recording_stop_schedule(metronomeTransport_.grid().position(),
+                                                currentMetronomePattern().beats_per_bar, beat)
+           : std::nullopt;
+    if (!schedule)
+        return;
+    const auto raw = schedule->rawFrame;
+    trackWorkspace_.stoppingRecordingGroupId = id;
+    if (trackRecordingWorkflow_.inputTakeActive())
+        stopInputCapture(raw);
+    if (loopbackRecorder_.isRunning())
+        loopbackRecorder_.stop();
+    trackRecordingWorkflow_.stopPrepared(raw, schedule->musicalFrame, true);
+    trackController_.requestPlayback(false);
+    trackWorkspace_.trackSeek.reset();
+    updateTrackPlaybackPresentation();
+}
+
 void MainWindow::finishLaneTakeFinalization()
 {
+    trackWorkspace_.stoppingRecordingGroupId.clear();
     loopbackCountdownStartFrame_ = 0;
     loopbackRecordingStartFrame_ = 0;
     stopMetronomeAtLoopbackStart_ = false;
-    trackRecordingWorkflow_.disarmLane();
+    const auto armedTarget =
+        findLooperLaneLocation(looperProject_, localRecordingTargetBankId_, localRecordingTargetLaneId_);
+    if (armedTarget.valid())
+        trackRecordingWorkflow_.armLane(armedTarget.bank, armedTarget.lane,
+                                        trackRecordingWorkflow_.captureMode(),
+                                        trackRecordingWorkflow_.includePreparedInTake(),
+                                        trackRecordingWorkflow_.includeMetronomeInTake());
+    else
+        trackRecordingWorkflow_.disarmLane();
     pendingGroupTakeCompletion_.reset();
     activeRecordingGroupId_.clear();
     activeRecordingGroupParticipants_.clear();
@@ -9910,7 +10051,8 @@ void MainWindow::finishLaneTakeFinalization()
     localRecordingTargetBankId_.clear();
     localRecordingTargetLaneId_.clear();
     recordedLaneImportRetryAttempts_ = 0;
-    publishLocalTrackRecordingState(QStringLiteral("idle"));
+    publishLocalTrackRecordingState(trackRecordingWorkflow_.laneArmed() ? QStringLiteral("armed")
+                                                                        : QStringLiteral("idle"));
     refreshLooperLanes();
     releaseDeferredRecordingControls();
 }
@@ -9951,7 +10093,10 @@ void MainWindow::updateSharedRecordingPresentation()
     const bool localActive = trackRecordingWorkflow_.inputTakeActive() ||
         loopbackRecorder_.isRunning() || loopbackRecordingStartFrame_ > 0;
 
-    if (recordingContextFrame_) recordingContextFrame_->setVisible(visible);
+    if (recordingContextFrame_)
+        recordingContextFrame_->setVisible(protectedState || !peerTrackRecordingStates_.isEmpty());
+    if (recordingContextDetail_)
+        recordingContextDetail_->hide();
     if (recordingCountdownLabel_) recordingCountdownLabel_->setVisible(visible);
     if (recoverRecordingGroupButton_) {
         recoverRecordingGroupButton_->setVisible(
@@ -10052,12 +10197,12 @@ void MainWindow::updateSharedRecordingPresentation()
         }
     }
     if (recordingGlobalControls_) {
-        recordingGlobalControls_->setVisible(localVisible);
+
         recordingGlobalControls_->setEnabled(
             !protectedState && localTrackRecordingPhase_ != QStringLiteral("ready"));
     }
     if (startArmedLaneRecordingButton_) {
-        startArmedLaneRecordingButton_->setVisible(localVisible);
+        startArmedLaneRecordingButton_->hide();
         const bool ready = localTrackRecordingPhase_ == QStringLiteral("ready");
         const bool completed = localTrackRecordingPhase_ == QStringLiteral("complete") ||
             localTrackRecordingPhase_ == QStringLiteral("finalizing");
@@ -10075,13 +10220,11 @@ void MainWindow::updateSharedRecordingPresentation()
     if (stopCaptureButton_) stopCaptureButton_->setVisible(false);
 
     const QList<QWidget*> protectedWidgets{
-        playTrackButton_, stopTrackButton_, loopStartButton_, loopEndButton_,
-        clearLoopButton_, trackSpeedSlider_,
-        trackSpeedSpin_, trackPitchSlider_, trackPitchSpin_, focusFrequencyCheck_,
-        focusPresetBox_, loadWavButton_, arrangementButton_, songTitleEdit_,
-        metronomeBpmSpin_, metronomeBeatsSpin_, metronomeBeatUnitBox_,
-        metronomeTempoPulseBox_, metronomeDivisionBox_,
-        metronomePatternWidget_, tapTrackMetronomeButton_,
+        playTrackButton_,        loopStartButton_,      loopEndButton_,          clearLoopButton_,
+        trackSpeedSlider_,       trackSpeedSpin_,       trackPitchSlider_,       trackPitchSpin_,
+        focusFrequencyCheck_,    focusPresetBox_,       loadWavButton_,          arrangementButton_,
+        songTitleEdit_,          metronomeBpmSpin_,     metronomeBeatsSpin_,     metronomeBeatUnitBox_,
+        metronomeTempoPulseBox_, metronomeDivisionBox_, metronomePatternWidget_, tapTrackMetronomeButton_,
     };
     for (QWidget* widget : protectedWidgets) {
         if (widget) widget->setEnabled(!protectedState);
@@ -10111,13 +10254,48 @@ void MainWindow::updateSharedRecordingPresentation()
     if (focusFrequencySpin_) {
         focusFrequencySpin_->setEnabled(!protectedState && customFocus);
     }
+    if (looperStack_) {
+        const auto mode = trackWorkspace_.recordingMode;
+        QString summary = mode == TrackRecordMode::NewTake       ? QStringLiteral("New take")
+                          : mode == TrackRecordMode::ReplaceTake ? QStringLiteral("Replace take")
+                                                                 : QStringLiteral("Overdub");
+        if (!localActive && mode == TrackRecordMode::ReplaceTake) {
+            const auto bank =
+                trackRecordingWorkflow_.laneArmed() ? trackRecordingWorkflow_.armedBank() : viewedBankIndex_;
+            const auto item = trackRecordingWorkflow_.laneArmed() ? trackRecordingWorkflow_.armedLane()
+                                                                  : selectedLooperLane_;
+            summary +=
+                QStringLiteral(" %1").arg(qMax(1, trackWorkspace_.trackEditor.workingTakeNumber(bank, item)));
+        }
+        if (localActive) {
+            const auto snap = jam2_.engineSnapshot();
+            const auto& plan = trackRecordingWorkflow_.recordingPlan();
+            const auto frames = snap.track_take.frames_queued;
+            if (plan.looping())
+                summary +=
+                    QStringLiteral(" \u00b7 Pass %1")
+                        .arg((plan.firstFrame - plan.loopStart + frames) / (plan.loopEnd - plan.loopStart) +
+                             1);
+            if (mode == TrackRecordMode::ReplaceTake)
+                summary += QStringLiteral(" \u00b7 Take %1").arg(qMax(1, plan.replaceTake));
+        } else
+            summary += QStringLiteral(" \u00b7 %1 \u00b7 %2")
+                           .arg(captureCountInCheck_ && captureCountInCheck_->isChecked()
+                                    ? QStringLiteral("%1 bar in").arg(captureCountInBarsSpin_->value())
+                                    : QStringLiteral("No count-in"),
+                                captureManualStopCheck_ && captureManualStopCheck_->isChecked()
+                                    ? QStringLiteral("Until stopped")
+                                    : QStringLiteral("%1 bars").arg(captureDurationSpin_->value()));
+        looperStack_->setRecordMode(mode);
+        looperStack_->setRecordingStatus(localActive, summary);
+    }
     if (looperStack_) looperStack_->setInteractionsProtected(protectedState);
     if (performanceTrackToggle_) {
-        performanceTrackToggle_->setEnabled(!protectedState &&
+        performanceTrackToggle_->setEnabled(
+            (!protectedState || trackRecordingWorkflow_.globalTransportRequestedPlaying() || localActive) &&
             trackController_.model().sampleRateCompatible && jam2_.isRunning());
-        performanceTrackToggle_->setToolTip(protectedState
-            ? QStringLiteral("Playback is protected because a synced track recording is active")
-            : QString{});
+        performanceTrackToggle_->setToolTip(
+            protectedState ? QStringLiteral("Stop playback and finish the active recording") : QString{});
     }
     updateJamSyncPresentation();
 }
@@ -10220,10 +10398,10 @@ void MainWindow::importLastCaptureToArmedLane()
             candidate.loopEnabled = false;
             const bool recovered = laneIndex < 0;
             const bool attached = recovered
-                ? trackWorkspace_.trackEditor.addTrack(bankIndex, std::move(candidate))
-                : trackWorkspace_.trackEditor.attachRecording(
-                    bankIndex, laneIndex, std::move(candidate), trackWorkspace_.punchRecordingRange,
-                    trackRecordingWorkflow_.captureMode() == TrackRecordingWorkflow::CaptureMode::Loopback);
+                                      ? trackWorkspace_.trackEditor.addTrack(bankIndex, std::move(candidate))
+                                      : trackWorkspace_.trackEditor.attachRecordingPasses(
+                                            bankIndex, laneIndex, std::move(candidate),
+                                            trackRecordingWorkflow_.recordingPlan());
             if (!attached) {
                 ++recordedLaneImportFailures_;
                 recordedLaneImportStatus_ = recovered
@@ -11111,9 +11289,8 @@ void MainWindow::updateTrackPlaybackPresentation()
         const bool protectedState = sharedRecordingProtected();
         performanceTrackToggle_->setEnabled(
             !protectedState && trackController_.model().sampleRateCompatible && jam2_.isRunning());
-        performanceTrackToggle_->setToolTip(protectedState
-            ? QStringLiteral("Playback is protected because a synced track recording is active")
-            : QString{});
+        performanceTrackToggle_->setToolTip(
+            protectedState ? QStringLiteral("Stop playback and finish the active recording") : QString{});
     }
 }
 
@@ -11411,14 +11588,14 @@ void MainWindow::startLoopbackCapture()
     options.bpm = pattern.bpm;
     options.beatsPerBar = pattern.beats_per_bar;
     options.tempoPulseUnits = pattern.tempo_pulse_units;
-    if (trackWorkspace_.punchRecordingRange) {
+    if (trackWorkspace_.punchRecordingRange && !trackRecordingWorkflow_.recordingPlan().looping()) {
         options.durationFrames = trackWorkspace_.punchRecordingRange->end;
     }
     options.silenceThresholdDb = laneRecordingState_.silenceThresholdDb;
     options.tailSilenceMs = laneRecordingState_.tailSilenceMs;
     options.trimLeadingSilence = laneRecordingState_.trimLeading;
     options.trimTrailingSilence = laneRecordingState_.trimTrailing;
-    if (trackWorkspace_.punchRecordingRange) {
+    if (trackRecordingWorkflow_.laneArmed()) {
         options.trimLeadingSilence = false;
         options.trimTrailingSilence = false;
     }
@@ -11790,10 +11967,14 @@ void MainWindow::playTrack()
 void MainWindow::stopTrack(std::uint64_t targetFrame)
 {
     trackWorkspace_.playAfterListening = false;
-    if (sharedRecordingProtected()) {
-        appendLog(QStringLiteral("global playback stop ignored while a synced recording is active"));
+    if (sharedRecordingProtected() && !activeRecordingGroupId_.isEmpty()) {
+        requestRecordingGroupStop();
         return;
     }
+    if (trackRecordingWorkflow_.inputTakeActive())
+        stopInputCapture(targetFrame);
+    if (loopbackRecorder_.isRunning())
+        loopbackRecorder_.stop();
     if (!jam2_.isRunning()) {
         QMessageBox::warning(this, QStringLiteral("Jam2 Track"), QStringLiteral("Start the local engine before stopping the prepared mix."));
         return;

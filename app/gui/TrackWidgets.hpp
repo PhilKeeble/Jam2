@@ -371,7 +371,7 @@ public:
             controls.push_back(makeGuiVirtualControl(
                 prefix + QStringLiteral("arm"),
                 QStringLiteral("looper.lane-recording"),
-                GuiControlAvailability::Modal,
+                GuiControlAvailability::StateGated,
                 {QStringLiteral("click")},
                 QStringLiteral("looper.lane-action"),
                 state));

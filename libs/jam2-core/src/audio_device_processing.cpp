@@ -482,6 +482,8 @@ void mix_prepared_source(
     std::uint64_t frame,
     std::span<std::int32_t> stem) noexcept
 {
+    if (control != nullptr && control->live_overdub != nullptr)
+        control->live_overdub->mix(frame, output);
     if (control == nullptr || control->prepared_source == nullptr ||
         output.empty()) {
         if (control != nullptr) {

@@ -256,6 +256,12 @@ void requireControls(
 
 void openModal(AutomationProcess& process, const QString& id, const QString& control)
 {
+    if (control.endsWith(QStringLiteral(".arm"))) {
+        (void)invokeAndReceive(process, id + "-select", control.chopped(3) + "select", "click");
+        (void)invokeAndReceive(process, id + "-settings", "looper.edit.record-settings", "click");
+        (void)invokeAndReceive(process, id, "looper.recording.configure-inputs", "click-async");
+        return;
+    }
     (void)invokeAndReceive(process, id, control, QStringLiteral("click-async"));
 }
 
@@ -571,18 +577,22 @@ bool waitForAll(
         const QJsonObject jam = states[peer].value(QStringLiteral("jam")).toObject();
         const QJsonObject performance = states[peer]
             .value(QStringLiteral("performance")).toObject();
-        std::cerr << "  peer-" << peer + 1
-                  << " role=" << jam.value(QStringLiteral("role")).toString().toStdString()
-                  << " remotes=" << jam.value(QStringLiteral("remote_peer_count")).toInt(-1)
-                  << " active=" << jam.value(QStringLiteral("active_remote_peer_count")).toInt(-1)
-                  << " attached=" << jam.value(QStringLiteral("network_attachment_ready")).toBool()
-                  << " network=" << jam.value(QStringLiteral("network_running")).toBool()
-                  << " engine=" << performance.value(QStringLiteral("engine_running")).toBool()
-                  << " callbacks=" << performance.value(QStringLiteral("callbacks")).toInteger()
-                  << " failure=" << jam.value(QStringLiteral("failure")).toString().toStdString()
-                  << " startup_failure=" << jam.value(
-                        QStringLiteral("last_startup_failure")).toString().toStdString()
-                  << '\n';
+        std::cerr
+            << "  peer-" << peer + 1 << " role=" << jam.value(QStringLiteral("role")).toString().toStdString()
+            << " remotes=" << jam.value(QStringLiteral("remote_peer_count")).toInt(-1)
+            << " active=" << jam.value(QStringLiteral("active_remote_peer_count")).toInt(-1)
+            << " attached=" << jam.value(QStringLiteral("network_attachment_ready")).toBool()
+            << " network=" << jam.value(QStringLiteral("network_running")).toBool()
+            << " engine=" << performance.value(QStringLiteral("engine_running")).toBool()
+            << " callbacks=" << performance.value(QStringLiteral("callbacks")).toInteger()
+            << " layers=" << states[peer].value("content").toObject().value("overdub_layer_count").toInt()
+            << " undo_steps="
+            << states[peer].value("content").toObject().value("track_edit_undo_steps").toInt()
+            << " undo_error="
+            << states[peer].value("content").toObject().value("track_edit_error").toString().toStdString()
+            << " failure=" << jam.value(QStringLiteral("failure")).toString().toStdString()
+            << " startup_failure="
+            << jam.value(QStringLiteral("last_startup_failure")).toString().toStdString() << '\n';
     }
     return false;
 }
@@ -1854,6 +1864,68 @@ int main(int argc, char* argv[])
                     fail("Record again overwrote or deleted the earlier WAV");
                     return 1;
                 }
+                // A native quick-arm workflow, two live loop passes, a Stop
+                // requested by another peer, and per-layer Undo over four peers.
+                if (!invokeAndReceive(recorder, "overdub-add", "looper.lane.add-empty", "click"))
+                    return 1;
+                const auto added = runtimeSnapshot(recorder, "overdub-added");
+                if (!added)
+                    return 1;
+                const auto addedIds =
+                    added->value("content").toObject().value("active_bank_lane_ids").toArray();
+                const int target = addedIds.size() - 1;
+                const QString targetControl = QStringLiteral("looper.lane.%1").arg(target);
+                if (!invokeAndReceive(recorder, "overdub-select", targetControl + ".select", "click") ||
+                    !invokeAndReceive(recorder, "overdub-arm", targetControl + ".arm", "click") ||
+                    !invokeAndReceive(recorder, "overdub-mode", "looper.edit.overdub", "click") ||
+                    !invokeAndReceive(recorder, "overdub-record", "looper.edit.record", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "live overdub and quick arm on four peers",
+                        [&](std::size_t peer, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            if (!content.value("lane_recording_protected").toBool() ||
+                                content.value("lane_recording_active_group_id").toString().isEmpty())
+                                return false;
+                            if (peer != 1)
+                                return true;
+                            const auto performance = state.value("performance").toObject();
+                            return content.value("overdub_monitor_active").toBool() &&
+                                   content.value("track_record_frames").toInteger() >
+                                       content.value("track_record_loop_frames").toInteger() + 4800;
+                        },
+                        states, 30s))
+                    return 1;
+                if (!invokeAndReceive(coordinator.peer(2), "group-global-stop", "performance.track-toggle",
+                                      "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "global stop finalizes overdub on all four peers",
+                        [&](std::size_t peer, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return !content.value("lane_recording_protected").toBool() &&
+                                   content.value("lane_recording_active_group_id").toString().isEmpty() &&
+                                   !state.value("performance")
+                                        .toObject()
+                                        .value("global_transport_playing")
+                                        .toBool() &&
+                                   content.value("overdub_layer_count").toInt() >= 2 &&
+                                   (peer != 1 ||
+                                    content.value("lane_recording_local_phase").toString() == "armed");
+                        },
+                        states, 30s))
+                    return 1;
+                const int layers = states[1].value("content").toObject().value("overdub_layer_count").toInt();
+                if (!invokeAndReceive(recorder, "undo-last-live-layer", "looper.edit.undo", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "undo removes one shared overdub layer",
+                        [&](std::size_t, const QJsonObject& state) {
+                            return state.value("content").toObject().value("overdub_layer_count").toInt() ==
+                                   layers - 1;
+                        },
+                        states, 30s))
+                    return 1;
             }
         }
         else
@@ -3237,24 +3309,25 @@ int main(int argc, char* argv[])
             QStringLiteral("looper.lane.0.arm"));
         Snapshot recording = snapshotAll(
             peer, peerPrefix + QStringLiteral("arm-recording"));
-        requireControls(recording, QStringLiteral("Arm Lane Recording"), {
-            "looper.recording-dialog.mode",
-            "looper.recording-dialog.input-source",
-            "looper.recording.output-path",
-            "looper.recording-dialog.include-backing",
-            "looper.recording-dialog.include-metronome",
-            "looper.recording-dialog.browse-output",
-            "looper.recording.loopback-source",
-            "looper.recording-dialog.refresh-loopback",
-            "looper.recording-dialog.advanced",
-            "looper.recording.latency-adjustment",
-            "looper.recording.silence-threshold",
-            "looper.recording.tail-silence",
-            "looper.recording.trim-leading",
-            "looper.recording.trim-trailing",
-            "looper.recording-dialog.arm",
-            "looper.recording-dialog.cancel",
-        });
+        requireControls(recording, QStringLiteral("Recording inputs"),
+                        {
+                            "looper.recording-dialog.mode",
+                            "looper.recording-dialog.input-source",
+                            "looper.recording.output-path",
+                            "looper.recording-dialog.include-backing",
+                            "looper.recording-dialog.include-metronome",
+                            "looper.recording-dialog.browse-output",
+                            "looper.recording.loopback-source",
+                            "looper.recording-dialog.refresh-loopback",
+                            "looper.recording-dialog.advanced",
+                            "looper.recording.latency-adjustment",
+                            "looper.recording.silence-threshold",
+                            "looper.recording.tail-silence",
+                            "looper.recording.trim-leading",
+                            "looper.recording.trim-trailing",
+                            "looper.recording-dialog.arm",
+                            "looper.recording-dialog.cancel",
+                        });
         const int originalRecordingMode = controlState(
             recording, QStringLiteral("looper.recording-dialog.mode"))
             .value(QStringLiteral("index")).toInt(-1);
