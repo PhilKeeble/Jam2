@@ -387,9 +387,13 @@ GuiLoopbackCaptureResult capture_mac_loopback(const GuiLoopbackOptions& options,
                 const auto count = std::min(samples.size(), buffers->queue.available_read());
                 if (count == 0) break;
                 const auto read = buffers->queue.pop(std::span<std::int32_t>(samples.data(), count), false);
+                int previewPeak = 0;
                 for (std::size_t index = 0; index < read && !capture.reachedDuration(); ++index) {
                     capture.push(static_cast<std::int16_t>(samples[index]));
+                    previewPeak = std::max(previewPeak, std::abs(samples[index]));
                 }
+                if (options.onPreview) options.onPreview(capture.recordedFrames() * options.targetSampleRate / sampleRate,
+                    static_cast<int>(static_cast<std::int64_t>(previewPeak) * 1000000 / 32768));
             }
         };
         while (!capture.reachedDuration() && !cancelled()) {

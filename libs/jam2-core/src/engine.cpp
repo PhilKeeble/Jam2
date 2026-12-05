@@ -1714,6 +1714,8 @@ EngineGuiPeakSnapshot Engine::consumeGuiPeaks() noexcept
         return result;
     }
     auto& control = *impl_->control;
+    if (impl_->track_take_recorder)
+        result.recording_peak_ppm = impl_->track_take_recorder->consume_gui_peak_ppm();
     result.input_peak_ppm = control.gui_input_peak_ppm.exchange(0, std::memory_order_acq_rel);
     result.monitor_peak_ppm = control.gui_monitor_peak_ppm.exchange(0, std::memory_order_acq_rel);
     result.remote_peak_ppm = control.gui_remote_peak_ppm.exchange(0, std::memory_order_acq_rel);

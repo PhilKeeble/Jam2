@@ -399,6 +399,7 @@ struct EngineGuiPeakSnapshot {
     int prepared_track_peak_ppm = 0;
     int metronome_peak_ppm = 0;
     int output_peak_ppm = 0;
+    int recording_peak_ppm = 0;
 };
 
 // Cold metadata may own strings and channel lists. Keep it separate from the

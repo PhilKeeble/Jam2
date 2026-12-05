@@ -213,6 +213,7 @@ bool TrackTakeRecorder::arm(
     start_requested_.store(false, std::memory_order_release);
     stop_requested_.store(false, std::memory_order_release);
     writer_stop_.store(false, std::memory_order_release);
+    gui_peak_ppm_.store(0, std::memory_order_relaxed);
     finalized_.store(false, std::memory_order_release);
     completion_pending_.store(false, std::memory_order_release);
     canceled_.store(false, std::memory_order_release);
@@ -320,7 +321,7 @@ TrackTakeRecorderSnapshot TrackTakeRecorder::snapshot() const noexcept
     out.start_frame = start_frame_.load(std::memory_order_acquire);
     out.stop_frame = stop_frame_.load(std::memory_order_acquire);
     out.frames_queued = frames_queued_.load(std::memory_order_relaxed);
-    out.frames_written = frames_written_.load(std::memory_order_relaxed);
+    out.frames_written = frames_written_.load(std::memory_order_acquire);
     out.dropped_frames = dropped_frames_.load(std::memory_order_relaxed);
     out.drop_events = drop_events_.load(std::memory_order_relaxed);
     out.writer_errors = writer_errors_.load(std::memory_order_relaxed);
@@ -379,7 +380,7 @@ TrackTakeRecorderCompletion TrackTakeRecorder::consume_completion()
     }
     out.start_frame = start_frame_.load(std::memory_order_acquire);
     out.stop_frame = stop_frame_.load(std::memory_order_acquire);
-    out.frames_written = frames_written_.load(std::memory_order_relaxed);
+    out.frames_written = frames_written_.load(std::memory_order_acquire);
     out.dropped_frames = dropped_frames_.load(std::memory_order_relaxed);
     out.writer_errors = writer_errors_.load(std::memory_order_relaxed);
     armed_.store(false, std::memory_order_release);
@@ -396,7 +397,14 @@ void TrackTakeRecorder::writer_loop() noexcept
         if (count > 0) {
             try {
                 writer_->write_samples(std::span<const std::int16_t>(buffer.data(), count));
-                frames_written_.fetch_add(count, std::memory_order_relaxed);
+                int peak = 0;
+                for (std::size_t i = 0; i < count; ++i)
+                    peak = std::max(peak, std::abs(static_cast<int>(buffer[i])));
+                const int ppm = static_cast<int>(static_cast<std::int64_t>(peak) * 1000000 / 32768);
+                int previous = gui_peak_ppm_.load(std::memory_order_relaxed);
+                while (previous < ppm && !gui_peak_ppm_.compare_exchange_weak(previous, ppm,
+                    std::memory_order_relaxed)) {}
+                frames_written_.fetch_add(count, std::memory_order_release);
             } catch (const std::exception& ex) {
                 {
                     std::lock_guard<std::mutex> lock(state_mutex_);

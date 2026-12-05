@@ -915,7 +915,10 @@ int main(int argc, char* argv[])
                 return false;
             }
             if (peer == sharedRecordingPeer) {
-                return content.value(QStringLiteral("lane_recording_local_phase"))
+                return content.value(QStringLiteral("track_live_recording_active")).toBool() &&
+                    content.value(QStringLiteral("track_live_recording_frames")).toInteger() > 0 &&
+                    content.value(QStringLiteral("track_live_recording_peak_bins")).toInt() > 0 &&
+                    content.value(QStringLiteral("lane_recording_local_phase"))
                     .toString() == QStringLiteral("recording");
             }
             const QJsonArray remote = content.value(

@@ -19,6 +19,8 @@
 #include <QFileInfo>
 #include <QStyleOptionSlider>
 #include <QPointer>
+#include <QWheelEvent>
+#include <QScrollBar>
 #include <QtEndian>
 #include <array>
 #include <iostream>
@@ -198,10 +200,11 @@ void recordingAndComp()
     require(merged["looper"].toObject()["banks"].toArray()[0].toObject()["lanes"].toArray().size() == 4,
             "concurrent same-WAV clips remain distinct");
 }
-void mouse(QWidget& widget, QEvent::Type type, QPoint point, Qt::MouseButton button = Qt::LeftButton)
+void mouse(QWidget& widget, QEvent::Type type, QPoint point, Qt::MouseButton button = Qt::LeftButton,
+           Qt::KeyboardModifiers modifiers = Qt::NoModifier)
 {
     QMouseEvent event(type, QPointF(point), QPointF(widget.mapToGlobal(point)), button,
-                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, modifiers);
     QApplication::sendEvent(&widget, &event);
     QApplication::processEvents();
 }
@@ -225,6 +228,166 @@ QToolButton* button(TrackTimelineWidget& widget, const QString& id)
             return b;
     throw std::runtime_error("missing toolbar button");
 }
+void trackInteractionUpdates()
+{
+    auto p = project();
+    p.banks()[0].lanes[1] = source("bass", 'b');
+    TrackEditController editor(p);
+    QScrollArea area;
+    area.setWidgetResizable(true);
+    area.resize(1120, 660);
+    auto* view = new TrackTimelineWidget;
+    view->bindEditor(editor);
+    area.setWidget(view);
+    int selected = 0;
+    const auto refresh = [&]
+    {
+        QVector<LooperLaneStackWidget::LaneView> lanes;
+        for (const auto& lane : p.banks()[0].lanes)
+        {
+            LooperLaneStackWidget::LaneView v;
+            v.lane = lane;
+            v.sourceFrames = lane.sourceFrames;
+            v.peaks.assign(100, .4f);
+            lanes.append(v);
+        }
+        view->setLanes(lanes, selected, 0, -1, 48000, 192000, 120, 1, false);
+    };
+    view->onEdited = refresh;
+    view->onSelected = [&](int item) { selected = item; };
+    refresh();
+    area.show();
+    QApplication::processEvents();
+    const auto ctrlClick = [&](int item)
+    {
+        const auto point = view->headerActionGeometry(item, TrackTimelineWidget::HeaderAction::Arm).center();
+        mouse(*view, QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::ControlModifier);
+        mouse(*view, QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::ControlModifier);
+    };
+    int armed = -1;
+    view->onArm = [&](int item) { armed = item; };
+    ctrlClick(1);
+    require(view->selectedTrackIds() == QSet<QString>{"guitar", "bass"} && armed == -1,
+            "Ctrl-click selects two stable track identities without firing header actions");
+    const auto before = p.toJson();
+    button(*view, "duplicate")->click();
+    require(p.banks()[0].lanes.size() == 4 && editor.undoCount() == 1,
+            "duplicate applies to both selected tracks as one undoable edit");
+    button(*view, "undo")->click();
+    require(p.toJson() == before && view->selectedTrackIds().size() == 2,
+            "undo preserves multi-track selection");
+    button(*view, "copy")->click();
+    button(*view, "paste")->click();
+    require(p.banks()[0].lanes.size() == 4, "copy and paste include both selected tracks");
+    button(*view, "undo")->click();
+    const auto groupStart = view->clipGeometry(0).center();
+    mouse(*view, QEvent::MouseButtonPress, groupStart);
+    mouse(*view, QEvent::MouseMove, groupStart + QPoint(40, 0));
+    mouse(*view, QEvent::MouseButtonRelease, groupStart + QPoint(40, 0));
+    require(p.banks()[0].lanes[0].startFrame > 0 &&
+                p.banks()[0].lanes[0].startFrame == p.banks()[0].lanes[1].startFrame &&
+                editor.undoCount() == 1,
+            "dragging a selected group moves its tracks together with one undo step");
+    button(*view, "undo")->click();
+    const auto stableBass = p.banks()[0].lanes[1];
+    const auto staleStart = view->clipGeometry(0).center();
+    mouse(*view, QEvent::MouseButtonPress, staleStart);
+    mouse(*view, QEvent::MouseMove, staleStart + QPoint(20, 0));
+    p.banks()[0].lanes[1].muted = true;
+    refresh();
+    const auto incoming = p.toJson();
+    mouse(*view, QEvent::MouseButtonRelease, staleStart + QPoint(20, 0));
+    require(p.toJson() == incoming, "incoming changes to any selected track cancel a stale group drag");
+    p.banks()[0].lanes[1] = stableBass;
+    refresh();
+    button(*view, "delete")->click();
+    require(p.banks()[0].lanes.size() == 2 && p.banks()[0].lanes[0].assetHash.isEmpty() &&
+                p.banks()[0].lanes[1].assetHash.isEmpty(),
+            "group Delete removes WAVs while retaining both tracks");
+    button(*view, "undo")->click();
+    ctrlClick(1);
+    require(view->selectedTrackIds() == QSet<QString>{"guitar"}, "Ctrl-click again deselects one track");
+    click(*view, QPoint(50, view->clipGeometry(1).top() - 7));
+    require(view->selectedTrackIds() == QSet<QString>{"bass"},
+            "ordinary track click replaces multi-selection");
+    const auto clip = view->clipGeometry(0);
+    mouse(*view, QEvent::MouseMove, clip.center());
+    require(view->toolTip().isEmpty() && view->cursor().shape() == Qt::OpenHandCursor,
+            "lane body has no generic tooltip and shows its move cursor");
+    mouse(*view, QEvent::MouseMove, view->rulerGeometry().center());
+    require(view->toolTip().isEmpty(), "ruler has no repeating hover tooltip");
+    const QPoint trimPoint(clip.left() + 4, clip.bottom() - 8);
+    mouse(*view, QEvent::MouseMove, trimPoint);
+    require(view->cursor().shape() == Qt::SizeHorCursor, "bottom trim grip displays a trim cursor");
+    mouse(*view, QEvent::MouseButtonPress, trimPoint);
+    mouse(*view, QEvent::MouseMove, trimPoint + QPoint(20, 0));
+    mouse(*view, QEvent::MouseButtonRelease, trimPoint + QPoint(20, 0));
+    require(p.banks()[0].lanes[0].startFrame > 0 && p.banks()[0].lanes[0].loopStartFrame > 0,
+            "visible bottom grip trims the source and timeline together");
+    button(*view, "undo")->click();
+    mouse(*view, QEvent::MouseMove, view->clipGeometry(0).topLeft() + QPoint(8, 8));
+    require(view->cursor().shape() == Qt::SizeFDiagCursor, "round fade handle has a distinct fade cursor");
+    const auto wheel = [&](QPoint delta, QPoint pixel = {})
+    {
+        const QPoint pos(area.horizontalScrollBar()->value() + 650, view->rulerGeometry().center().y());
+        QWheelEvent event(QPointF(pos), QPointF(view->mapToGlobal(pos)), pixel, delta, Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(view, &event);
+        QApplication::processEvents();
+    };
+    wheel({0, 60});
+    require(view->timelineZoomLevel() == 0, "partial wheel notch accumulates without a premature zoom");
+    wheel({0, 60});
+    require(view->timelineZoomLevel() == 1 && area.horizontalScrollBar()->value() > 0,
+            "vertical wheel zooms at the mouse position");
+    const auto oldScroll = area.horizontalScrollBar()->value();
+    wheel({-120, 0});
+    require(view->timelineZoomLevel() == 1 && area.horizontalScrollBar()->value() > oldScroll,
+            "horizontal wheel scrolls left and right without zooming");
+    const auto right = button(*view, "zoom-in")->mapTo(area.viewport(), QPoint());
+    require(right.x() >= 0 && right.x() + button(*view, "zoom-in")->width() <= area.viewport()->width(),
+            "right-aligned timeline group remains visible after zooming and scrolling");
+    const auto recordingButton = button(*view, "record")->mapTo(area.viewport(), QPoint());
+    require(right.x() > recordingButton.x(), "timeline controls are to the right of recording controls");
+    wheel({0, -120});
+    require(view->timelineZoomLevel() == 0, "wheel down returns to fitted view");
+    button(*view, "fit")->click();
+    view->setPlaybackMarkers(-1, -1, -1);
+    view->setInteractionsProtected(true);
+    view->setRecordingPreview({"guitar", 24000, 12000, 250000, true});
+    const auto live = view->liveRecordingGeometry();
+    const auto head = view->playheadGeometry();
+    require(live.isValid() && head.isValid() && view->livePeakCount() == 1,
+            "recording draws a new live clip and playhead even without prepared playback");
+    view->setRecordingPreview({"guitar", 24000, 24000, 750000, true});
+    require(view->liveRecordingGeometry().width() > live.width() &&
+                view->playheadGeometry().center().x() > head.center().x() && view->livePeakCount() == 2,
+            "actual capture peaks grow the visible recording and advance its independent playhead");
+    if (!artifactFolder.isEmpty())
+    {
+        require(QDir().mkpath(artifactFolder), "live preview artifact directory");
+        require(view->grab().save(QDir(artifactFolder).filePath("track-live-recording.png")),
+                "capture actual native live recording view");
+    }
+    for (int i = 3; i < 5000; ++i)
+        view->setRecordingPreview({"guitar", 24000, i * 12000LL, i % 2 ? 700000 : 100000, true});
+    require(view->livePeakCount() <= 2048, "live envelope history stays bounded during long takes");
+    view->setRecordingPreview({"guitar", 0, 2400, 0, true});
+    require(view->livePeakCount() == 1, "a new take resets the previous recording envelope");
+    view->setRecordingPreview({});
+    require(!view->liveRecordingGeometry().isValid() && !view->playheadGeometry().isValid() &&
+                view->livePeakCount() == 0,
+            "recording cleanup clears live waveform and cursor");
+    view->setInteractionsProtected(false);
+    const auto unchanged = p.toJson();
+    require(!editor.editTracks(0, {"guitar", "missing"}, TrackEditController::GroupEdit::RemoveWavs) &&
+                p.toJson() == unchanged,
+            "invalid group identity rolls back the entire edit");
+    require(!editor.editTracks(0, {"guitar", "bass"}, TrackEditController::GroupEdit::Move, -1) &&
+                p.toJson() == unchanged,
+            "negative group placement rolls back without partially moving tracks");
+}
+
 void widgetPresentation()
 {
     auto p = project();
@@ -326,7 +489,8 @@ void widgetPresentation()
     mouse(widget, QEvent::MouseButtonPress, fadeHandle);
     mouse(widget, QEvent::MouseMove, fadeHandle + QPoint(40, 0));
     mouse(widget, QEvent::MouseButtonRelease, fadeHandle + QPoint(40, 0));
-    require(p.banks()[0].lanes[0].fadeInFrames > 0, "visible clip corner edits a fade without a duration modal");
+    require(p.banks()[0].lanes[0].fadeInFrames > 0,
+            "visible clip corner edits a fade without a duration modal");
     button(widget, "undo")->click();
     require(p.toJson() == beforeFade, "visible fade edit remains undoable");
     bool snapped = true;
@@ -749,6 +913,13 @@ void punchSchedule()
     const auto plan = playback.preparedAttachPlan(position, 480000);
     require(plan.alignToTransport && plan.sourceFrame >= 24000,
             "rebuilt backing preserves manually chosen source position");
+    require(playback.stopPrepared(position.rawCurrentFrame, position.currentFrame, true),
+            "stop sought track");
+    playbackCommands.clear();
+    require(playback.restartPrepared(position, true, 0, 4,
+                                     TrackRecordingWorkflow::PreparedStartPosition::Cursor) &&
+                playbackCommands.front().frame_end == 0,
+            "stop discards the seek cursor so the next Play starts from the beginning");
 }
 struct Peer
 {
@@ -944,6 +1115,7 @@ int main(int argc, char** argv)
         }
         modelEdits();
         recordingAndComp();
+        trackInteractionUpdates();
         widgetPresentation();
         widgetActions();
         punchSchedule();

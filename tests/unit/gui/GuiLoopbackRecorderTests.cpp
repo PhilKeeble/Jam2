@@ -320,10 +320,12 @@ void testRecorderLifecycleWithInjectedAudio()
             const std::atomic<bool>& stopRequested) {
             const int call = backendCalls.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (call == 1) {
+                options.onPreview(2400, 250000);
                 while (!releaseFirst.load(std::memory_order_acquire) &&
                        !stopRequested.load(std::memory_order_acquire)) {
                     std::this_thread::sleep_for(1ms);
                 }
+                options.onPreview(3, 9155);
                 const std::array<std::int16_t, 3> samples{100, -200, 300};
                 jam2::gui::write_loopback_wav_pcm16(
                     options.outputPath, options.targetSampleRate, samples);
@@ -366,6 +368,16 @@ void testRecorderLifecycleWithInjectedAudio()
                 return backendCalls.load(std::memory_order_acquire) == 1;
             }) && recorder.isRunning(),
         "injected recorder must enter running state and invoke its backend once");
+    std::uint64_t observedFrames = 0;
+    int observedPeak = 0;
+    require(waitUntil([&] {
+        const auto preview = recorder.consumePreview();
+        observedFrames = std::max(observedFrames, preview.frames);
+        observedPeak = std::max(observedPeak, preview.peakPpm);
+        return observedFrames == 2400 && observedPeak == 250000;
+    }), "loopback publishes actual capture progress and interval peaks before completion");
+    require(recorder.consumePreview().peakPpm == 0, "loopback preview peak is consumed per interval");
+
     require(!recorder.setCaptureBackendForTesting(
                 [](const GuiLoopbackOptions&, const std::atomic<bool>&) {
                     return GuiLoopbackCaptureResult{};
@@ -393,6 +405,10 @@ void testRecorderLifecycleWithInjectedAudio()
             waitForCompletions(completion, 2) &&
             waitUntil([&recorder] { return !recorder.isRunning(); }),
         "recorder must join and reuse a completed worker for a second capture");
+    const auto freshPreview = recorder.consumePreview();
+    require(freshPreview.frames == 0 && freshPreview.peakPpm == 0,
+        "new loopback take clears previous waveform progress even when the new backend fails");
+
     {
         const std::lock_guard lock(completion.mutex);
         require(!completion.ok && completion.error == QStringLiteral("injected failure") &&

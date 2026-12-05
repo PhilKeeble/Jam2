@@ -82,10 +82,12 @@ public:
     void record(std::uint64_t audio_frame_start, std::span<const std::int32_t> input) noexcept;
 
     TrackTakeRecorderSnapshot snapshot() const noexcept;
+    int consume_gui_peak_ppm() noexcept { return gui_peak_ppm_.exchange(0, std::memory_order_acq_rel); }
     TrackTakeRecorderStats stats() const;
     TrackTakeRecorderCompletion consume_completion();
 
 private:
+    std::atomic<int> gui_peak_ppm_{0};
     struct SampleQueue;
     struct WavWriter;
 

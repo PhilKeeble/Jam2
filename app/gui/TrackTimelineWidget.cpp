@@ -12,6 +12,8 @@
 #include <QApplication>
 #include <QScrollBar>
 #include <QPushButton>
+#include <QWheelEvent>
+#include <QShowEvent>
 
 namespace
 {
@@ -215,16 +217,23 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     tools_.append(
         add("Split", QStringLiteral("Split \u00b7 S \u00b7 click a clip to split it"), "split", true));
     tools_.append(
-        add("Range", QStringLiteral("Range \u00b7 R \u00b7 drag a passage across tracks"), "range", true));
-    tools_.append(
         add("Comp", QStringLiteral("Comp \u00b7 C \u00b7 drag a passage in an expanded take"), "comp", true));
     group(QStringLiteral("CLIPS"));
-    add("Copy", QStringLiteral("Copy selected clip or passage \u00b7 Ctrl+C"), "copy");
+    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
     add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
-    add("Duplicate", QStringLiteral("Duplicate clip or selected passage \u00b7 Ctrl+D"), "duplicate");
+    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
     add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
     add("Remove WAV",
         QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
+    group(QStringLiteral("RECORDING"));
+    followButton_ = add("Follow", QStringLiteral("Follow playhead \u00b7 F"), "follow", true);
+    followButton_->setChecked(true);
+    punchButton_ =
+        add("Punch",
+            QStringLiteral(
+                "Punch recording \u00b7 replace only the loop passage; preserve other audio and takes"),
+            "punch", true);
+    add("New take", QStringLiteral("Record again as a new take on the selected track"), "record");
     group(QStringLiteral("TIMELINE"));
     snapButton_ =
         add("Snap", QStringLiteral("Lock edits to the beat grid \u00b7 Alt: temporarily bypass snap"), "snap",
@@ -256,15 +265,6 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
                                       QStringLiteral("looper.timeline-zoom"));
     fitButton_->setEnabled(false);
     zoomOutButton_->setEnabled(false);
-    group(QStringLiteral("RECORDING"));
-    followButton_ = add("Follow", QStringLiteral("Follow playhead \u00b7 F"), "follow", true);
-    followButton_->setChecked(true);
-    punchButton_ =
-        add("Punch",
-            QStringLiteral(
-                "Punch recording \u00b7 replace only the loop passage; preserve other audio and takes"),
-            "punch", true);
-    add("New take", QStringLiteral("Record again as a new take on the selected track"), "record");
     layoutToolbar();
     tools_[0]->setChecked(true);
 }
@@ -279,7 +279,7 @@ bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QStri
         const int item = id.section('.', 2, 2).toInt(&ok);
         if (ok)
         {
-            selected_ = item;
+            selectTrack(item, false);
             update();
         }
     }
@@ -290,10 +290,30 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
                                    qint64 frames, double bpm, int pulses, bool snap)
 {
     const int previousHeight = height();
+    if (gesture_.kind == Drag::Move && multiSelection_ && selectedTracks_.size() > 1)
+    {
+        QMap<QString, LooperLane> before, incoming;
+        for (const auto& view : laneViews())
+            if (selectedTracks_.contains(TrackEditController::ownerId(view.lane)))
+                before.insert(view.lane.id, view.lane);
+        for (const auto& view : lanes)
+            if (selectedTracks_.contains(TrackEditController::ownerId(view.lane)))
+            {
+                incoming.insert(view.lane.id, view.lane);
+                if (view.transfer.pending())
+                    gesture_ = {};
+            }
+        if (before != incoming)
+            gesture_ = {};
+    }
+
     if (gesture_.kind != Drag::None && (rate_ != rate || std::abs(bpm_ - bpm) > 0.0001 || pulses_ != pulses))
         gesture_ = {};
     if (bank_ != bank)
     {
+        selectedTracks_.clear();
+        multiSelection_ = false;
+        setRecordingPreview({});
         cancelGainEdits();
         gesture_ = {};
         selection_ = {};
@@ -323,6 +343,19 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
     bpm_ = qMax(1.0, bpm);
     pulses_ = qMax(1, pulses);
     setGridLockEnabled(snap);
+    QSet<QString> available;
+    for (const auto& view : laneViews())
+        if (view.lane.itemKind == TrackItemKind::Track)
+            available.insert(view.lane.id);
+    selectedTracks_.intersect(available);
+    if (!multiSelection_)
+    {
+        selectedTracks_.clear();
+        const int root = rootFor(selected_);
+        if (root >= 0)
+            selectedTracks_.insert(laneViews()[root].lane.id);
+    }
+    updateSelectionSpan();
     rebuildRows();
     resize(width(), qMax(previousHeight, minimumHeight()));
     undo_->setEnabled(!protected_ && editor_ && !editor_->undoText().isEmpty());
@@ -362,22 +395,27 @@ void TrackTimelineWidget::rebuildRows()
 }
 void TrackTimelineWidget::layoutToolbar()
 {
+    auto* scroll = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
+    const int available = scroll ? scroll->viewport()->width() : width();
+    const int offset = scroll ? scroll->horizontalScrollBar()->value() : 0;
     int x = 8, y = 6, rowHeight = 0;
     for (auto* group : toolbarGroups_)
     {
         const QSize size = group->sizeHint();
-        if (x > 8 && x + size.width() > width() - 8)
+        if (x > 8 && x + size.width() > available - 8)
         {
             x = 8;
             y += rowHeight + 10;
             rowHeight = 0;
         }
+        if (group == toolbarGroups_.back())
+            x = qMax(x, available - size.width() - 8);
         group->setGeometry(x, y, size.width(), size.height());
         x += size.width() + 16;
         rowHeight = qMax(rowHeight, size.height());
     }
     toolbarHeight_ = y + rowHeight + 8;
-    toolbar_->setGeometry(0, 0, width(), toolbarHeight_);
+    toolbar_->setGeometry(offset, 0, available, toolbarHeight_);
 }
 
 QRect TrackTimelineWidget::headerActionGeometry(int item, HeaderAction action) const
@@ -532,6 +570,8 @@ qint64 TrackTimelineWidget::extent() const
     if (gesture_.kind != Drag::None && gesture_.extent > 0)
         return gesture_.extent;
     qint64 end = qMax(minimumFrames_, liveEnd_);
+    if (recording_.active)
+        end = qMax(end, recording_.startFrame + recording_.frames);
     for (const auto& v : laneViews())
         if (v.lane.itemKind != TrackItemKind::Take)
             end = qMax(end, TrackEditController::endFrame(v.lane));
@@ -633,19 +673,8 @@ void TrackTimelineWidget::setPlaybackMarkers(qint64 ms, qint64 start, qint64 end
         gesture_.kind != Drag::LoopMove && gesture_.kind != Drag::LoopNew)
         loop_ = start >= 0 && end > start ? TrackFrameRange{start * rate_ / 1000, end * rate_ / 1000}
                                           : TrackFrameRange{};
-    if (follow_ && ms >= 0)
-    {
-        auto* area = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
-        if (area)
-        {
-            auto* scroll = area->horizontalScrollBar();
-            const int x = xAt(ms * rate_ / 1000);
-            if (x > scroll->value() + area->viewport()->width() - 60)
-                scroll->setValue(x - area->viewport()->width() + 90);
-            else if (x < scroll->value() + 60)
-                scroll->setValue(qMax(0, x - 90));
-        }
-    }
+    if (const auto marker = playheadGeometry(); marker.isValid())
+        followPosition(marker.center().x());
     update();
 }
 void TrackTimelineWidget::setGridPosition(qint64 ms, bool running, double bpm, int beats, int pulses)
@@ -723,6 +752,242 @@ void TrackTimelineWidget::setPunchEnabled(bool enabled)
         onPunchChanged(enabled);
     update();
 }
+void TrackTimelineWidget::selectTrack(int item, bool toggle)
+{
+    const int root = rootFor(item);
+    if (root < 0)
+        return;
+    const auto id = laneViews()[root].lane.id;
+    if (toggle)
+    {
+        multiSelection_ = true;
+        if (selectedTracks_.contains(id))
+            selectedTracks_.remove(id);
+        else
+            selectedTracks_.insert(id);
+    }
+    else
+    {
+        multiSelection_ = false;
+        selectedTracks_ = {id};
+    }
+    selected_ = item;
+    updateSelectionSpan();
+    update();
+}
+
+void TrackTimelineWidget::updateSelectionSpan()
+{
+    selection_ = {};
+    if (multiSelection_)
+        for (const auto& view : laneViews())
+            if (selectedTracks_.contains(TrackEditController::ownerId(view.lane)) &&
+                view.lane.itemKind != TrackItemKind::Take && !view.lane.assetHash.isEmpty())
+            {
+                if (!selection_.valid())
+                    selection_ = {view.lane.startFrame, TrackEditController::endFrame(view.lane)};
+                else
+                {
+                    selection_.start = qMin(selection_.start, view.lane.startFrame);
+                    selection_.end = qMax(selection_.end, TrackEditController::endFrame(view.lane));
+                }
+            }
+}
+
+QRect TrackTimelineWidget::fadeHandleGeometry(int item, bool in) const
+{
+    const auto rect = clipGeometry(item);
+    if (rect.width() < 30 || item < 0 || item >= laneViews().size())
+        return {};
+    const auto& lane = laneViews()[item].lane;
+    const auto length = qMax<qint64>(1, TrackEditController::endFrame(lane) - lane.startFrame);
+    const int fade =
+        qRound((in ? lane.fadeInFrames : lane.fadeOutFrames) / static_cast<double>(length) * rect.width());
+    const int distance = qBound(8, fade, rect.width() - 9);
+    return {in ? rect.left() + distance - 4 : rect.right() - distance - 4, rect.top() + 4, 9, 9};
+}
+
+TrackTimelineWidget::Drag TrackTimelineWidget::clipDragAt(int item, QPoint pos) const
+{
+    const auto rect = clipGeometry(item);
+    const auto in = fadeHandleGeometry(item, true), out = fadeHandleGeometry(item, false);
+    if (in.isValid() && in.adjusted(-3, -3, 3, 3).contains(pos))
+        return Drag::FadeIn;
+    if (out.isValid() && out.adjusted(-3, -3, 3, 3).contains(pos))
+        return Drag::FadeOut;
+    if (pos.x() <= rect.left() + 10)
+        return Drag::Left;
+    if (pos.x() >= rect.right() - 10)
+        return Drag::Right;
+    return Drag::Move;
+}
+
+void TrackTimelineWidget::followPosition(int x)
+{
+    if (!follow_)
+        return;
+    auto* area = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
+    if (!area)
+        return;
+    auto* scroll = area->horizontalScrollBar();
+    if (x > scroll->value() + area->viewport()->width() - 60)
+        scroll->setValue(x - area->viewport()->width() + 90);
+    else if (x < scroll->value() + 60)
+        scroll->setValue(qMax(0, x - 90));
+}
+
+void TrackTimelineWidget::setRecordingPreview(RecordingPreview preview)
+{
+    if (!preview.active || preview.trackId.isEmpty() || preview.frames < 0 || preview.startFrame < 0)
+    {
+        recording_ = {};
+        livePeaks_.clear();
+        livePendingPeak_ = 0;
+        update();
+        return;
+    }
+    if (!recording_.active || preview.trackId != recording_.trackId ||
+        preview.startFrame != recording_.startFrame || preview.frames < recording_.frames)
+    {
+        livePeaks_.clear();
+        livePendingPeak_ = 0;
+    }
+    livePendingPeak_ = qMax(livePendingPeak_, qBound(0, preview.peakPpm, 1000000));
+    if (preview.frames > 0 && (livePeaks_.isEmpty() || preview.frames > livePeaks_.back().endFrame))
+    {
+        // GUI-only bounded envelope history; compact old bins with peak preservation.
+        if (livePeaks_.size() >= 2048)
+        {
+            for (int i = 0; i < 1024; ++i)
+                livePeaks_[i] = {livePeaks_[2 * i + 1].endFrame,
+                                 qMax(livePeaks_[2 * i].peak, livePeaks_[2 * i + 1].peak)};
+            livePeaks_.resize(1024);
+        }
+        livePeaks_.append({preview.frames, livePendingPeak_ / 1000000.0f});
+        livePendingPeak_ = 0;
+    }
+    recording_ = std::move(preview);
+    followPosition(playheadGeometry().center().x());
+    update();
+}
+
+QRect TrackTimelineWidget::liveRecordingGeometry() const
+{
+    if (!recording_.active || recording_.frames <= 0)
+        return {};
+    const int root = findId(recording_.trackId);
+    for (const auto& row : rows_)
+        if (row.root == root && row.take < 0)
+            return {xAt(recording_.startFrame), row.area.top() + 24,
+                    qMax(2, xAt(recording_.startFrame + recording_.frames) - xAt(recording_.startFrame)),
+                    row.area.height() - 40};
+    return {};
+}
+
+QRect TrackTimelineWidget::playheadGeometry() const
+{
+    if (!recording_.active && playheadMs_ < 0)
+        return {};
+    const int x =
+        xAt(recording_.active ? recording_.startFrame + recording_.frames : playheadMs_ * rate_ / 1000);
+    return {x - 1, rulerGeometry().top(), 3, qMax(1, height() - footerHeight - rulerGeometry().top())};
+}
+
+void TrackTimelineWidget::drawLiveRecording(QPainter& p)
+{
+    const auto rect = liveRecordingGeometry();
+    if (!rect.isValid())
+        return;
+    p.save();
+    p.setClipRect(rect);
+    p.setBrush(QColor(48, 17, 31));
+    p.setPen(QPen(theme::record, 1.5));
+    p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6);
+    p.setPen(theme::record);
+    p.drawText(rect.adjusted(12, 5, -8, -2), Qt::AlignTop | Qt::AlignLeft, QStringLiteral("REC"));
+    const auto wave = rect.adjusted(2, 29, -2, -7);
+    qint64 previous = 0;
+    for (const auto& bin : livePeaks_)
+    {
+        const int left = xAt(recording_.startFrame + previous);
+        const int right = xAt(recording_.startFrame + bin.endFrame);
+        const int h = qRound(bin.peak * wave.height() / 2);
+        p.fillRect(QRect(left, wave.center().y() - h, qMax(1, right - left), qMax(1, h * 2)), theme::record);
+        previous = bin.endFrame;
+    }
+    p.restore();
+}
+
+void TrackTimelineWidget::showEvent(QShowEvent* event)
+{
+    LooperLaneStackWidget::showEvent(event);
+    auto* area = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
+    if (area && observedScroll_ != area)
+    {
+        if (observedScroll_)
+        {
+            observedScroll_->viewport()->removeEventFilter(this);
+            disconnect(observedScroll_->horizontalScrollBar(), nullptr, this, nullptr);
+        }
+        observedScroll_ = area;
+        area->viewport()->installEventFilter(this);
+        connect(area->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] { layoutToolbar(); });
+    }
+    layoutToolbar();
+    rebuildRows();
+}
+
+bool TrackTimelineWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (observedScroll_ && watched == observedScroll_->viewport() && event->type() == QEvent::Resize)
+    {
+        layoutToolbar();
+        rebuildRows();
+    }
+    return LooperLaneStackWidget::eventFilter(watched, event);
+}
+
+void TrackTimelineWidget::wheelEvent(QWheelEvent* event)
+{
+    auto* area = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
+    if (event->angleDelta().x() || event->pixelDelta().x())
+    {
+        if (area)
+        {
+            const int delta = event->pixelDelta().x()
+                                  ? event->pixelDelta().x()
+                                  : event->angleDelta().x() * area->horizontalScrollBar()->singleStep() / 120;
+            area->horizontalScrollBar()->setValue(area->horizontalScrollBar()->value() - delta);
+            event->accept();
+        }
+        else
+            event->ignore();
+        return;
+    }
+    event->accept();
+    if (gesture_.kind != Drag::None)
+        return;
+    const int delta = event->angleDelta().y() ? event->angleDelta().y() : event->pixelDelta().y() * 2;
+    wheelRemainder_ += delta;
+    const int steps = wheelRemainder_ / 120;
+    wheelRemainder_ %= 120;
+    if (event->phase() == Qt::ScrollEnd)
+        wheelRemainder_ = 0;
+    if (!steps)
+        return;
+    const auto source = frameAt(qRound(event->position().x()), false);
+    const int viewportX = qRound(event->position().x()) - (area ? area->horizontalScrollBar()->value() : 0);
+    const int level = qBound(0, timelineZoomLevel() + steps, 6);
+    setTimelineZoomLevel(level, area                     ? area->viewport()->width()
+                                : zoomViewportWidth_ > 0 ? zoomViewportWidth_
+                                                         : width());
+    if (area)
+    {
+        resize(qMax(minimumWidth(), area->viewport()->width()), height());
+        area->horizontalScrollBar()->setValue(xAt(source) - viewportX);
+    }
+}
+
 void TrackTimelineWidget::resizeEvent(QResizeEvent* event)
 {
     LooperLaneStackWidget::resizeEvent(event);
@@ -738,8 +1003,8 @@ void TrackTimelineWidget::drawWave(QPainter& p, int item, const QRect& rect, boo
     p.setClipRect(rect);
     const QColor sourceColor = take ? theme::nebulaPurple : laneOriginColor(lane);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(selected_ == item ? theme::playhead : theme::withAlpha(sourceColor, 140),
-                  selected_ == item ? 1.5 : 1));
+    const bool selected = selectedTracks_.contains(TrackEditController::ownerId(lane));
+    p.setPen(QPen(selected ? theme::playhead : theme::withAlpha(sourceColor, 140), selected ? 1.5 : 1));
     p.setBrush(theme::withAlpha(sourceColor, lane.muted ? 16 : 30));
     p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6);
     p.fillRect(rect.adjusted(3, 3, -3, -rect.height() + 27), theme::withAlpha(sourceColor, 22));
@@ -769,19 +1034,24 @@ void TrackTimelineWidget::drawWave(QPainter& p, int item, const QRect& rect, boo
         const int h = static_cast<int>(peak * wave.height() / 2);
         p.drawLine(x, wave.center().y() - h, x, wave.center().y() + h);
     }
-    if (!take)
+    if (!take && rect.width() >= 30)
     {
-        p.setPen(theme::warning);
-        const int in = static_cast<int>(lane.fadeInFrames / static_cast<double>(length) * rect.width()),
-                  out = static_cast<int>(lane.fadeOutFrames / static_cast<double>(length) * rect.width());
-        if (in > 0)
-            p.drawLine(rect.left() + 2, rect.bottom() - 2, rect.left() + in, rect.top() + 2);
-        if (out > 0)
-            p.drawLine(rect.right() - out, rect.top() + 2, rect.right() - 2, rect.bottom() - 2);
-        if (rect.width() > 36 && selected_ == item)
+        p.setRenderHint(QPainter::Antialiasing);
+        const auto fadeIn = fadeHandleGeometry(item, true), fadeOut = fadeHandleGeometry(item, false);
+        p.setPen(QPen(theme::accent, 1.5));
+        if (lane.fadeInFrames > 0)
+            p.drawLine(rect.bottomLeft() + QPoint(2, -2), fadeIn.center());
+        if (lane.fadeOutFrames > 0)
+            p.drawLine(fadeOut.center(), rect.bottomRight() + QPoint(-2, -2));
+        p.setBrush(theme::panelBg);
+        p.drawEllipse(fadeIn);
+        p.drawEllipse(fadeOut);
+        p.setPen(QPen(theme::textStrong, 2, Qt::SolidLine, Qt::RoundCap));
+        for (const int side : {-1, 1})
         {
-            p.fillRect(QRect(rect.left() + 5, rect.top() + 6, 8, 8), theme::warning);
-            p.fillRect(QRect(rect.right() - 13, rect.top() + 6, 8, 8), theme::warning);
+            const int x = side < 0 ? rect.left() + 5 : rect.right() - 5;
+            p.drawLine(x, rect.bottom() - 15, x, rect.bottom() - 5);
+            p.drawLine(x, rect.bottom() - 5, x - side * 10, rect.bottom() - 5);
         }
     }
     p.restore();
@@ -829,7 +1099,7 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     }
     for (const auto& row : rows_)
     {
-        const bool selected = rootFor(selected_) == row.root;
+        const bool selected = selectedTracks_.contains(laneViews()[row.root].lane.id);
         p.setPen(QPen(selected ? theme::withAlpha(theme::nebulaPurple, 145) : theme::border));
         p.setBrush(selected ? QColor(27, 21, 31) : theme::panelBg);
         p.drawRoundedRect(QRect(6, row.area.top() + 6, header - 12, row.area.height() - 12), 7, 7);
@@ -990,13 +1260,7 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
             }
         }
     }
-    if (selection_.valid())
-    {
-        p.fillRect(QRect(xAt(selection_.start), top, qMax(1, xAt(selection_.end) - xAt(selection_.start)),
-                         height() - top - footerHeight),
-                   theme::withAlpha(theme::nebulaPurple, 42));
-    }
-    if ((gesture_.kind == Drag::Selection || gesture_.kind == Drag::Comp) && gesture_.range.valid())
+    if (gesture_.kind == Drag::Comp && gesture_.range.valid())
     {
         p.fillRect(QRect(xAt(gesture_.range.start), top,
                          qMax(1, xAt(gesture_.range.end) - xAt(gesture_.range.start)),
@@ -1004,20 +1268,38 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
                    theme::withAlpha(theme::accent, 40));
     }
     if (gesture_.kind == Drag::Move && gesture_.range.valid())
-        for (const auto& row : rows_)
-            if (row.take < 0 && row.root == gesture_.target)
+    {
+        const auto preview = [&](QRect rect)
+        {
+            p.fillRect(rect, theme::withAlpha(theme::accent, 70));
+            p.setPen(QPen(theme::accent, 2, Qt::DashLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(rect);
+        };
+        if (multiSelection_ && selectedTracks_.size() > 1)
+        {
+            const auto delta = gesture_.range.start - gesture_.original.startFrame;
+            for (int i = 0; i < laneViews().size(); ++i)
             {
-                const QRect preview(xAt(gesture_.range.start), row.area.top() + 24,
-                                    qMax(2, xAt(gesture_.range.end) - xAt(gesture_.range.start)),
-                                    row.area.height() - 40);
-                p.fillRect(preview, theme::withAlpha(theme::accent, 70));
-                p.setPen(QPen(theme::accent, 2, Qt::DashLine));
-                p.drawRect(preview);
+                const auto& lane = laneViews()[i].lane;
+                if (lane.itemKind != TrackItemKind::Take && !lane.assetHash.isEmpty() &&
+                    selectedTracks_.contains(TrackEditController::ownerId(lane)))
+                    preview(
+                        clipGeometry(i).translated(xAt(lane.startFrame + delta) - xAt(lane.startFrame), 0));
             }
-    if (playheadMs_ >= 0)
+        }
+        else
+            for (const auto& row : rows_)
+                if (row.take < 0 && row.root == gesture_.target)
+                    preview({xAt(gesture_.range.start), row.area.top() + 24,
+                             qMax(2, xAt(gesture_.range.end) - xAt(gesture_.range.start)),
+                             row.area.height() - 40});
+    }
+    drawLiveRecording(p);
+    if (const auto marker = playheadGeometry(); marker.isValid())
     {
         p.setPen(QPen(theme::playhead, 2));
-        const int x = xAt(playheadMs_ * rate_ / 1000);
+        const int x = marker.center().x();
         p.drawLine(x, rulerGeometry().top(), x, height() - footerHeight);
     }
     if (queuedMs_ >= 0)
@@ -1047,14 +1329,12 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     p.setFont(uiFont);
     p.setPen(theme::textMuted);
     const QRect tip(header + 10, height() - footerHeight, width() - header - 22, footerHeight);
-    p.drawText(
-        tip, Qt::AlignVCenter,
-        p.fontMetrics().elidedText(
-            protected_
-                ? QStringLiteral("Editing and seeking protected while recording")
-                : QStringLiteral(
-                      "Alt: bypass snap \u00b7 Right-click: WAV / track actions \u00b7 Esc: cancel drag"),
-            Qt::ElideRight, tip.width()));
+    p.drawText(tip, Qt::AlignVCenter,
+               p.fontMetrics().elidedText(
+                   protected_ ? QStringLiteral("Editing and seeking protected while recording")
+                              : QStringLiteral("Ctrl-click: select tracks \u00b7 Wheel: zoom \u00b7 Alt: "
+                                               "bypass snap \u00b7 Esc: cancel"),
+                   Qt::ElideRight, tip.width()));
 }
 
 void TrackTimelineWidget::commit(bool changed)
@@ -1087,17 +1367,12 @@ void TrackTimelineWidget::action(const QString& name)
     }
     if (protected_ || !editor_)
         return;
-    if (name == "select" || name == "split" || name == "range" || name == "comp")
+    if (name == "select" || name == "split" || name == "comp")
     {
-        tool_ = name == "select"  ? Tool::Select
-                : name == "split" ? Tool::Split
-                : name == "range" ? Tool::Range
-                                  : Tool::Comp;
+        tool_ = name == "select" ? Tool::Select : name == "split" ? Tool::Split : Tool::Comp;
         for (int i = 0; i < tools_.size(); ++i)
             tools_[i]->setChecked(i == static_cast<int>(tool_));
-        setCursor(tool_ == Tool::Select  ? Qt::ArrowCursor
-                  : tool_ == Tool::Range ? Qt::IBeamCursor
-                                         : Qt::CrossCursor);
+        setCursor(tool_ == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
         return;
     }
     if (name == "undo")
@@ -1127,8 +1402,24 @@ void TrackTimelineWidget::action(const QString& name)
         commit(editor_->duplicateTimeline(bank_, extent()));
         return;
     }
+    if (multiSelection_ && selectedTracks_.isEmpty())
+        return;
     if (selected_ < 0 || selected_ >= laneViews().size() || laneViews()[selected_].transfer.pending())
         return;
+    if (multiSelection_ && !selectedTracks_.isEmpty() &&
+        (name == "copy" || name == "duplicate" || name == "delete"))
+    {
+        for (const auto& view : laneViews())
+            if (selectedTracks_.contains(TrackEditController::ownerId(view.lane)) && view.transfer.pending())
+                return;
+        if (name == "copy")
+            editor_->copyTracks(bank_, selectedTracks_);
+        else
+            commit(editor_->editTracks(bank_, selectedTracks_,
+                                       name == "delete" ? TrackEditController::GroupEdit::RemoveWavs
+                                                        : TrackEditController::GroupEdit::Duplicate));
+        return;
+    }
     if (name == "copy")
     {
         editor_->copy(bank_, selected_,
@@ -1166,7 +1457,7 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         if (loopGeometry().contains(pos) && !protected_)
         {
             QMenu loopMenu(this);
-            auto* selected = loopMenu.addAction(QStringLiteral("Set loop from selected passage"));
+            auto* selected = loopMenu.addAction(QStringLiteral("Set loop from selected tracks"));
             selected->setEnabled(selection_.valid());
             auto* whole = loopMenu.addAction(QStringLiteral("Set loop to whole timeline"));
             auto* clear = loopMenu.addAction(QStringLiteral("Clear loop passage"));
@@ -1243,9 +1534,18 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         gesture_ = {};
         return;
     }
+    if (e->modifiers() & Qt::ControlModifier)
+    {
+        selectTrack(r.root, true);
+        gesture_ = {};
+        if (onSelected)
+            onSelected(selected_);
+        update();
+        return;
+    }
     if (pos.x() < header)
     {
-        selected_ = r.root;
+        selectTrack(r.root, false);
         if (onSelected)
             onSelected(selected_);
         if (r.take < 0)
@@ -1300,18 +1600,14 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         gesture_.range = {gesture_.frame, gesture_.frame + 1};
         return;
     }
-    if (tool_ == Tool::Range)
-    {
-        gesture_.kind = Drag::Selection;
-        gesture_.range = {gesture_.frame, gesture_.frame + 1};
-        return;
-    }
     for (int i = laneViews().size() - 1; i >= 0; --i)
     {
         const auto& lane = laneViews()[i].lane;
         if (lane.itemKind == TrackItemKind::Take || lane.assetHash.isEmpty() ||
             !clipGeometry(i).contains(pos))
             continue;
+        if (!multiSelection_ || !selectedTracks_.contains(laneViews()[r.root].lane.id))
+            selectTrack(i, false);
         selected_ = i;
         if (onSelected)
             onSelected(i);
@@ -1324,20 +1620,20 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
             commit(editor_ && editor_->split(bank_, i, frameAt(pos.x(), true)));
             return;
         }
+        if (multiSelection_)
+            for (const auto& view : laneViews())
+                if (selectedTracks_.contains(TrackEditController::ownerId(view.lane)) &&
+                    view.transfer.pending())
+                {
+                    gesture_ = {};
+                    return;
+                }
         gesture_.item = i;
         gesture_.target = r.root;
         gesture_.targetId = laneViews()[r.root].lane.id;
         gesture_.original = lane;
         const auto rect = clipGeometry(i);
-        gesture_.kind = Drag::Move;
-        if (pos.y() < rect.top() + 13 && pos.x() < rect.left() + 14)
-            gesture_.kind = Drag::FadeIn;
-        else if (pos.y() < rect.top() + 13 && pos.x() > rect.right() - 14)
-            gesture_.kind = Drag::FadeOut;
-        else if (pos.x() < rect.left() + 8)
-            gesture_.kind = Drag::Left;
-        else if (pos.x() > rect.right() - 8)
-            gesture_.kind = Drag::Right;
+        gesture_.kind = clipDragAt(i, pos);
         update();
         return;
     }
@@ -1348,13 +1644,19 @@ void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
     const auto pos = e->position().toPoint();
     if (gesture_.kind == Drag::None)
     {
-        QString tip = loopGeometry().contains(pos)
-                          ? QStringLiteral("Drag the loop passage or its ends; right-click to clear it")
-                      : rulerGeometry().contains(pos)
-                          ? QStringLiteral("Click to seek; the teal dot follows metronome beats")
-                      : pos.x() >= header
-                          ? QStringLiteral("Clip edges trim; upper corners fade; right-click for WAV actions")
-                          : QString();
+        QString tip;
+        setCursor(tool_ == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
+        if (!protected_ && tool_ == Tool::Select)
+            for (int i = laneViews().size() - 1; i >= 0; --i)
+                if (laneViews()[i].lane.itemKind != TrackItemKind::Take &&
+                    !laneViews()[i].lane.assetHash.isEmpty() && clipGeometry(i).contains(pos))
+                {
+                    const auto drag = clipDragAt(i, pos);
+                    setCursor(drag == Drag::Left || drag == Drag::Right       ? Qt::SizeHorCursor
+                              : drag == Drag::FadeIn || drag == Drag::FadeOut ? Qt::SizeFDiagCursor
+                                                                              : Qt::OpenHandCursor);
+                    break;
+                }
         const int row = rowAt(pos.y());
         if (row >= 0 && rows_[row].take < 0)
         {
@@ -1367,6 +1669,8 @@ void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
                 tip = QStringLiteral("WAV options");
         }
         setToolTip(tip);
+        if (tip.isEmpty())
+            QToolTip::hideText();
         return;
     }
     const qint64 frame = frameAt(pos.x(), true), delta = frame - gesture_.frame;
@@ -1381,7 +1685,7 @@ void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
     }
     else if (gesture_.kind == Drag::LoopNew)
         loop_ = {qMin(frame, gesture_.frame), qMax(frame, gesture_.frame)};
-    else if (gesture_.kind == Drag::Selection || gesture_.kind == Drag::Comp)
+    else if (gesture_.kind == Drag::Comp)
         gesture_.range = {qMin(frame, gesture_.frame), qMax(frame, gesture_.frame)};
     else
     {
@@ -1418,12 +1722,6 @@ void TrackTimelineWidget::mouseReleaseEvent(QMouseEvent* e)
         update();
         return;
     }
-    if (gesture.kind == Drag::Selection)
-    {
-        selection_ = gesture.range;
-        update();
-        return;
-    }
     if (gesture.kind == Drag::Comp)
     {
         commit(editor_->comp(bank_, gesture.item, gesture.range));
@@ -1438,7 +1736,9 @@ void TrackTimelineWidget::mouseReleaseEvent(QMouseEvent* e)
     const auto delta = frame - gesture.frame;
     const auto first = TrackEditController::sourceStart(l),
                last = first + TrackEditController::endFrame(l) - l.startFrame;
-    if (gesture.kind == Drag::Move)
+    if (gesture.kind == Drag::Move && multiSelection_ && selectedTracks_.size() > 1)
+        commit(editor_->editTracks(bank_, selectedTracks_, TrackEditController::GroupEdit::Move, delta));
+    else if (gesture.kind == Drag::Move)
         commit(editor_->move(bank_, gesture.item, gesture.target, qMax<qint64>(0, l.startFrame + delta)));
     else if (gesture.kind == Drag::Left)
     {
@@ -1484,8 +1784,6 @@ void TrackTimelineWidget::keyPressEvent(QKeyEvent* e)
         action("select");
     else if (e->key() == Qt::Key_S)
         action("split");
-    else if (e->key() == Qt::Key_R)
-        action("range");
     else if (e->key() == Qt::Key_C)
         action("comp");
     else if (e->key() == Qt::Key_F)
@@ -1544,7 +1842,7 @@ void TrackTimelineWidget::menu(int item, const QPoint& point)
     item = findId(id);
     if (item < 0 || protected_ || laneViews()[item].transfer.pending())
         return;
-    selected_ = item;
+    selectTrack(item, false);
     if (onSelected)
         onSelected(item);
     if (chosen == remove)

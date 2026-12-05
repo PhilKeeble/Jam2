@@ -578,6 +578,7 @@ bool TrackRecordingWorkflow::stopPrepared(
     if (!submit(stop)) {
         return false;
     }
+    manual_seek_valid_ = false;
     cancelPreparedAttach();
     jam2::EngineCommand transport;
     transport.type = jam2::EngineCommandType::ScheduleTransport;
@@ -740,7 +741,8 @@ void TrackRecordingWorkflow::consumeSnapshot(
         observed_transport_revision_ = snapshot.transport_revision;
         if ((snapshot.transport_action == jam2::EngineTransportAction::TrackRestart &&
              snapshot.transport_target_frame != manual_seek_engine_) ||
-            snapshot.transport_action == jam2::EngineTransportAction::RecordStart) manual_seek_valid_ = false;
+            snapshot.transport_action == jam2::EngineTransportAction::RecordStart ||
+            snapshot.transport_action == jam2::EngineTransportAction::TrackStop) manual_seek_valid_ = false;
         if (snapshot.transport_pending &&
             (snapshot.transport_action == jam2::EngineTransportAction::TrackRestart ||
              snapshot.transport_action == jam2::EngineTransportAction::TrackPlay)) {

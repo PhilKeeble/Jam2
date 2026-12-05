@@ -38,6 +38,8 @@ std::vector<std::int16_t> trim_loopback_silence_pcm16(
 }
 
 struct GuiLoopbackOptions {
+    // Capture-worker preview: target-rate frames and actual PCM peak.
+    std::function<void(std::uint64_t, int)> onPreview;
     QString source = QStringLiteral("default");
     QString outputPath;
     int targetSampleRate = 0;
@@ -123,6 +125,8 @@ struct GuiLoopbackCaptureResult {
 
 class GuiLoopbackRecorder {
 public:
+    struct Preview { std::uint64_t frames = 0; int peakPpm = 0; };
+    Preview consumePreview() noexcept;
     using FinishedCallback = std::function<void(
         bool ok,
         const QString& outputPath,
@@ -147,6 +151,8 @@ public:
     static QStringList listSources(QString* error = nullptr);
 
 private:
+    std::atomic<std::uint64_t> previewFrames_{0};
+    std::atomic<int> previewPeakPpm_{0};
     void run(GuiLoopbackOptions options, FinishedCallback finished) noexcept;
 
     std::atomic<bool> stopRequested_{false};

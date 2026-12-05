@@ -605,6 +605,8 @@ bool GuiLoopbackRecorder::start(const GuiLoopbackOptions& options, FinishedCallb
         thread_.join();
     }
     stopRequested_.store(false, std::memory_order_release);
+    previewFrames_.store(0, std::memory_order_relaxed);
+    previewPeakPpm_.store(0, std::memory_order_relaxed);
     running_.store(true, std::memory_order_release);
     thread_ = std::thread([this, options, finished = std::move(finished)] { run(options, finished); });
     return true;
@@ -613,6 +615,12 @@ bool GuiLoopbackRecorder::start(const GuiLoopbackOptions& options, FinishedCallb
 void GuiLoopbackRecorder::stop()
 {
     stopRequested_.store(true, std::memory_order_release);
+}
+
+GuiLoopbackRecorder::Preview GuiLoopbackRecorder::consumePreview() noexcept
+{
+    const int peak = previewPeakPpm_.exchange(0, std::memory_order_acq_rel);
+    return {previewFrames_.load(std::memory_order_acquire), peak};
 }
 
 QStringList GuiLoopbackRecorder::listSources(QString* error)
@@ -652,6 +660,12 @@ void GuiLoopbackRecorder::run(GuiLoopbackOptions options, FinishedCallback finis
     QString error;
     QString diagnostics;
     try {
+        options.onPreview = [this](std::uint64_t frames, int peak) {
+            int previous = previewPeakPpm_.load(std::memory_order_relaxed);
+            while (previous < peak && !previewPeakPpm_.compare_exchange_weak(previous, peak,
+                std::memory_order_relaxed)) {}
+            previewFrames_.store(frames, std::memory_order_release);
+        };
         if (captureBackend_) {
             GuiLoopbackCaptureResult result =
                 captureBackend_(options, stopRequested_);
@@ -784,6 +798,7 @@ void GuiLoopbackRecorder::run(GuiLoopbackOptions options, FinishedCallback finis
                 maximumActiveChannels =
                     std::max(maximumActiveChannels, activeChannels);
             }
+            double packetPeak = 0;
             for (UINT32 frame = 0; frame < framesToWrite && !capture.reachedDuration(); ++frame) {
                 double mono = 0.0;
                 if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0 &&
@@ -805,7 +820,10 @@ void GuiLoopbackRecorder::run(GuiLoopbackOptions options, FinishedCallback finis
                     mono /= static_cast<double>(activeChannels);
                 }
                 capture.push(jam2::gui::normalized_to_pcm16(mono));
+                packetPeak = std::max(packetPeak, std::abs(mono));
             }
+            options.onPreview(capture.recordedFrames() * options.targetSampleRate / sampleRate,
+                static_cast<int>(std::min(1.0, packetPeak) * 1000000));
             checkHr(captureClient->ReleaseBuffer(framesAvailable), "failed to release WASAPI capture buffer");
         }
         checkHr(audioClient->Stop(), "failed to stop WASAPI loopback capture");

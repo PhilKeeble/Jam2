@@ -5,6 +5,8 @@
 #include <QToolButton>
 #include <QSlider>
 #include <QLabel>
+#include <QPointer>
+#include <QScrollArea>
 
 // The established virtual controls and lane presentation feed remain usable by
 // automation; the visible workspace groups source items into tracks and takes.
@@ -62,6 +64,28 @@ public:
     QRect takeGeometry(int item) const;
     QRect beatMarkerGeometry() const;
     void setGridLockEnabled(bool enabled);
+    struct RecordingPreview
+    {
+        QString trackId;
+        qint64 startFrame = 0, frames = 0;
+        int peakPpm = 0;
+        bool active = false;
+    };
+    void setRecordingPreview(RecordingPreview preview);
+    QRect liveRecordingGeometry() const;
+    QRect playheadGeometry() const;
+    int livePeakCount() const
+    {
+        return livePeaks_.size();
+    }
+    const RecordingPreview& recordingPreview() const
+    {
+        return recording_;
+    }
+    QSet<QString> selectedTrackIds() const
+    {
+        return selectedTracks_;
+    }
     enum class HeaderAction
     {
         Arm,
@@ -87,13 +111,15 @@ protected:
     void dragEnterEvent(QDragEnterEvent*) override;
     void dragMoveEvent(QDragMoveEvent*) override;
     void dropEvent(QDropEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+    void showEvent(QShowEvent*) override;
+    bool eventFilter(QObject*, QEvent*) override;
 
 private:
     enum class Tool
     {
         Select,
         Split,
-        Range,
         Comp
     };
     enum class Drag
@@ -108,7 +134,6 @@ private:
         LoopRight,
         LoopMove,
         LoopNew,
-        Selection,
         Comp
     };
     struct Row
@@ -148,6 +173,18 @@ private:
     QVector<QToolButton*> tools_;
     QVector<Row> rows_;
     QSet<QString> expanded_;
+    QSet<QString> selectedTracks_;
+    bool multiSelection_ = false;
+    struct LivePeak
+    {
+        qint64 endFrame = 0;
+        float peak = 0;
+    };
+    RecordingPreview recording_;
+    QVector<LivePeak> livePeaks_;
+    int livePendingPeak_ = 0;
+    int wheelRemainder_ = 0;
+    QPointer<QScrollArea> observedScroll_;
     QMap<QString, QString> remote_;
     int bank_ = 0, selected_ = -1, armed_ = -1, rate_ = 48000, beats_ = 4, pulses_ = 1;
     qint64 minimumFrames_ = 1, liveEnd_ = 0, playheadMs_ = -1, queuedMs_ = -1;
@@ -178,4 +215,10 @@ private:
     void action(const QString&);
     void menu(int item, const QPoint&);
     void drawWave(QPainter&, int, const QRect&, bool);
+    void selectTrack(int item, bool toggle);
+    void updateSelectionSpan();
+    QRect fadeHandleGeometry(int item, bool in) const;
+    Drag clipDragAt(int item, QPoint pos) const;
+    void followPosition(int x);
+    void drawLiveRecording(QPainter&);
 };

@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <algorithm>
+#include <limits>
 
 namespace
 {
@@ -389,6 +390,9 @@ bool TrackEditController::paste(int bank, int target, qint64 frame)
     if (!validIndex(project_, bank, target) || frame < 0 || clipboard_.isEmpty())
         return false;
     const auto targetId = ownerId(project_.banks()[bank].lanes[target]);
+    QSet<QString> owners;
+    for (const auto& clip : clipboard_)
+        owners.insert(ownerId(clip));
     return change(bank, QStringLiteral("Paste clips"),
                   [&](auto& lanes)
                   {
@@ -397,7 +401,7 @@ bool TrackEditController::paste(int bank, int target, qint64 frame)
             const auto originalOwner = ownerId(l);
             l.id = freshId();
             l.itemKind = TrackItemKind::Clip;
-            l.trackId = clipboard_.size() == 1 ? targetId : originalOwner;
+            l.trackId = owners.size() == 1 ? targetId : originalOwner;
             if (findItem(lanes, l.trackId) < 0)
                 l.trackId = targetId;
             l.startFrame += frame;
@@ -414,6 +418,107 @@ bool TrackEditController::duplicate(int bank, int item)
     const auto end = endFrame(project_.banks()[bank].lanes[item]);
     return copy(bank, item) && paste(bank, item, end);
 }
+bool TrackEditController::copyTracks(int bank, const QSet<QString>& tracks)
+{
+    if (bank < 0 || bank >= project_.banks().size() || tracks.isEmpty())
+        return false;
+    const auto& lanes = project_.banks()[bank].lanes;
+    for (const auto& id : tracks)
+    {
+        const int row = findItem(lanes, id);
+        if (row < 0 || lanes[row].itemKind != TrackItemKind::Track)
+            return false;
+    }
+    QVector<LooperLane> copied;
+    qint64 first = (std::numeric_limits<qint64>::max)();
+    for (const auto& lane : lanes)
+        if (tracks.contains(ownerId(lane)) && lane.itemKind != TrackItemKind::Take &&
+            !lane.assetHash.isEmpty())
+        {
+            copied.append(lane);
+            first = qMin(first, lane.startFrame);
+        }
+    if (copied.isEmpty())
+        return false;
+    for (auto& lane : copied)
+    {
+        const auto end = endFrame(lane);
+        lane.startFrame -= first;
+        lane.stopFrame = end - first;
+    }
+    clipboard_ = std::move(copied);
+    return true;
+}
+
+bool TrackEditController::editTracks(int bank, const QSet<QString>& tracks, GroupEdit edit, qint64 delta)
+{
+    return change(bank,
+                  edit == GroupEdit::Move        ? QStringLiteral("Move selected tracks")
+                  : edit == GroupEdit::Duplicate ? QStringLiteral("Duplicate selected tracks")
+                                                 : QStringLiteral("Remove selected WAVs"),
+                  [&](auto& lanes)
+                  {
+        if (tracks.isEmpty())
+            return false;
+        for (const auto& id : tracks)
+        {
+            const int row = findItem(lanes, id);
+            if (row < 0 || lanes[row].itemKind != TrackItemKind::Track)
+                return false;
+        }
+        const auto chosen = [&](const LooperLane& lane)
+        {
+            return tracks.contains(ownerId(lane)) && lane.itemKind != TrackItemKind::Take &&
+                   !lane.assetHash.isEmpty();
+        };
+        qint64 first = (std::numeric_limits<qint64>::max)(), last = 0;
+        for (const auto& lane : lanes)
+            if (chosen(lane))
+            {
+                first = qMin(first, lane.startFrame);
+                last = qMax(last, endFrame(lane));
+            }
+        if (last <= first)
+            return false;
+        if (edit == GroupEdit::Duplicate)
+            delta = last - first;
+        if (edit == GroupEdit::Move && delta < -first)
+            return false;
+        const auto originals = lanes;
+        for (const auto& lane : originals)
+            if (chosen(lane))
+            {
+                if (edit != GroupEdit::RemoveWavs && delta > 0 &&
+                    endFrame(lane) > (std::numeric_limits<qint64>::max)() - delta)
+                    return false;
+                const int row = findItem(lanes, lane.id);
+                if (edit == GroupEdit::RemoveWavs)
+                {
+                    if (lane.itemKind == TrackItemKind::Track)
+                        emptyAsset(lanes[row]);
+                    else
+                        lanes.removeAt(row);
+                }
+                else
+                {
+                    auto updated = lane;
+                    updated.startFrame += delta;
+                    updated.stopFrame = endFrame(lane) + delta;
+                    if (edit == GroupEdit::Duplicate)
+                    {
+                        updated.trackId = ownerId(lane);
+                        updated.itemKind = TrackItemKind::Clip;
+                        updated.id = freshId();
+                        lanes.append(updated);
+                    }
+                    else
+                        lanes[row] = updated;
+                }
+            }
+        return true;
+    });
+}
+
 bool TrackEditController::duplicateTimeline(int bank, qint64 duration)
 {
     if (bank < 0 || bank >= project_.banks().size() || duration <= 0)

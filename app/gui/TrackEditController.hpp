@@ -2,6 +2,7 @@
 #include "LooperProject.hpp"
 #include <functional>
 #include <optional>
+#include <QSet>
 
 struct TrackFrameRange
 {
@@ -54,6 +55,14 @@ public:
     bool paste(int bank, int targetTrack, qint64 frame);
     bool duplicate(int bank, int item);
     bool duplicateTimeline(int bank, qint64 duration);
+    enum class GroupEdit
+    {
+        Move,
+        Duplicate,
+        RemoveWavs
+    };
+    bool editTracks(int bank, const QSet<QString>& tracks, GroupEdit edit, qint64 delta = 0);
+    bool copyTracks(int bank, const QSet<QString>& tracks);
     bool comp(int bank, int take, TrackFrameRange range);
     bool addTrack(int bank, LooperLane track);
     bool replaceAsset(int bank, int item, LooperLane asset);

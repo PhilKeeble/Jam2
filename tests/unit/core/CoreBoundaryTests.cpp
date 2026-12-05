@@ -319,6 +319,16 @@ void testPreparedAndRecorderBoundaries()
         std::string error;
         expect(recorder.arm("boundary-take", takePath, 48000, error) && recorder.armed(),
             "armed track-take recorder publishes callback-side activity");
+        expect(recorder.consume_gui_peak_ppm() == 0 && recorder.start_at(100, error), "new take clears GUI envelope");
+        std::array<std::int32_t, 64> captured{};
+        captured.fill(-1073741824);
+        recorder.record(100, captured);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (recorder.snapshot().frames_written < captured.size() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        expect(recorder.snapshot().frames_written == captured.size() && recorder.consume_gui_peak_ppm() == 500000,
+            "writer publishes peaks from the actual captured PCM without a device or GUI");
+        expect(recorder.consume_gui_peak_ppm() == 0, "GUI recording peak resets per interval");
         recorder.cancel();
         expect(!recorder.armed(),
             "canceled track-take recorder clears callback-side activity");

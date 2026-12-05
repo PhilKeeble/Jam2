@@ -2843,6 +2843,9 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_edit_undo_steps"), trackWorkspace_.trackEditor.undoCount()},
         {QStringLiteral("track_edit_redo_steps"), trackWorkspace_.trackEditor.redoCount()},
         {QStringLiteral("track_edit_history_limit"), TrackEditController::historyLimit()},
+        {QStringLiteral("track_live_recording_frames"), looperStack_ ? looperStack_->recordingPreview().frames : 0},
+        {QStringLiteral("track_live_recording_peak_bins"), looperStack_ ? looperStack_->livePeakCount() : 0},
+        {QStringLiteral("track_live_recording_active"), looperStack_ && looperStack_->recordingPreview().active},
         {QStringLiteral("track_seek_pending_source_ms"), trackWorkspace_.trackSeek.pending().sourceMs},
         {QStringLiteral("track_seek_pending_target_beat"), QString::number(trackWorkspace_.trackSeek.pending().targetBeat)},
         {QStringLiteral("track_seek_pending_target_frame"), QString::number(trackWorkspace_.trackSeek.pending().targetFrame)},
@@ -3902,6 +3905,23 @@ void MainWindow::handleEngineSnapshot(const jam2::EngineSnapshot& snapshot)
     }
 
     const jam2::EngineGuiPeakSnapshot peaks = jam2_.consumeGuiPeaks();
+    if (looperStack_) {
+        TrackTimelineWidget::RecordingPreview preview;
+        const int lane = trackRecordingWorkflow_.armedLane();
+        const bool viewed = trackRecordingWorkflow_.armedBank() == viewedBankIndex_ &&
+            viewedBankIndex_ >= 0 && viewedBankIndex_ < looperProject_.banks().size() &&
+            lane >= 0 && lane < looperProject_.banks()[viewedBankIndex_].lanes.size();
+        const auto loopback = loopbackRecorder_.consumePreview();
+        if (viewed) {
+            preview.trackId = looperProject_.banks()[viewedBankIndex_].lanes[lane].id;
+            preview.startFrame = trackWorkspace_.punchRecordingRange ? trackWorkspace_.punchRecordingRange->start : 0;
+            const bool input = trackRecordingWorkflow_.inputTakeActive();
+            preview.frames = static_cast<qint64>(input ? snapshot.track_take.frames_queued : loopback.frames);
+            preview.peakPpm = input ? peaks.recording_peak_ppm : loopback.peakPpm;
+            preview.active = preview.frames > 0 && (input || loopbackRecorder_.isRunning());
+        }
+        looperStack_->setRecordingPreview(std::move(preview));
+    }
     if (performanceHome_) {
         performanceHome_->setAudioPeaks(peaks);
         performanceHome_->setTunerSnapshot(snapshot.pitch);
@@ -11785,6 +11805,7 @@ void MainWindow::stopTrack(std::uint64_t targetFrame)
         return;
     }
     trackController_.requestPlayback(false);
+    trackWorkspace_.trackSeek.reset();
     updateTrackPlaybackPresentation();
     if (jamSyncPolicy_.globalPlayback && sessionController_.isServer()) {
         publishStoppedTrackStateWhenApplied_ = true;
@@ -15718,22 +15739,6 @@ void MainWindow::updatePlaybackGrid()
             gridPositionMs = loopbackRecordingPreviewClock_.elapsed();
         }
         const auto viewedPattern = bankMetronomePattern(viewedBankIndex_);
-        qint64 recordingPreviewFrames = 0;
-        if (trackRecordingWorkflow_.inputTakeActive() &&
-            trackRecordingWorkflow_.armedBank() == viewedBankIndex_) {
-            const double recordedBeats = static_cast<double>(visualAbsoluteBeat) +
-                qBound(0.0, beatPhase, 0.999999);
-            recordingPreviewFrames = static_cast<qint64>(std::llround(
-                recordedBeats * qMax(1, activeTrackSampleRate()) * 60.0 /
-                (qMax(1, viewedPattern.bpm) *
-                 qMax(1, viewedPattern.tempo_pulse_units))));
-        } else if (loopbackRecorder_.isRunning() &&
-                   trackRecordingWorkflow_.armedBank() == viewedBankIndex_ &&
-                   loopbackRecordingPreviewClock_.isValid()) {
-            recordingPreviewFrames = loopbackRecordingPreviewClock_.elapsed() *
-                static_cast<qint64>(qMax(1, activeTrackSampleRate())) / 1000;
-        }
-        looperStack_->setLiveRecordingEndFrame(recordingPreviewFrames);
         looperStack_->setGridPosition(
             gridPositionMs,
             editorMarkerRunning && viewedBankIndex_ == liveBank,
