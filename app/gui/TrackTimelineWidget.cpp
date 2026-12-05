@@ -355,7 +355,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         button->setFixedSize(48, 48);
         button->setCheckable(check);
         button->setStyleSheet(QStringLiteral(
-            "QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;padding:0;}"
+            "QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;}"
             "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
             "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
             "QToolButton:focus{border-color:#e8a44a;}"
@@ -478,7 +478,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     recordButton_->setStyleSheet(QStringLiteral(
         "QToolButton{background:#38202b;color:#fff1f5;border:2px solid #e64c7e;border-radius:6px;font:bold "
         "13px "
-        "'Bahnschrift';padding:0;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
+        "'Bahnschrift';padding:2px;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
         "733046;}QToolButton:disabled{color:#81767b;border-color:#4a3841;background:#201b20;}"));
     group(QStringLiteral("SHARE / EXPORT"));
     auto* exportButton = add("Export", QStringLiteral("Export track audio"), "export");

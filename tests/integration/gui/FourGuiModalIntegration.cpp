@@ -307,6 +307,20 @@ void requireUnobscured(const QJsonObject& state, const QString& context)
     }
 }
 
+void requireToolbarButtonUnobscured(const QJsonObject& state, const QString& context)
+{
+    // Icon tools deliberately keep a fixed hit target. Their text-oriented
+    // minimumSizeHint includes inherited theme padding and is not their layout size.
+    const auto bounds = state.value(QStringLiteral("bounds")).toObject();
+    if (!state.value(QStringLiteral("visible")).toBool() ||
+        !state.value(QStringLiteral("unobscured")).toBool() ||
+        bounds.value(QStringLiteral("width")).toInt() < 48 ||
+        bounds.value(QStringLiteral("height")).toInt() < 48) {
+        fail(QStringLiteral("%1 toolbar button was hidden, covered, or too small: %2").arg(context,
+            QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact))));
+    }
+}
+
 void requireTrackToolsUnobscured(AutomationProcess& process, const QString& prefix,
     bool listeningOpen, bool sharingOpen)
 {
@@ -322,7 +336,7 @@ void requireTrackToolsUnobscured(AutomationProcess& process, const QString& pref
     (void)sharingOpen;
     {
         for (const char* id : {"looper.share-now", "looper.export"}) {
-            requireUnobscured(controlState(snapshot, QString::fromLatin1(id)), prefix + id);
+            requireToolbarButtonUnobscured(controlState(snapshot, QString::fromLatin1(id)), prefix + id);
         }
     }
 }
@@ -1365,7 +1379,10 @@ bool exerciseLoopbackSharing(
             for (const auto* id : {"looper.export", "looper.share-now", "looper.recording.count-in",
                      "looper.recording.count-in-metronome", "looper.recording.keep-metronome",
                      "looper.recording.manual-stop", "looper.recording.duration"}) {
-                requireUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
+                if (QString::fromLatin1(id) == QStringLiteral("looper.recording.duration"))
+                    requireUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
+                else
+                    requireToolbarButtonUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
             }
             if (!invokeAndReceive(peer, prefix + "no-count-in", "looper.recording.count-in", "set-checked", false)) return false;
             const auto noCount = snapshotAll(peer, prefix + "no-count-state");
