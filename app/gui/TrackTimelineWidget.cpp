@@ -1,5 +1,7 @@
 #include "TrackTimelineWidget.hpp"
+#include "GuiPresentation.hpp"
 #include <QHBoxLayout>
+#include <QVBoxLayout>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
@@ -14,15 +16,17 @@
 
 namespace
 {
-constexpr int header = 264, top = 106, trackHeight = 94, takeHeight = 52;
+constexpr int header = 300, trackHeight = 148, takeHeight = 72, footerHeight = 52;
 QIcon editIcon(const QString& action)
 {
-    QPixmap bitmap(32, 32);
+    QPixmap bitmap(96, 96);
+    bitmap.setDevicePixelRatio(2);
     bitmap.fill(Qt::transparent);
     QPainter p(&bitmap);
     p.setRenderHint(QPainter::Antialiasing);
+    p.translate(4, 4);
+    p.scale(2, 2);
     p.setPen(QPen(theme::text, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.translate(6, 6);
     if (action == "undo" || action == "redo")
     {
         if (action == "redo")
@@ -131,61 +135,76 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     setObjectName(QStringLiteral("TrackTimeline"));
     setFocusPolicy(Qt::StrongFocus);
     toolbar_ = new QWidget(this);
-    auto* layout = new QHBoxLayout(toolbar_);
-    layout->setContentsMargins(6, 3, 6, 3);
-    layout->setSpacing(3);
+    QHBoxLayout* groupLayout = nullptr;
+    const auto group = [&](const QString& caption)
+    {
+        auto* container = new QWidget(toolbar_);
+        auto* column = new QVBoxLayout(container);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(3);
+        groupLayout = new QHBoxLayout;
+        groupLayout->setSpacing(4);
+        column->addLayout(groupLayout);
+        auto* label = new QLabel(caption, container);
+        label->setAlignment(Qt::AlignCenter);
+        label->setStyleSheet(QStringLiteral("color:#9ca9ab;font:12px 'Bahnschrift';"));
+        column->addWidget(label);
+        toolbarGroups_.append(container);
+    };
     const auto add = [&](const QString& text, const QString& tip, const QString& id, bool check = false)
     {
-        auto* button = new QToolButton(toolbar_);
+        auto* button = new QToolButton(toolbarGroups_.back());
         button->setText(text);
         button->setIcon(editIcon(id));
-        button->setIconSize({26, 26});
+        button->setIconSize({44, 44});
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         button->setToolTip(tip);
         button->setAccessibleName(tip);
-        button->setFixedSize(32, 30);
+        button->setFixedSize(52, 52);
         button->setCheckable(check);
         button->setStyleSheet(
-            QStringLiteral("QToolButton{background:#121b1d;border:1px solid "
-                           "#354247;border-radius:3px;}QToolButton:hover{background:#1c282b;border-color:#"
-                           "66d4cf;}QToolButton:checked{background:#193031;border:1px solid "
-                           "#66d4cf;}QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
+            QStringLiteral("QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;}"
+                           "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
+                           "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
+                           "QToolButton:focus{border-color:#e8a44a;}"
+                           "QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
         jam2::gui::registerGuiControl(*button, QStringLiteral("looper.edit.") + id,
                                       QStringLiteral("looper.clip-edit"),
                                       jam2::gui::GuiControlAvailability::StateGated);
-        layout->addWidget(button);
+        groupLayout->addWidget(button);
         connect(button, &QToolButton::clicked, this, [this, id] { action(id); });
         return button;
     };
-    undo_ = add(QString::fromUtf8("↶"), QStringLiteral("Undo · Ctrl+Z"), "undo");
-    redo_ = add(QString::fromUtf8("↷"), QStringLiteral("Redo · Ctrl+Shift+Z"), "redo");
-    layout->addSpacing(8);
-    tools_.append(add(QString::fromUtf8("↖"),
-                      QStringLiteral("Select / move · V · drag edges to trim, upper corners to fade"),
-                      "select", true));
+    group(QStringLiteral("HISTORY"));
+    undo_ = add("Undo", QStringLiteral("Undo \u00b7 Ctrl+Z"), "undo");
+    redo_ = add("Redo", QStringLiteral("Redo \u00b7 Ctrl+Shift+Z"), "redo");
+    group(QStringLiteral("EDIT TOOLS"));
+    tools_.append(add(
+        "Select", QStringLiteral("Select / move \u00b7 V \u00b7 drag edges to trim, upper corners to fade"),
+        "select", true));
     tools_.append(
-        add(QString::fromUtf8("✂"), QStringLiteral("Split · S · click a clip to split it"), "split", true));
-    tools_.append(add(QString::fromUtf8("▯"), QStringLiteral("Range · R · drag a passage across tracks"),
-                      "range", true));
-    tools_.append(add(QString::fromUtf8("▤"), QStringLiteral("Comp · C · drag a passage in an expanded take"),
-                      "comp", true));
-    layout->addSpacing(8);
-    add(QString::fromUtf8("⧉"), QStringLiteral("Copy selected clip or passage · Ctrl+C"), "copy");
-    add(QString::fromUtf8("▣"), QStringLiteral("Paste at playhead on selected track · Ctrl+V"), "paste");
-    add(QString::fromUtf8("⊞"), QStringLiteral("Duplicate clip or selected passage · Ctrl+D"), "duplicate");
-    add(QString::fromUtf8("⇥"), QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
-    add(QString::fromUtf8("⌫"),
-        QStringLiteral("Remove selected WAV only · Delete · keep track and source file"), "delete");
-    layout->addSpacing(8);
-    followButton_ = add(QString::fromUtf8("→|"), QStringLiteral("Follow playhead · F"), "follow", true);
+        add("Split", QStringLiteral("Split \u00b7 S \u00b7 click a clip to split it"), "split", true));
+    tools_.append(
+        add("Range", QStringLiteral("Range \u00b7 R \u00b7 drag a passage across tracks"), "range", true));
+    tools_.append(
+        add("Comp", QStringLiteral("Comp \u00b7 C \u00b7 drag a passage in an expanded take"), "comp", true));
+    group(QStringLiteral("CLIPS"));
+    add("Copy", QStringLiteral("Copy selected clip or passage \u00b7 Ctrl+C"), "copy");
+    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
+    add("Duplicate", QStringLiteral("Duplicate clip or selected passage \u00b7 Ctrl+D"), "duplicate");
+    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
+    add("Remove WAV",
+        QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
+    group(QStringLiteral("RECORDING"));
+    followButton_ = add("Follow", QStringLiteral("Follow playhead \u00b7 F"), "follow", true);
     followButton_->setChecked(true);
     punchButton_ =
-        add(QString::fromUtf8("[●]"),
-            QStringLiteral("Punch recording · replace only the loop passage; preserve other audio and takes"),
+        add("Punch",
+            QStringLiteral(
+                "Punch recording \u00b7 replace only the loop passage; preserve other audio and takes"),
             "punch", true);
-    add(QString::fromUtf8("●+"), QStringLiteral("Record again as a new take on the selected track"),
-        "record");
-    layout->addStretch();
+    add("New take", QStringLiteral("Record again as a new take on the selected track"), "record");
+    layoutToolbar();
     tools_[0]->setChecked(true);
 }
 
@@ -214,6 +233,7 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
         gesture_ = {};
     if (bank_ != bank)
     {
+        cancelGainEdits();
         gesture_ = {};
         selection_ = {};
         queuedMs_ = -1;
@@ -258,7 +278,7 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
 void TrackTimelineWidget::rebuildRows()
 {
     rows_.clear();
-    int y = top;
+    int y = contentTop();
     for (int i = 0; i < laneViews().size(); ++i)
     {
         const auto& lane = laneViews()[i].lane;
@@ -275,8 +295,172 @@ void TrackTimelineWidget::rebuildRows()
                     y += takeHeight;
                 }
     }
-    setMinimumHeight(y + 46);
+    setMinimumHeight(y + footerHeight);
+    syncGainControls();
     updateGeometry();
+}
+void TrackTimelineWidget::layoutToolbar()
+{
+    int x = 8, y = 6, rowHeight = 0;
+    for (auto* group : toolbarGroups_)
+    {
+        const QSize size = group->sizeHint();
+        if (x > 8 && x + size.width() > width() - 8)
+        {
+            x = 8;
+            y += rowHeight + 10;
+            rowHeight = 0;
+        }
+        group->setGeometry(x, y, size.width(), size.height());
+        x += size.width() + 16;
+        rowHeight = qMax(rowHeight, size.height());
+    }
+    toolbarHeight_ = y + rowHeight + 8;
+    toolbar_->setGeometry(0, 0, width(), toolbarHeight_);
+}
+
+QRect TrackTimelineWidget::headerActionGeometry(int item, HeaderAction action) const
+{
+    const int root = rootFor(item);
+    for (const auto& row : rows_)
+        if (row.take < 0 && row.root == root)
+        {
+            const int y = row.area.top();
+            switch (action)
+            {
+            case HeaderAction::Arm:
+                return {18, y + 70, 66, 28};
+            case HeaderAction::Mute:
+                return {92, y + 70, 38, 28};
+            case HeaderAction::Solo:
+                return {138, y + 70, 38, 28};
+            case HeaderAction::Takes:
+                return {184, y + 70, 98, 28};
+            case HeaderAction::Menu:
+                return {254, y + 14, 28, 28};
+            }
+        }
+    return {};
+}
+
+QSlider* TrackTimelineWidget::trackGainSlider(int item) const
+{
+    const int root = rootFor(item);
+    if (root < 0)
+        return nullptr;
+    return gains_.value(laneViews()[root].lane.id).slider;
+}
+
+void TrackTimelineWidget::syncGainControls()
+{
+    QSet<QString> visible;
+    for (const auto& row : rows_)
+    {
+        if (row.take >= 0)
+            continue;
+        const auto& lane = laneViews()[row.root].lane;
+        const auto id = lane.id;
+        visible.insert(id);
+        if (!gains_.contains(id))
+        {
+            GainControl control;
+            control.container = new QWidget(this);
+            auto* layout = new QHBoxLayout(control.container);
+            layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(8);
+            auto* label = new QLabel(QStringLiteral("VOL"), control.container);
+            label->setStyleSheet(QStringLiteral("color:#9ca9ab;font:11px 'Bahnschrift';"));
+            layout->addWidget(label);
+            control.slider = new QSlider(Qt::Horizontal, control.container);
+            control.slider->setRange(0, 1000);
+            control.slider->setSingleStep(5);
+            control.slider->setPageStep(50);
+            control.slider->setToolTip(QStringLiteral("Track volume · -60 to +12 dB"));
+            applyJamSliderStyle(control.slider);
+            jam2::gui::registerGuiControl(
+                *control.slider, QStringLiteral("looper.track.gain.") + id, QStringLiteral("looper.lane-mix"),
+                jam2::gui::GuiControlAvailability::StateGated, QStringLiteral("looper.lane-action"));
+            layout->addWidget(control.slider, 1);
+            control.value = new QLabel(control.container);
+            control.value->setFixedWidth(62);
+            control.value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            control.value->setStyleSheet(QStringLiteral("color:#e9e6dc;font:12px 'Bahnschrift';"));
+            layout->addWidget(control.value);
+            auto* slider = control.slider;
+            auto* value = control.value;
+            connect(slider, &QSlider::sliderPressed, this,
+                    [this, id]
+                    {
+                const int item = findId(id);
+                if (item >= 0)
+                {
+                    selected_ = item;
+                    if (onSelected)
+                        onSelected(item);
+                    update();
+                }
+            });
+            connect(slider, &QSlider::valueChanged, this,
+                    [this, id, slider, value](int position)
+                    {
+                value->setText(dbText(jam2::gui::trackGainDb(position / 1000.0)));
+                if (!slider->isSliderDown())
+                    commitGain(id);
+            });
+            connect(slider, &QSlider::sliderReleased, this, [this, id] { commitGain(id); });
+            gains_.insert(id, control);
+        }
+        auto& control = gains_[id];
+        const bool enabled = !protected_ && !laneViews()[row.root].transfer.pending();
+        const bool changed = std::abs(control.modelDb - lane.gainDb) > 0.00001;
+        const QSignalBlocker blocker(control.slider);
+        if (changed || !enabled)
+            control.slider->setSliderDown(false);
+        control.modelDb = lane.gainDb;
+        if (!control.slider->isSliderDown())
+        {
+            control.slider->setValue(qRound(jam2::gui::trackGainPosition(lane.gainDb) * 1000));
+            control.value->setText(dbText(lane.gainDb));
+        }
+        control.slider->setEnabled(enabled);
+        control.container->setGeometry(18, row.area.top() + 107, header - 36, 30);
+        control.container->show();
+    }
+    for (auto it = gains_.begin(); it != gains_.end();)
+    {
+        if (!visible.contains(it.key()))
+        {
+            it->container->hide();
+            it->container->deleteLater();
+            it = gains_.erase(it);
+        }
+        else
+            ++it;
+    }
+}
+
+void TrackTimelineWidget::commitGain(const QString& id)
+{
+    const int item = findId(id);
+    if (item < 0 || protected_ || laneViews()[item].transfer.pending() || !gains_.contains(id))
+        return;
+    const auto& control = gains_[id];
+    if (control.slider->value() == qRound(jam2::gui::trackGainPosition(control.modelDb) * 1000))
+        return;
+    const double db = jam2::gui::trackGainDb(control.slider->value() / 1000.0);
+    if (std::abs(db - control.modelDb) > 0.00001 && onGainChanged)
+        onGainChanged(item, db);
+}
+
+void TrackTimelineWidget::cancelGainEdits()
+{
+    for (auto& control : gains_)
+    {
+        const QSignalBlocker blocker(control.slider);
+        control.slider->setSliderDown(false);
+        control.slider->setValue(qRound(jam2::gui::trackGainPosition(control.modelDb) * 1000));
+        control.value->setText(dbText(control.modelDb));
+    }
 }
 qint64 TrackTimelineWidget::extent() const
 {
@@ -290,11 +474,11 @@ qint64 TrackTimelineWidget::extent() const
 }
 QRect TrackTimelineWidget::rulerGeometry() const
 {
-    return {header, 76, qMax(1, width() - header - 12), 30};
+    return {header, toolbarHeight_ + 44, qMax(1, width() - header - 12), 36};
 }
 QRect TrackTimelineWidget::loopGeometry() const
 {
-    return {header, 42, qMax(1, width() - header - 12), 28};
+    return {header, toolbarHeight_ + 6, qMax(1, width() - header - 12), 32};
 }
 qint64 TrackTimelineWidget::frameAt(int x, bool snap) const
 {
@@ -354,9 +538,9 @@ QRect TrackTimelineWidget::clipGeometry(int item) const
         return takeGeometry(item);
     for (const auto& row : rows_)
         if (row.take < 0 && row.root == rootFor(item))
-            return {xAt(lane.startFrame), row.area.top() + 25,
+            return {xAt(lane.startFrame), row.area.top() + 24,
                     qMax(2, xAt(TrackEditController::endFrame(lane)) - xAt(lane.startFrame)),
-                    row.area.height() - 34};
+                    row.area.height() - 40};
     return {};
 }
 void TrackTimelineWidget::setPlaybackMarkers(qint64 ms, qint64 start, qint64 end)
@@ -412,7 +596,11 @@ void TrackTimelineWidget::setInteractionsProtected(bool protect)
     undo_->setEnabled(!protect && editor_ && !editor_->undoText().isEmpty());
     redo_->setEnabled(!protect && editor_ && !editor_->redoText().isEmpty());
     if (protect)
+    {
         gesture_ = {};
+        cancelGainEdits();
+    }
+    syncGainControls();
     update();
 }
 void TrackTimelineWidget::setWavTransferProgress(const QString& hash, qint64 r, qint64 t)
@@ -447,7 +635,7 @@ void TrackTimelineWidget::setPunchEnabled(bool enabled)
 void TrackTimelineWidget::resizeEvent(QResizeEvent* event)
 {
     LooperLaneStackWidget::resizeEvent(event);
-    toolbar_->setGeometry(0, 0, width(), 38);
+    layoutToolbar();
     rebuildRows();
 }
 
@@ -457,19 +645,27 @@ void TrackTimelineWidget::drawWave(QPainter& p, int item, const QRect& rect, boo
     const auto& lane = view.lane;
     p.save();
     p.setClipRect(rect);
-    p.setPen(QPen(selected_ == item ? theme::accent : theme::borderStrong, selected_ == item ? 2 : 1));
-    p.setBrush(theme::withAlpha(take ? theme::nebulaPurple : theme::accent, take ? 28 : 43));
-    p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 3, 3);
+    const QColor sourceColor = take ? theme::nebulaPurple : laneOriginColor(lane);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(selected_ == item ? theme::playhead : theme::withAlpha(sourceColor, 140),
+                  selected_ == item ? 1.5 : 1));
+    p.setBrush(theme::withAlpha(sourceColor, lane.muted ? 16 : 30));
+    p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6);
+    p.fillRect(rect.adjusted(3, 3, -3, -rect.height() + 27), theme::withAlpha(sourceColor, 22));
+    QFont font(QStringLiteral("Bahnschrift"));
+    font.setPixelSize(13);
+    p.setFont(font);
     p.setPen(theme::text);
-    p.drawText(rect.adjusted(7, 2, -7, -2), Qt::AlignTop | Qt::AlignLeft,
+    p.drawText(rect.adjusted(18, 6, -18, -2), Qt::AlignTop | Qt::AlignLeft,
                p.fontMetrics().elidedText(view.transfer.pending()
                                               ? QStringLiteral("Receiving WAV %1 / %2 bytes")
                                                     .arg(view.transfer.receivedBytes)
                                                     .arg(view.transfer.totalBytes)
                                               : lane.name,
-                                          Qt::ElideRight, rect.width() - 14));
-    const QRect wave = rect.adjusted(2, 17, -2, -3);
-    p.setPen(theme::withAlpha(take ? theme::nebulaPurple : theme::accent, lane.muted ? 70 : 190));
+                                          Qt::ElideRight, qMax(0, rect.width() - 36)));
+    const QRect wave = rect.adjusted(3, 30, -3, -6);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setPen(theme::withAlpha(sourceColor, lane.muted ? 65 : 210));
     const qint64 first = TrackEditController::sourceStart(lane),
                  length = qMax<qint64>(1, TrackEditController::endFrame(lane) - lane.startFrame);
     for (int x = wave.left(); x <= wave.right(); ++x)
@@ -487,10 +683,15 @@ void TrackTimelineWidget::drawWave(QPainter& p, int item, const QRect& rect, boo
         p.setPen(theme::warning);
         const int in = static_cast<int>(lane.fadeInFrames / static_cast<double>(length) * rect.width()),
                   out = static_cast<int>(lane.fadeOutFrames / static_cast<double>(length) * rect.width());
-        p.drawLine(rect.left(), rect.bottom(), rect.left() + in, rect.top());
-        p.drawLine(rect.right() - out, rect.top(), rect.right(), rect.bottom());
-        p.fillRect(QRect(rect.left() + 3, rect.top() + 3, 6, 6), theme::warning);
-        p.fillRect(QRect(rect.right() - 9, rect.top() + 3, 6, 6), theme::warning);
+        if (in > 0)
+            p.drawLine(rect.left() + 2, rect.bottom() - 2, rect.left() + in, rect.top() + 2);
+        if (out > 0)
+            p.drawLine(rect.right() - out, rect.top() + 2, rect.right() - 2, rect.bottom() - 2);
+        if (rect.width() > 36 && selected_ == item)
+        {
+            p.fillRect(QRect(rect.left() + 5, rect.top() + 6, 8, 8), theme::warning);
+            p.fillRect(QRect(rect.right() - 13, rect.top() + 6, 8, 8), theme::warning);
+        }
     }
     p.restore();
 }
@@ -498,17 +699,25 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
 {
     QPainter p(this);
     p.fillRect(rect(), theme::editorBg);
-    p.setFont(QFont(QStringLiteral("Bahnschrift"), 9));
-    p.fillRect(QRect(0, 38, width(), 68), theme::panelRaised);
+    p.setRenderHint(QPainter::Antialiasing);
+    QFont uiFont(QStringLiteral("Bahnschrift"));
+    uiFont.setPixelSize(13);
+    p.setFont(uiFont);
+    const int top = contentTop();
+    p.fillRect(QRect(0, 0, width(), toolbarHeight_), theme::panelBg);
+    p.fillRect(QRect(0, toolbarHeight_, width(), 80), theme::panelRaised);
+    p.setPen(theme::border);
+    p.drawLine(8, toolbarHeight_, width() - 12, toolbarHeight_);
     p.setPen(theme::textMuted);
-    p.drawText(QRect(12, 42, header - 20, 28), Qt::AlignVCenter,
+    p.drawText(QRect(18, loopGeometry().top(), header - 30, loopGeometry().height()), Qt::AlignVCenter,
                punch_ ? QStringLiteral("LOOP / PUNCH RANGE") : QStringLiteral("LOOP RANGE"));
-    p.drawText(QRect(12, 76, header - 20, 28), Qt::AlignVCenter,
+    p.drawText(QRect(18, rulerGeometry().top(), header - 30, rulerGeometry().height()), Qt::AlignVCenter,
                queuedMs_ >= 0 ? QStringLiteral("SEEK QUEUED · BEAT %1").arg(queuedBeat_)
                               : QStringLiteral("BARS / BEATS · click to seek"));
     if (loop_.valid())
     {
-        const QRect r(xAt(loop_.start), 45, qMax(2, xAt(loop_.end) - xAt(loop_.start)), 22);
+        const QRect r(xAt(loop_.start), loopGeometry().top() + 2, qMax(2, xAt(loop_.end) - xAt(loop_.start)),
+                      loopGeometry().height() - 4);
         p.fillRect(r, theme::withAlpha(theme::success, loopEnabled_ || punch_ ? 95 : 28));
         p.setPen(loopEnabled_ || punch_ ? theme::success : theme::textMuted);
         p.drawRect(r);
@@ -527,6 +736,19 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
         p.setPen(theme::textMuted);
         p.drawText(loopGeometry(), Qt::AlignCenter, QStringLiteral("Drag here to set the loop passage"));
     }
+    for (const auto& row : rows_)
+    {
+        const bool selected = rootFor(selected_) == row.root;
+        p.setPen(QPen(selected ? theme::withAlpha(theme::nebulaPurple, 145) : theme::border));
+        p.setBrush(selected ? QColor(27, 21, 31) : theme::panelBg);
+        p.drawRoundedRect(QRect(6, row.area.top() + 6, header - 12, row.area.height() - 12), 7, 7);
+        p.setPen(theme::border);
+        p.setBrush(selected ? QColor(11, 13, 17) : theme::editorBg);
+        p.drawRoundedRect(QRect(header - 1, row.area.top() + 6, width() - header - 5, row.area.height() - 12),
+                          7, 7);
+        if (selected && row.take < 0)
+            p.fillRect(QRect(7, row.area.top() + 18, 3, row.area.height() - 36), theme::playhead);
+    }
     const double beatFrames = rate_ * 60.0 / bpm_ / pulses_;
     int previousGridX = -100;
     int previousLabelRight = header - 20;
@@ -537,12 +759,12 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
             continue;
         const bool bar = beat % beats_ == 0;
         p.setPen(theme::withAlpha(bar ? theme::gridBar : theme::gridBeat, bar ? 95 : 35));
-        p.drawLine(x, 76, x, height() - 46);
+        p.drawLine(x, rulerGeometry().top(), x, height() - footerHeight);
         if (bar && x > previousLabelRight + 8)
         {
             p.setPen(theme::text);
             const auto label = QString::number(beat / beats_ + 1);
-            p.drawText(x + 4, 96, label);
+            p.drawText(x + 6, rulerGeometry().top() + 24, label);
             previousLabelRight = x + 4 + p.fontMetrics().horizontalAdvance(label);
         }
         previousGridX = x;
@@ -550,9 +772,7 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     for (const auto& row : rows_)
     {
         const auto& root = laneViews()[row.root].lane;
-        p.fillRect(QRect(0, row.area.top(), header, row.area.height()), theme::panelBg);
-        p.setPen(theme::border);
-        p.drawLine(0, row.area.bottom(), width(), row.area.bottom());
+        p.setFont(uiFont);
         p.setPen(theme::textStrong);
         if (row.take >= 0)
         {
@@ -584,60 +804,85 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
         }
         else
         {
-            p.drawText(QRect(10, row.area.top() + 5, header - 45, 22), Qt::AlignVCenter,
-                       p.fontMetrics().elidedText(root.name, Qt::ElideRight, header - 48));
-            for (int b = 0; b < 3; ++b)
-            {
-                const QRect box(10 + b * 36, row.area.top() + 31, 29, 25);
-                p.setPen(theme::borderStrong);
-                p.setBrush((b == 0 && armed_ == row.root) || (b == 1 && root.muted) || (b == 2 && root.solo)
-                               ? theme::accent
-                               : theme::buttonBg);
-                p.drawRoundedRect(box, 3, 3);
-                p.setPen(theme::textStrong);
-                p.drawText(box, Qt::AlignCenter,
-                           b == 0   ? QStringLiteral("R")
-                           : b == 1 ? QStringLiteral("M")
-                                    : QStringLiteral("S"));
-            }
+            QFont nameFont(QStringLiteral("Georgia"));
+            nameFont.setPointSizeF(14);
+            p.setFont(nameFont);
+            p.drawText(QRect(18, row.area.top() + 13, 226, 30), Qt::AlignVCenter,
+                       p.fontMetrics().elidedText(root.name, Qt::ElideRight, 226));
+            p.setFont(uiFont);
+            const QColor sourceColor = laneOriginColor(root);
+            p.setPen(Qt::NoPen);
+            p.setBrush(sourceColor);
+            p.drawEllipse(QPointF(22, row.area.top() + 54), 3, 3);
             p.setPen(theme::textMuted);
+            const auto origin =
+                remote_.value(root.id).isEmpty() ? laneOriginText(root) : remote_.value(root.id);
+            p.drawText(QRect(32, row.area.top() + 44, header - 52, 20), Qt::AlignVCenter,
+                       p.fontMetrics().elidedText(origin, Qt::ElideRight, header - 52));
             int count = 0;
-            for (const auto& v : laneViews())
-                if (v.lane.itemKind == TrackItemKind::Take && v.lane.trackId == root.id)
+            for (const auto& view : laneViews())
+                if (view.lane.itemKind == TrackItemKind::Take && view.lane.trackId == root.id)
                     ++count;
-            p.drawText(QRect(120, row.area.top() + 31, header - 126, 25), Qt::AlignVCenter,
-                       QStringLiteral("%1 %2 takes")
-                           .arg(expanded_.contains(root.id) ? QString::fromUtf8("▾") : QString::fromUtf8("▸"))
-                           .arg(count));
-            p.drawText(QRect(10, row.area.top() + 62, header - 20, 22), Qt::AlignVCenter,
-                       remote_.value(root.id).isEmpty()
-                           ? QStringLiteral("%1 dB                 WAV / track ⋮").arg(root.gainDb, 0, 'f', 1)
-                           : remote_.value(root.id));
+            const auto control = [&](HeaderAction action, const QString& label, bool active, QColor color)
+            {
+                const auto box = headerActionGeometry(row.root, action);
+                const bool enabled = !protected_ && !laneViews()[row.root].transfer.pending();
+                p.setPen(active && enabled ? color : theme::border);
+                p.setBrush(active ? theme::withAlpha(color, enabled ? 36 : 12) : theme::buttonBg);
+                p.drawRoundedRect(box, 5, 5);
+                p.setPen(!enabled ? theme::borderStrong : active ? color : theme::text);
+                p.drawText(box, Qt::AlignCenter, label);
+            };
+            control(HeaderAction::Arm, QStringLiteral("ARM"), armed_ == row.root, theme::record);
+            control(HeaderAction::Mute, QStringLiteral("M"), root.muted, theme::warning);
+            control(HeaderAction::Solo, QStringLiteral("S"), root.solo, theme::accent);
+            control(
+                HeaderAction::Takes,
+                QStringLiteral("%1 Takes %2")
+                    .arg(expanded_.contains(root.id) ? QStringLiteral("\u25be") : QStringLiteral("\u25b8"))
+                    .arg(count),
+                expanded_.contains(root.id), theme::nebulaPurple);
+            control(HeaderAction::Menu, QStringLiteral("\u22ef"), false, theme::textMuted);
+            bool hasAudio = false;
             for (int i = 0; i < laneViews().size(); ++i)
                 if (laneViews()[i].lane.itemKind != TrackItemKind::Take && rootFor(i) == row.root &&
                     !laneViews()[i].lane.assetHash.isEmpty())
+                {
+                    hasAudio = true;
                     drawWave(p, i, clipGeometry(i), false);
+                }
+            if (!hasAudio)
+            {
+                const QRect hint(header + 18, row.area.top() + 24, width() - header - 36,
+                                 row.area.height() - 40);
+                p.setPen(theme::textMuted);
+                p.drawText(
+                    hint, Qt::AlignCenter,
+                    p.fontMetrics().elidedText(QStringLiteral("Import audio or arm this track to record"),
+                                               Qt::ElideRight, hint.width()));
+            }
         }
     }
     if (selection_.valid())
     {
         p.fillRect(QRect(xAt(selection_.start), top, qMax(1, xAt(selection_.end) - xAt(selection_.start)),
-                         height() - top - 46),
+                         height() - top - footerHeight),
                    theme::withAlpha(theme::nebulaPurple, 42));
     }
     if ((gesture_.kind == Drag::Selection || gesture_.kind == Drag::Comp) && gesture_.range.valid())
     {
         p.fillRect(QRect(xAt(gesture_.range.start), top,
-                         qMax(1, xAt(gesture_.range.end) - xAt(gesture_.range.start)), height() - top - 46),
+                         qMax(1, xAt(gesture_.range.end) - xAt(gesture_.range.start)),
+                         height() - top - footerHeight),
                    theme::withAlpha(theme::accent, 40));
     }
     if (gesture_.kind == Drag::Move && gesture_.range.valid())
         for (const auto& row : rows_)
             if (row.take < 0 && row.root == gesture_.target)
             {
-                const QRect preview(xAt(gesture_.range.start), row.area.top() + 25,
+                const QRect preview(xAt(gesture_.range.start), row.area.top() + 24,
                                     qMax(2, xAt(gesture_.range.end) - xAt(gesture_.range.start)),
-                                    row.area.height() - 34);
+                                    row.area.height() - 40);
                 p.fillRect(preview, theme::withAlpha(theme::accent, 70));
                 p.setPen(QPen(theme::accent, 2, Qt::DashLine));
                 p.drawRect(preview);
@@ -646,23 +891,37 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     {
         p.setPen(QPen(theme::playhead, 2));
         const int x = xAt(playheadMs_ * rate_ / 1000);
-        p.drawLine(x, 76, x, height() - 46);
+        p.drawLine(x, rulerGeometry().top(), x, height() - footerHeight);
     }
     if (queuedMs_ >= 0)
     {
         p.setPen(QPen(theme::warning, 2, Qt::DashLine));
         const int x = xAt(queuedMs_ * rate_ / 1000);
-        p.drawLine(x, 76, x, height() - 46);
+        p.drawLine(x, rulerGeometry().top(), x, height() - footerHeight);
     }
-    p.fillRect(QRect(0, height() - 44, width(), 44), theme::panelRaised);
-    p.setPen(theme::accent);
-    p.drawText(QRect(12, height() - 44, header - 20, 44), Qt::AlignVCenter,
-               QStringLiteral("+ Track       + Import WAV"));
+    p.fillRect(QRect(0, height() - footerHeight, width(), footerHeight), theme::panelBg);
+    const auto footerButton = [&](const QRect& box, const QString& label, QColor color)
+    {
+        p.setPen(protected_ ? theme::border : theme::withAlpha(color, 150));
+        p.setBrush(theme::withAlpha(color, protected_ ? 5 : 12));
+        p.drawRoundedRect(box, 6, 6);
+        p.setPen(protected_ ? theme::textMuted : color);
+        p.drawText(box, Qt::AlignCenter, label);
+    };
+    footerButton({12, height() - footerHeight + 8, 94, 34}, QStringLiteral("+ Track"), theme::nebulaBlue);
+    footerButton({114, height() - footerHeight + 8, header - 126, 34}, QStringLiteral("+ Import WAV"),
+                 theme::accent);
+    p.setFont(uiFont);
     p.setPen(theme::textMuted);
-    p.drawText(QRect(header, height() - 44, width() - header - 12, 44), Qt::AlignVCenter,
-               protected_ ? QStringLiteral("Editing and seeking protected while recording")
-                          : QStringLiteral(
-                                "Alt: bypass snap · Right-click: WAV / track actions · Esc: cancel drag"));
+    const QRect tip(header + 10, height() - footerHeight, width() - header - 22, footerHeight);
+    p.drawText(
+        tip, Qt::AlignVCenter,
+        p.fontMetrics().elidedText(
+            protected_
+                ? QStringLiteral("Editing and seeking protected while recording")
+                : QStringLiteral(
+                      "Alt: bypass snap \u00b7 Right-click: WAV / track actions \u00b7 Esc: cancel drag"),
+            Qt::ElideRight, tip.width()));
 }
 
 void TrackTimelineWidget::commit(bool changed)
@@ -673,7 +932,7 @@ void TrackTimelineWidget::commit(bool changed)
             onEdited();
     }
     else if (editor_ && !editor_->error().isEmpty())
-        QToolTip::showText(mapToGlobal(QPoint(header, 38)), editor_->error(), this);
+        QToolTip::showText(mapToGlobal(QPoint(header, toolbarHeight_)), editor_->error(), this);
     update();
 }
 void TrackTimelineWidget::action(const QString& name)
@@ -800,7 +1059,7 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     }
     if (e->button() != Qt::LeftButton || protected_)
         return;
-    if (pos.y() > height() - 44)
+    if (pos.y() > height() - footerHeight)
     {
         if (pos.x() < 105)
         {
@@ -846,25 +1105,24 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         selected_ = r.root;
         if (onSelected)
             onSelected(selected_);
-        const int y = pos.y() - r.area.top();
-        if (y >= 31 && y <= 56)
+        if (r.take < 0)
         {
-            if (pos.x() < 43)
+            if (headerActionGeometry(r.root, HeaderAction::Arm).contains(pos))
             {
                 if (onArm)
                     onArm(r.root);
             }
-            else if (pos.x() < 79)
+            else if (headerActionGeometry(r.root, HeaderAction::Mute).contains(pos))
             {
                 if (onMute)
                     onMute(r.root);
             }
-            else if (pos.x() < 115)
+            else if (headerActionGeometry(r.root, HeaderAction::Solo).contains(pos))
             {
                 if (onSolo)
                     onSolo(r.root);
             }
-            else
+            else if (headerActionGeometry(r.root, HeaderAction::Takes).contains(pos))
             {
                 const auto id = laneViews()[r.root].lane.id;
                 if (expanded_.contains(id))
@@ -872,11 +1130,11 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
                 else
                     expanded_.insert(id);
                 rebuildRows();
-                update();
             }
+            else if (headerActionGeometry(r.root, HeaderAction::Menu).contains(pos))
+                menu(r.root, e->globalPosition().toPoint());
         }
-        else if (y >= 60)
-            menu(r.root, e->globalPosition().toPoint());
+        update();
         return;
     }
     if (r.take >= 0)
@@ -1035,6 +1293,7 @@ void TrackTimelineWidget::keyPressEvent(QKeyEvent* e)
             loop_ = gesture_.range;
         gesture_ = {};
         selection_ = {};
+        cancelGainEdits();
         update();
         return;
     }

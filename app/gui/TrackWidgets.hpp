@@ -1235,6 +1235,7 @@ private:
         return dimmed;
     }
 
+protected:
     QString laneOriginText(const LooperLane& lane) const
     {
         if (lane.assetPath.trimmed().isEmpty() && !lane.assetHash.isEmpty()) {
@@ -1264,6 +1265,7 @@ private:
         return theme::textMuted;
     }
 
+private:
     void drawLaneHeader(QPainter& painter, int row, const LooperLane& lane, bool realLane)
     {
         const QRect laneArea = laneRect(row);

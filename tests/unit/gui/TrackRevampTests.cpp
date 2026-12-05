@@ -16,6 +16,8 @@
 #include <QMenu>
 #include <QDir>
 #include <QFileInfo>
+#include <QStyleOptionSlider>
+#include <QPointer>
 #include <QtEndian>
 #include <array>
 #include <iostream>
@@ -219,6 +221,175 @@ QToolButton* button(TrackTimelineWidget& widget, const QString& id)
             return b;
     throw std::runtime_error("missing toolbar button");
 }
+void widgetPresentation()
+{
+    auto p = project();
+    p.banks()[0].lanes[0].originKind = "recorded";
+    TrackEditController editor(p);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor);
+    widget.resize(1100, 540);
+    const auto refresh = [&]
+    {
+        QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& lane : p.banks()[0].lanes)
+        {
+            LooperLaneStackWidget::LaneView view;
+            view.lane = lane;
+            view.sourceFrames = lane.sourceFrames;
+            for (int bin = 0; bin < 400; ++bin)
+                view.peaks.push_back(
+                    static_cast<float>(.08 + .65 * std::abs(std::sin(bin * .17)) *
+                                                 (.35 + .65 * std::abs(std::sin(bin * .031)))));
+            views.append(view);
+        }
+        widget.setLanes(views, 0, 0, -1, 48000, 96000, 120, 1, false);
+    };
+    widget.onEdited = refresh;
+    int changes = 0;
+    widget.onGainChanged = [&](int item, double db)
+    {
+        ++changes;
+        const auto lane = p.banks()[0].lanes[item];
+        require(editor.setMix(0, item, db, lane.muted, lane.solo), "native slider edits owned track mix");
+        refresh();
+    };
+    refresh();
+    widget.show();
+    QApplication::processEvents();
+    auto* gain = widget.trackGainSlider(0);
+    require(gain && gain->isVisible() && gain->isEnabled() && gain->value() == 625,
+            "track header has an always-visible volume slider at unity");
+    require(widget.trackGainSlider(1) && widget.trackGainSlider(1)->isVisible(),
+            "empty tracks also retain visible volume controls");
+    const auto handle = [](QSlider* slider)
+    {
+        QStyleOptionSlider option;
+        option.initFrom(slider);
+        option.orientation = Qt::Horizontal;
+        option.minimum = slider->minimum();
+        option.maximum = slider->maximum();
+        option.sliderPosition = slider->value();
+        option.sliderValue = slider->value();
+        return slider->style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, slider);
+    };
+    const auto dragGain = [&]
+    {
+        const auto start = handle(gain).center();
+        mouse(*gain, QEvent::MouseButtonPress, start);
+        mouse(*gain, QEvent::MouseMove, start + QPoint(24, 0));
+        return start + QPoint(24, 0);
+    };
+    auto end = dragGain();
+    require(gain->isSliderDown() && changes == 0, "volume drag previews without creating repeated edits");
+    refresh();
+    require(widget.trackGainSlider(0) == gain && gain->isSliderDown(),
+            "routine view refresh retains the live native slider and preview");
+    mouse(*gain, QEvent::MouseButtonRelease, end);
+    require(changes == 1 && editor.undoCount() == 1 && p.banks()[0].lanes[0].gainDb > 0,
+            "one real volume drag commits one undoable mix change");
+    require(gain->parentWidget()->findChildren<QLabel*>().back()->text().contains("dB"),
+            "visible volume readout includes dB");
+    button(widget, "undo")->click();
+    require(p.banks()[0].lanes[0].gainDb == 0 && gain->value() == 625, "undo restores visible volume");
+    key(*gain, Qt::Key_Right);
+    require(changes == 2 && p.banks()[0].lanes[0].gainDb > 0, "native slider keyboard adjustment edits gain");
+    const auto beforeCancel = p.toJson();
+    end = dragGain();
+    key(*gain, Qt::Key_Escape);
+    mouse(*gain, QEvent::MouseButtonRelease, end);
+    require(changes == 2 && p.toJson() == beforeCancel && !gain->isSliderDown(),
+            "Escape cancels the actual volume preview without committing");
+    end = dragGain();
+    widget.setInteractionsProtected(true);
+    mouse(*gain, QEvent::MouseButtonRelease, end);
+    require(!gain->isEnabled() && changes == 2 && p.toJson() == beforeCancel,
+            "recording cancels and disables an active volume drag");
+    widget.setInteractionsProtected(false);
+    end = dragGain();
+    p.banks()[0].lanes[0].gainDb = -6;
+    refresh();
+    mouse(*gain, QEvent::MouseButtonRelease, end);
+    require(changes == 2 && p.banks()[0].lanes[0].gainDb == -6,
+            "incoming gain update cancels a stale local volume drag");
+    p.banks()[0].lanes[0].gainDb = -6.013;
+    refresh();
+    click(*gain, handle(gain).center());
+    require(changes == 2 && p.banks()[0].lanes[0].gainDb == -6.013,
+            "clicking a stationary slider preserves exact stored gain without creating an edit");
+    const int wideRuler = widget.rulerGeometry().top();
+    for (const int width : {1100, 800, 640})
+    {
+        widget.resize(width, widget.height());
+        QApplication::processEvents();
+        for (auto* tool : widget.findChildren<QToolButton*>())
+        {
+            require(tool->width() >= 48 && tool->height() >= 48 && tool->iconSize().width() >= 40,
+                    "toolbar retains readable full-size buttons and icons");
+            const QRect bounds(tool->mapTo(&widget, QPoint()), tool->size());
+            require(widget.rect().contains(bounds) && bounds.bottom() < widget.loopGeometry().top(),
+                    "wrapped toolbar groups remain above the loop strip without clipping");
+            const auto pixels = tool->icon().pixmap({44, 44}, QIcon::Normal).toImage();
+            QRect ink;
+            for (int y = 0; y < pixels.height(); ++y)
+                for (int x = 0; x < pixels.width(); ++x)
+                    if (qAlpha(pixels.pixel(x, y)) > 64)
+                        ink = ink.united(QRect(x, y, 1, 1));
+            require(qMax(ink.width(), ink.height()) >= 28,
+                    "icon artwork itself fills the button rather than retaining tiny padded glyphs");
+        }
+        require(gain->isVisible() && gain->width() >= 140, "volume stays visible at narrower widths");
+        if (width == 640)
+            require(widget.rulerGeometry().top() > wideRuler,
+                    "narrow toolbar wraps rather than shrinking tools");
+        if (!artifactFolder.isEmpty())
+        {
+            require(QDir().mkpath(artifactFolder), "create native layout artifact folder");
+            require(widget.grab().save(
+                        QDir(artifactFolder).filePath(QStringLiteral("track-layout-%1.png").arg(width))),
+                    "capture native layout at review widths");
+        }
+    }
+    int armed = -1;
+    widget.onArm = [&](int item) { armed = item; };
+    widget.onMute = [&](int item)
+    {
+        const auto lane = p.banks()[0].lanes[item];
+        require(editor.setMix(0, item, lane.gainDb, !lane.muted, lane.solo), "mute from track header");
+        refresh();
+    };
+    widget.onSolo = [&](int item)
+    {
+        const auto lane = p.banks()[0].lanes[item];
+        require(editor.setMix(0, item, lane.gainDb, lane.muted, !lane.solo), "solo from track header");
+        refresh();
+    };
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Arm).center());
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Mute).center());
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Solo).center());
+    require(armed == 0 && widget.laneViews()[0].lane.muted && widget.laneViews()[0].lane.solo,
+            "larger header control hit areas still route arm, mute and solo to their track");
+    bool trackMenuSeen = false;
+    const auto beforeMenu = p.toJson();
+    QTimer::singleShot(0,
+                       [&]
+                       {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+        {
+            trackMenuSeen = true;
+            menu->close();
+        }
+    });
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Menu).center());
+    require(trackMenuSeen && p.toJson() == beforeMenu,
+            "track header menu opens its real native popup and cancels without edits");
+    QPointer<QSlider> removed = widget.trackGainSlider(1);
+    require(editor.removeTrack(0, 1), "remove second track for volume ownership check");
+    refresh();
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(removed.isNull() && widget.trackGainSlider(0) == gain,
+            "removing a track destroys only its owned volume control");
+}
 void widgetActions()
 {
     auto p = project();
@@ -235,7 +406,9 @@ void widgetActions()
             v.lane = l;
             v.assetPath = l.assetPath;
             v.sourceFrames = l.sourceFrames;
-            v.peaks.assign(100, .3f);
+            for (int bin = 0; bin < 400; ++bin)
+                v.peaks.push_back(static_cast<float>(.08 + .65 * std::abs(std::sin(bin * .17)) *
+                                                               (.35 + .65 * std::abs(std::sin(bin * .031)))));
             views.append(v);
         }
         widget.setLanes(views, 0, 0, -1, 48000, 96000, 120, 1, false);
@@ -298,7 +471,7 @@ void widgetActions()
     require(p.toJson() == beforeDrag, "escape cancels a live clip drag");
     require(editor.attachRecording(0, 0, source("second", 'b')), "prepare take view");
     refresh();
-    click(widget, {155, 106 + 43});
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     QApplication::processEvents();
     const int take = archived(p, 'a');
     const auto takeRect = widget.takeGeometry(take);
@@ -380,8 +553,9 @@ void widgetActions()
     const auto pendingBefore = p.toJson();
     button(widget, "record")->click();
     key(widget, Qt::Key_Delete);
-    const auto pendingRect = widget.clipGeometry(pendingItem);
-    click(widget, {20, pendingRect.top() + 16});
+    click(widget, widget.headerActionGeometry(pendingItem, TrackTimelineWidget::HeaderAction::Arm).center());
+    require(widget.trackGainSlider(pendingItem) && !widget.trackGainSlider(pendingItem)->isEnabled(),
+            "pending WAV volume is visible and disabled");
     require(recorded == -1 && armed == -1 && p.toJson() == pendingBefore,
             "pending WAV presentation cannot arm or edit an unrelated applied lane");
 }
@@ -650,6 +824,7 @@ int main(int argc, char** argv)
         }
         modelEdits();
         recordingAndComp();
+        widgetPresentation();
         widgetActions();
         punchSchedule();
         renderedFades();

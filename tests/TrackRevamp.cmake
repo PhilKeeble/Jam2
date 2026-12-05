@@ -1,6 +1,7 @@
 add_executable(jam2_track_revamp_tests EXCLUDE_FROM_ALL
     unit/gui/TrackRevampTests.cpp
     "${CMAKE_SOURCE_DIR}/app/gui/TrackTimelineWidget.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GuiPresentation.cpp"
     "${CMAKE_SOURCE_DIR}/app/gui/TrackSeekController.cpp"
     "${CMAKE_SOURCE_DIR}/app/gui/TrackRecordingWorkflow.cpp"
     "${CMAKE_SOURCE_DIR}/app/gui/GuiControlContract.cpp"

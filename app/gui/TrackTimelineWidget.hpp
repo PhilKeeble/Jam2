@@ -3,6 +3,8 @@
 #include "TrackEditController.hpp"
 #include <QSet>
 #include <QToolButton>
+#include <QSlider>
+#include <QLabel>
 
 // The established virtual controls and lane presentation feed remain usable by
 // automation; the visible workspace groups source items into tracks and takes.
@@ -57,6 +59,16 @@ public:
     QRect rulerGeometry() const;
     QRect loopGeometry() const;
     QRect takeGeometry(int item) const;
+    enum class HeaderAction
+    {
+        Arm,
+        Mute,
+        Solo,
+        Takes,
+        Menu
+    };
+    QRect headerActionGeometry(int item, HeaderAction action) const;
+    QSlider* trackGainSlider(int item) const;
     bool invokeGuiVirtualControl(const QString&, const QString&, const QVariant&, QString&) override;
     void requestRemoveTrack(int item);
 
@@ -114,6 +126,16 @@ private:
     };
     TrackEditController* editor_ = nullptr;
     QWidget* toolbar_ = nullptr;
+    QVector<QWidget*> toolbarGroups_;
+    int toolbarHeight_ = 80;
+    struct GainControl
+    {
+        QWidget* container = nullptr;
+        QSlider* slider = nullptr;
+        QLabel* value = nullptr;
+        double modelDb = 0;
+    };
+    QMap<QString, GainControl> gains_;
     QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
     QVector<QToolButton*> tools_;
     QVector<Row> rows_;
@@ -134,6 +156,14 @@ private:
     int rootFor(int item) const;
     int findId(const QString&) const;
     void rebuildRows();
+    void layoutToolbar();
+    void syncGainControls();
+    void cancelGainEdits();
+    void commitGain(const QString& id);
+    int contentTop() const
+    {
+        return toolbarHeight_ + 80;
+    }
     void commit(bool changed);
     void action(const QString&);
     void menu(int item, const QPoint&);
