@@ -159,6 +159,7 @@ struct RuntimeState {
     std::atomic<std::uint64_t> transport_network_revision{0};
     std::atomic<std::uint64_t> transport_network_target_raw_frame{0};
     std::atomic<int> transport_network_action{0};
+    std::atomic<std::uint64_t> transport_network_source_frame{0};
     std::atomic<std::uint64_t> transport_target_raw_frame{0};
     std::atomic<std::uint64_t> transport_target_musical_frame{0};
     std::atomic<std::uint64_t> transport_countdown_start_frame{0};
@@ -428,6 +429,7 @@ std::uint64_t publish_transport_schedule(
     if (share_with_peer) {
         state.transport_network_target_raw_frame.store(schedule.target_raw_frame, std::memory_order_relaxed);
         state.transport_network_action.store(static_cast<int>(action), std::memory_order_relaxed);
+        state.transport_network_source_frame.store(0, std::memory_order_relaxed);
         state.transport_network_revision.store(revision, std::memory_order_release);
     }
     state.transport_revision.store(revision, std::memory_order_release);
@@ -576,44 +578,11 @@ MetronomePayload decode_metronome_payload(std::span<const std::uint8_t> payload)
 
 using TransportPayload = jam2::cli::TransportIntent;
 
-std::array<std::uint8_t, jam2::protocol::kTransportStatePayloadSize> encode_transport_payload(
-    const TransportPayload& value)
-{
-    std::array<std::uint8_t, jam2::protocol::kTransportStatePayloadSize> payload{};
-    payload[0] = 2;
-    payload[1] = static_cast<std::uint8_t>(value.action);
-    const std::uint64_t identity =
-        (static_cast<std::uint64_t>(value.grid_revision) << 32U) |
-        static_cast<std::uint64_t>(value.event_counter);
-    write_u64_le(std::span<std::uint8_t>(payload), 4, identity);
-    write_u64_le(std::span<std::uint8_t>(payload), 12, value.target_sender_frame);
-    write_u64_le(
-        std::span<std::uint8_t>(payload), 20, value.countdown_start_sender_frame);
-    return payload;
-}
-
 TransportPayload decode_transport_payload(std::span<const std::uint8_t> payload)
 {
-    if (payload.size() != jam2::protocol::kTransportStatePayloadSize ||
-        payload[0] != 2) {
-        throw std::runtime_error("transport payload size or version mismatch");
-    }
-    const std::uint64_t identity = read_u64_le(payload, 4);
-    const auto action = static_cast<jam2::EngineTransportAction>(payload[1]);
-    if (action != jam2::EngineTransportAction::TrackRestart &&
-        action != jam2::EngineTransportAction::TrackStop &&
-        action != jam2::EngineTransportAction::TrackPlay &&
-        action != jam2::EngineTransportAction::RecordStart &&
-        action != jam2::EngineTransportAction::RecordStop) {
-        throw std::runtime_error("transport action is invalid");
-    }
-    return {
-        action,
-        static_cast<std::uint32_t>(identity & 0xffffffffULL),
-        static_cast<std::uint32_t>(identity >> 32U),
-        read_u64_le(payload, 12),
-        read_u64_le(payload, 20),
-    };
+    const auto decoded = jam2::cli::decode_transport_intent(payload);
+    if (!decoded) throw std::runtime_error("transport payload size, version or source frame is invalid");
+    return *decoded;
 }
 
 void observe_timing(
@@ -1785,6 +1754,7 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
 
                 commands.state.transport_pending.store(true, std::memory_order_relaxed);
                 if (!command.transport_local_only) {
+                    commands.state.transport_network_source_frame.store(command.transport_source_frame, std::memory_order_relaxed);
                     commands.state.transport_network_revision.store(
                         runtime_host.nextTransportEventId(),
                         std::memory_order_relaxed);
@@ -2018,6 +1988,7 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
     std::uint64_t cached_transport_target = 0;
     std::uint64_t cached_transport_countdown_start = 0;
     int cached_transport_action = 0;
+    std::uint64_t cached_transport_source_frame = 0;
     std::uint64_t next_transport_send = 0;
     std::uint64_t transport_send_until_us = 0;
     bool sent_current_transport = false;
@@ -3157,7 +3128,7 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
             bool scheduled = false;
             if (transport.action == jam2::EngineTransportAction::TrackRestart ||
                 transport.action == jam2::EngineTransportAction::RecordStart) {
-                scheduled = jam2::cli::restart_prepared_source(audio.engine.get(), schedule.target_raw_frame, source_frame);
+                scheduled = jam2::cli::restart_prepared_source(audio.engine.get(), schedule.target_raw_frame, transport.source_frame + source_frame);
             } else {
                 if (transport.action == jam2::EngineTransportAction::TrackStop) {
                     jam2::EngineCommand cancel;
@@ -3185,6 +3156,7 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
                 local_transport.type =
                     jam2::EngineCommandType::ScheduleTransport;
                 local_transport.transport_action = transport.action;
+                local_transport.transport_source_frame = transport.source_frame + source_frame;
                 local_transport.transport_target_frame =
                     schedule.target_raw_frame;
                 local_transport.transport_musical_frame =
@@ -3882,6 +3854,7 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
                     std::memory_order_relaxed);
             cached_transport_action =
                 commands.state.transport_network_action.load(std::memory_order_relaxed);
+            cached_transport_source_frame = commands.state.transport_network_source_frame.load(std::memory_order_relaxed);
         }
         const std::uint64_t network_transport_revision = cached_transport_revision;
         const std::uint64_t transport_target = cached_transport_target;
@@ -3923,19 +3896,20 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
              now <= transport_send_until_us) &&
             now < send_deadline) {
             const std::uint64_t engine_now = current_engine_frame(audio.engine.get());
-            const auto payload = encode_transport_payload({
+            const auto payload = jam2::cli::encode_transport_intent({
                 static_cast<jam2::EngineTransportAction>(
                     transport_action),
                 static_cast<std::uint32_t>(sending_transport_revision),
                 static_cast<std::uint32_t>(authority.grid().revision),
                 transport_target,
                 transport_countdown_start,
+                cached_transport_source_frame,
             });
             network_session.sendToActive(
                 jam2::protocol::PacketType::TransportState,
                 packet_schedule.takeControlSequence(),
                 engine_now,
-                payload);
+                payload.view());
             mesh_transport_source_peer_id = local_peer_id.value;
             mesh_transport_event_counter = sending_transport_revision;
             mesh_transport_grid_revision = authority.grid().revision;

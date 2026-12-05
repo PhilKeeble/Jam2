@@ -452,7 +452,12 @@ void trackInteractionUpdates()
             "visible bottom grip trims the source and timeline together");
     button(*view, "undo")->click();
     mouse(*view, QEvent::MouseMove, view->clipGeometry(0).topLeft() + QPoint(8, 8));
-    require(view->cursor().shape() == Qt::OpenHandCursor, "fade pull-tab uses a grab cursor");
+    require(!view->cursor().pixmap().isNull() && view->cursor().pixmap().cacheKey()!=trimCursorKey,
+            "fade pull-tab has a distinct envelope cursor from moving and trimming");
+    cursorChanges.count=0;
+    const auto fadePoint=view->clipGeometry(0).topLeft()+QPoint(8,8);
+    mouse(*view,QEvent::MouseMove,fadePoint+QPoint(1,0));
+    require(cursorChanges.count==0,"fade envelope cursor remains stable on hover");
     const auto wheel = [&](QPoint delta, QPoint pixel = {})
     {
         const QPoint pos(area.horizontalScrollBar()->value() + 650, view->rulerGeometry().center().y());
@@ -475,6 +480,21 @@ void trackInteractionUpdates()
             "right-aligned timeline group remains visible after zooming and scrolling");
     const auto recordingButton = button(*view, "record")->mapTo(area.viewport(), QPoint());
     require(right.x() > recordingButton.x(), "timeline controls are to the right of recording controls");
+    view->setPlaybackRunning(false);
+    view->setPlaybackMarkers(0,-1,-1);
+    area.horizontalScrollBar()->setValue(200);
+    const auto parkedScroll=area.horizontalScrollBar()->value();
+    view->setPlaybackMarkers(0,-1,-1);
+    require(parkedScroll>0 && area.horizontalScrollBar()->value()==parkedScroll,"Follow does not pull a stopped timeline away from manual scrolling");
+    view->setTimelineZoomLevel(2,area.viewport()->width());
+    area.horizontalScrollBar()->setValue(600);
+    view->setPlaybackMarkers(0,-1,-1);
+    require(area.horizontalScrollBar()->value()==600,"zoomed stopped timeline stays browsable with Follow enabled");
+    view->setPlaybackRunning(true);
+    view->setPlaybackMarkers(0,-1,-1);
+    require(area.horizontalScrollBar()->value()<600,"Follow resumes scrolling only while playback advances");
+    view->setPlaybackRunning(false);
+    view->setTimelineZoomLevel(1,area.viewport()->width());
     wheel({0, -120});
     require(view->timelineZoomLevel() == 0, "wheel down returns to fitted view");
     button(*view, "fit")->click();
@@ -830,6 +850,12 @@ void widgetActions()
     widget.onSeek = [&](qint64 f) { seek = f; };
     click(widget, widget.rulerGeometry().center());
     require(seek > 45000 && seek < 50000, "real ruler seeks");
+    seek=-1;
+    click(widget,QPoint(widget.rulerGeometry().right()-30,widget.clipGeometry(1).center().y()));
+    require(seek>80000,"blank lane area places playback marker beyond any WAV");
+    seek=-1;
+    click(widget,widget.clipGeometry(0).center());
+    require(seek>=0,"single clip click also positions playback without dragging");
     TrackFrameRange loop;
     widget.onLoopRange = [&](TrackFrameRange r) { loop = r; };
     const auto lr = widget.loopGeometry();
@@ -885,6 +911,12 @@ void widgetActions()
     const auto takeRect = widget.takeGeometry(take);
     require(takeRect.isValid(), "take expander reveals alternate waveform");
     const auto before = p.toJson();
+    mouse(widget,QEvent::MouseButtonPress,takeRect.topLeft()+QPoint(20,20));
+    mouse(widget,QEvent::MouseMove,takeRect.topLeft()+QPoint(120,20));
+    mouse(widget,QEvent::MouseButtonRelease,takeRect.topLeft()+QPoint(120,20));
+    require(p.toJson()==before,"normal selection never comps a take implicitly");
+    key(widget,Qt::Key_C);
+    require(button(widget,"comp")->isChecked() && !button(widget,"select")->isChecked(),"C selects dedicated Comp tool");
     const auto unrelated =
         QRect(widget.rulerGeometry().left(),
               widget.headerActionGeometry(1, TrackTimelineWidget::HeaderAction::Arm).top() - 80, 200, 80);
@@ -896,7 +928,8 @@ void widgetActions()
     if (!artifactFolder.isEmpty())
         widget.grab().save(QDir(artifactFolder).filePath("track-comp-preview.png"));
     mouse(widget, QEvent::MouseButtonRelease, takeRect.topLeft() + QPoint(120, 20));
-    require(p.toJson() != before, "dragging real take waveform comps the selected passage");
+    require(p.toJson() != before, "dragging real take waveform with Comp tool replaces the selected passage");
+    button(widget,"select")->click();
     if (!artifactFolder.isEmpty())
     {
         require(QDir().mkpath(artifactFolder), "create native view artifact folder");
@@ -1004,6 +1037,9 @@ void recordingControls()
     widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
     widget.show();
     QApplication::processEvents();
+    require(button(widget,"record")->parentWidget()!=button(widget,"record-settings")->parentWidget() &&
+            button(widget,"record")->toolButtonStyle()==Qt::ToolButtonTextBesideIcon && button(widget,"record")->width()>=110,
+            "Record action has a clear labelled button in its own toolbar group");
     require(widget.recordMode() == TrackRecordMode::NewTake && button(widget, "new-take")->isChecked(),
             "new take is persistent default");
     int changes = 0;
@@ -1199,8 +1235,22 @@ void punchSchedule()
     playback.noteManualPreparedSeek(24000, position.rawCurrentFrame);
     require(playback.restartPrepared(position, true, 0, 4,
                                      TrackRecordingWorkflow::PreparedStartPosition::Cursor) &&
-                playbackCommands[0].frame_end == 24000,
+                playbackCommands[0].frame_end == 24000 && playbackCommands.back().transport_source_frame == 24000,
             "local play starts at the chosen cursor");
+    snapshot.engine_frame=position.rawCurrentFrame;
+    snapshot.prepared_source_frame=0; snapshot.prepared_source_playing=false;
+    playback.consumeSnapshot(snapshot,{});
+    require(playback.currentAudiblePositionMs(position,10000)==500,"stale load snapshot cannot reset the placed start marker before Play");
+    const auto playStart=playbackCommands.front().frame;
+    snapshot.transport_revision=1; snapshot.transport_action=jam2::EngineTransportAction::TrackRestart;
+    snapshot.transport_target_frame=playStart; snapshot.transport_source_frame=24000; snapshot.transport_pending=true;
+    playback.consumeSnapshot(snapshot,{});
+    require(playback.currentAudiblePositionMs(position,10000)==500,"marker stays at placed position through scheduled playback wait");
+    snapshot.engine_frame=playStart+4800; snapshot.prepared_source_playing=true; snapshot.transport_pending=false; snapshot.transport_commit_count=1;
+    snapshot.prepared_source_actual_start_frame=playStart;
+    playback.consumeSnapshot(snapshot,{}); position.rawCurrentFrame=snapshot.engine_frame;
+    require(playback.currentAudiblePositionMs(position,10000)==600,"playhead advances directly from chosen start without a zero-position flash");
+    snapshot.transport_revision=0; snapshot.transport_commit_count=0; snapshot.transport_action=jam2::EngineTransportAction::None; snapshot.prepared_source_playing=false;
     const auto attachPlan = playback.preparedAttachPlan(position, 480000);
     require(attachPlan.alignToTransport && attachPlan.sourceFrame >= 24000,
             "rebuilt backing preserves manually chosen source position");
@@ -1230,6 +1280,7 @@ struct Peer
     {
         context.clock.engineAnchored = true;
         context.clock.running = true;
+        context.playbackRunning = true;
         context.clock.sampleRate = 48000;
         context.clock.secondsPerBeat = .5;
         context.clock.absoluteBeat = 5;
@@ -1324,6 +1375,19 @@ void fourPeerSeek()
             "local seek is immediate and exact");
     local.context.recording = true;
     require(!local.seek.request(1000), "seek rejected during recording");
+    for(auto& peer:peers) {
+        peer->context.playbackRunning=false;peer->context.clock.running=false;
+        peer->context.preparedFrames=0;peer->context.timelineFrames=960000;peer->commands.clear();
+    }
+    require(peers[1]->seek.request(17325) && request.value("source_ms").toString()=="17325","stopped jam cursor is placed exactly in empty timeline space");
+    require(peers[0]->seek.receive(request) && commit.value("target_abs_beat").toString()=="0","coordinator commits parked marker without a running metronome");
+    for(std::size_t i=1;i<4;++i) require(peers[i]->seek.receive(commit),"parked shared marker reaches every peer");
+    for(auto& peer:peers) {
+        require(peer->commands.empty() && peer->workflow.currentAudiblePositionMs(peer->context.clock,0)==17325,"empty track cursor stays visible without submitting unusable WAV seeks");
+        require(!peer->seek.request(21000),"seek beyond visible timeline is rejected");
+    }
+    Peer empty; empty.context.network=false;empty.context.playbackRunning=false;empty.context.clock.engineAnchored=false;empty.context.preparedFrames=0;empty.context.timelineFrames=480000;
+    require(empty.seek.request(9000) && empty.workflow.currentAudiblePositionMs(empty.context.clock,0)==9000,"marker can be placed before local engine or WAV exists");
     Peer tooClose;
     tooClose.context.creator = true;
     tooClose.context.clock.absoluteBeat = 7;

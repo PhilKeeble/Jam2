@@ -1960,6 +1960,21 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                if(!invokeAndReceive(recorder,"park-timeline-marker","looper.playback-cursor","set-value",9000)) return 1;
+                if(!waitForAll(coordinator,"stopped marker is shared across empty timeline space",[](std::size_t,const QJsonObject& state) {
+                    return state.value("content").toObject().value("track_playhead_ms").toInteger()==9000;
+                },states,15s)) return 1;
+                if(!invokeAndReceive(creator,"play-from-parked-marker","performance.track-toggle","click")) return 1;
+                if(!waitForAll(coordinator,"four engines play from the selected marker",[](std::size_t,const QJsonObject& state) {
+                    const auto perf=state.value("performance").toObject();
+                    const auto marker=state.value("content").toObject().value("track_playhead_ms").toInteger();
+                    return perf.value("global_transport_playing").toBool() && perf.value("prepared_source_playing").toBool() &&
+                        perf.value("prepared_source_frame").toInteger()>=432000 && marker>=9000 && marker<13000;
+                },states,15s)) return 1;
+                if(!invokeAndReceive(creator,"stop-parked-playback","performance.track-toggle","click")) return 1;
+                if(!waitForAll(coordinator,"parked playback stops on all peers",[](std::size_t,const QJsonObject& state) {
+                    return !state.value("performance").toObject().value("global_transport_playing").toBool();
+                },states,15s)) return 1;
             }
         }
         else

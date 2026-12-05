@@ -579,6 +579,7 @@ struct Engine::Impl {
     std::atomic<EngineTransportAction> transport_action{EngineTransportAction::None};
     std::atomic<std::uint64_t> transport_target_frame{0};
     std::atomic<std::uint64_t> transport_musical_frame{0};
+    std::atomic<std::uint64_t> transport_source_frame{0};
     std::atomic<std::uint64_t> transport_countdown_start_frame{0};
     std::atomic<std::uint64_t> transport_cookie{0};
     std::atomic<bool> transport_pending{false};
@@ -779,6 +780,7 @@ struct Engine::Impl {
                 std::memory_order_release);
             transport_target_frame.store(command.transport_target_frame, std::memory_order_relaxed);
             transport_musical_frame.store(command.transport_musical_frame, std::memory_order_relaxed);
+            transport_source_frame.store(command.transport_source_frame, std::memory_order_relaxed);
             transport_countdown_start_frame.store(
                 command.transport_countdown_start_frame,
                 std::memory_order_relaxed);
@@ -1585,6 +1587,7 @@ EngineSnapshot Engine::snapshot() const noexcept
     result.transport_revision = impl_->transport_revision.load(std::memory_order_relaxed);
     result.transport_action = impl_->transport_action.load(std::memory_order_relaxed);
     result.transport_target_frame = impl_->transport_target_frame.load(std::memory_order_relaxed);
+    result.transport_source_frame = impl_->transport_source_frame.load(std::memory_order_relaxed);
     result.transport_musical_frame = impl_->transport_musical_frame.load(std::memory_order_relaxed);
     result.transport_countdown_start_frame =
         impl_->transport_countdown_start_frame.load(std::memory_order_relaxed);

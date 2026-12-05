@@ -154,7 +154,7 @@ bool valid_payload_size(PacketType type, std::size_t size, NetworkAudioFormat au
     case PacketType::GridAssignmentApplied:
         return size == kGridAssignmentAppliedPayloadSize;
     case PacketType::TransportState:
-        return size == kTransportStatePayloadSize;
+        return size == kTransportStatePayloadSize || size == kTransportCursorPayloadSize;
     }
     return false;
 }

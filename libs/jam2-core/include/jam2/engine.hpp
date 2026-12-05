@@ -178,6 +178,7 @@ struct EngineCommand {
     EngineTransportAction transport_action = EngineTransportAction::None;
     std::uint64_t transport_target_frame = 0;
     std::uint64_t transport_musical_frame = 0;
+    std::uint64_t transport_source_frame = 0;
     std::uint64_t transport_countdown_start_frame = 0;
     metronome::PatternSnapshot pattern{};
     PlaybackTempo playback_tempo{};
@@ -351,6 +352,7 @@ struct EngineSnapshot {
     EngineTransportAction transport_action = EngineTransportAction::None;
     std::uint64_t transport_target_frame = 0;
     std::uint64_t transport_musical_frame = 0;
+    std::uint64_t transport_source_frame = 0;
     std::uint64_t transport_countdown_start_frame = 0;
     bool transport_pending = false;
     std::uint64_t transport_commit_count = 0;

@@ -153,7 +153,7 @@ public:
     void cancelPreparedAttach() noexcept;
     qint64 currentAudiblePositionMs(
         const PlaybackGrid::Position& enginePosition,
-        qint64 durationMs) const noexcept;
+        qint64 durationMs, qint64 loopStartMs = 0, qint64 loopEndMs = 0) const noexcept;
     qint64 currentTransportPositionMs(
         const PlaybackGrid::Position& enginePosition,
         qint64 durationMs) const noexcept;
@@ -282,7 +282,8 @@ public:
 private:
   void alignRecordingOrigin(std::uint64_t& target) noexcept;
   bool scheduleGlobalTransportStart(std::uint64_t countdownStartFrame, std::uint64_t targetFrame,
-                                    std::uint64_t musicalFrame, bool localOnly = false) noexcept;
+                                    std::uint64_t musicalFrame, bool localOnly = false,
+                                    std::uint64_t sourceFrame = 0) noexcept;
   void clearGlobalTransport() noexcept;
   bool submit(jam2::EngineCommand command, std::uint64_t* submittedCookie = nullptr) noexcept;
   bool submitTakeCommand(jam2::EngineCommand command) noexcept;

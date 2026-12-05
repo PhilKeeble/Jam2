@@ -1944,6 +1944,10 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         result.beatsPerBar = w.currentMetronomePattern().beats_per_bar;
         result.preparedFrames = w.preparedMixLifecycle_.active().frames;
         result.listeningSpeed = w.preparedMixLifecycle_.active().listeningSpeed;
+        result.timelineFrames = qRound64(w.looperStack_->timelineFrames() / qBound(0.1, result.listeningSpeed, 2.0));
+        result.playbackRunning = w.trackRecordingWorkflow_.globalTransportRequestedPlaying() ||
+            w.trackRecordingWorkflow_.globalTransportPlaying() || w.trackRecordingWorkflow_.preparedPlaying();
+        if (result.clock.sampleRate <= 0) result.clock.sampleRate = w.activeTrackSampleRate();
         return result;
     };
     w.trackWorkspace_.trackSeek.send = [&w](const QJsonObject &message) {

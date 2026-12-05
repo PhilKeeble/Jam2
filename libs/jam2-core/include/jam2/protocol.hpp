@@ -52,6 +52,8 @@ constexpr std::size_t kHeaderSize = 36;
 constexpr std::size_t kMaxAudioFramesPerPacket = 256;
 constexpr std::size_t kMetronomeStatePayloadSize = 56;
 constexpr std::size_t kTransportStatePayloadSize = 28;
+// Version 3 appends an exact prepared-source position for a nonzero playback start.
+constexpr std::size_t kTransportCursorPayloadSize = 36;
 constexpr std::size_t kGridAssignmentPayloadSize = kMetronomeStatePayloadSize + 8;
 constexpr std::size_t kGridAssignmentAppliedPayloadSize = 8;
 constexpr std::size_t kMaxDatagramSize = kHeaderSize + kMaxAudioFramesPerPacket * 3;

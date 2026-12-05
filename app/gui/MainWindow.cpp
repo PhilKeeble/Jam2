@@ -2858,6 +2858,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_edit_error"), trackWorkspace_.trackEditor.error()},
         {QStringLiteral("track_edit_history_limit"), TrackEditController::historyLimit()},
         {QStringLiteral("track_record_mode"), static_cast<int>(trackWorkspace_.recordingMode)},
+        {QStringLiteral("track_playhead_ms"), looperStack_ ? looperStack_->playbackMarkerMs() : -1},
         {QStringLiteral("track_record_loop_frames"),
          trackRecordingWorkflow_.recordingPlan().loopEnd - trackRecordingWorkflow_.recordingPlan().loopStart},
         {QStringLiteral("track_record_frames"), static_cast<qint64>(engine.track_take.frames_queued)},
@@ -3842,9 +3843,7 @@ void MainWindow::restartPreparedTrackQuantized()
     const int beatsPerBar = bankMetronomePattern(activeBank).beats_per_bar;
     if (!trackRecordingWorkflow_.restartPrepared(
             position, false, countInBars, beatsPerBar,
-            !jam2_.isNetworkRunning() || !jamSyncPolicy_.globalPlayback
-                ? TrackRecordingWorkflow::PreparedStartPosition::Cursor
-                : TrackRecordingWorkflow::PreparedStartPosition::Beginning)) {
+            TrackRecordingWorkflow::PreparedStartPosition::Cursor)) {
         appendLog(QStringLiteral("engine command queue unavailable: prepared track restart"));
     }
 }
@@ -12026,7 +12025,12 @@ void MainWindow::clearTrackLoop()
 qint64 MainWindow::currentAudibleTrackPositionMs() const
 {
     return trackRecordingWorkflow_.currentAudiblePositionMs(
-        metronomeTransport_.grid().position(), trackController_.model().durationMs);
+        metronomeTransport_.grid().position(),
+        qMax<qint64>(trackController_.model().durationMs,
+            qRound64(bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()) * 1000.0 /
+                activeTrackSampleRate() / qBound(0.1, preparedMixLifecycle_.active().listeningSpeed, 2.0))),
+        qRound64(qMax(0.0, trackController_.model().loopStartSeconds) * 1000),
+        qRound64(qMax(0.0, trackController_.model().loopEndSeconds) * 1000));
 }
 
 void MainWindow::updateTrackTimeline()
@@ -12037,6 +12041,7 @@ void MainWindow::updateTrackTimeline()
     if (looperStack_) {
         trackWorkspace_.trackSeek.update();
         looperStack_->setLoopEnabled(model.loopEnabled);
+        looperStack_->setPlaybackRunning(trackRecordingWorkflow_.globalTransportPlaying() || trackRecordingWorkflow_.preparedPlaying());
         const auto& pending = trackWorkspace_.trackSeek.pending();
         looperStack_->setQueuedSeek(viewedBankIndex_==looperProject_.activeBankIndex()?pending.sourceMs:-1, pending.targetBeat);
         looperStack_->setPlaybackMarkers(

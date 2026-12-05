@@ -7,7 +7,8 @@ struct TrackSeekContext
     PlaybackGrid::Position clock;
     bool network = false, creator = false, shared = false, recording = false;
     int bank = 0, beatsPerBar = 4;
-    qint64 preparedFrames = 0;
+    qint64 preparedFrames = 0, timelineFrames = 0;
+    bool playbackRunning = false;
     double listeningSpeed = 1.0;
 };
 struct TrackSeekPending

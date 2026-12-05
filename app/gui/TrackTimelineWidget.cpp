@@ -46,6 +46,35 @@ const QCursor& trimCursor(bool left)
     static const QCursor rightCursor = makeTrimCursor(false);
     return left ? leftCursor : rightCursor;
 }
+const QCursor& fadeCursor(bool in)
+{
+    const auto make = [](bool fadeIn)
+    {
+        QPixmap bitmap(32, 32);
+        bitmap.fill(Qt::transparent);
+        QPainter p(&bitmap);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (!fadeIn)
+        {
+            p.translate(31, 0);
+            p.scale(-1, 1);
+        }
+        p.setPen(QPen(theme::textStrong, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPainterPath curve;
+        curve.moveTo(5, 27);
+        curve.cubicTo(8, 27, 14, 12, 26, 12);
+        p.drawPath(curve);
+        p.drawLine(7, 5, 27, 5);
+        p.drawLine(7, 5, 11, 2);
+        p.drawLine(7, 5, 11, 8);
+        p.drawLine(27, 5, 23, 2);
+        p.drawLine(27, 5, 23, 8);
+        p.fillRect(QRect(2, 23, 6, 6), theme::accent);
+        return QCursor(bitmap, fadeIn ? 5 : 26, 26);
+    };
+    static const QCursor fadeIn = make(true), fadeOut = make(false);
+    return in ? fadeIn : fadeOut;
+}
 QIcon editIcon(const QString& action)
 {
     QPixmap bitmap(96, 96);
@@ -269,22 +298,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     group(QStringLiteral("HISTORY"));
     undo_ = add("Undo", QStringLiteral("Undo \u00b7 Ctrl+Z"), "undo");
     redo_ = add("Redo", QStringLiteral("Redo \u00b7 Ctrl+Shift+Z"), "redo");
-    group(QStringLiteral("EDIT TOOLS"));
-    tools_.append(add(
-        "Select", QStringLiteral("Select / move \u00b7 V \u00b7 drag edges to trim, upper corners to fade"),
-        "select", true));
-    tools_.append(
-        add("Split", QStringLiteral("Split \u00b7 S \u00b7 click a clip to split it"), "split", true));
-    group(QStringLiteral("CLIPS"));
-    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
-    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
-    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
-    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
-    add("Remove WAV",
-        QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
-    group(QStringLiteral("RECORDING"));
-    followButton_ = add("Follow", QStringLiteral("Follow playhead \u00b7 F"), "follow", true);
-    followButton_->setChecked(true);
+    group(QStringLiteral("RECORDING ACTIONS"));
     punchButton_ =
         add("Punch",
             QStringLiteral(
@@ -292,6 +306,14 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
             "punch", true);
     recordButton_ =
         add("Record", QStringLiteral("Record / Stop recording; playback keeps running"), "record");
+    recordButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    recordButton_->setFixedWidth(116);
+    recordButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{background:#38202b;color:#fff1f5;border:2px solid #e64c7e;border-radius:6px;font:bold "
+        "13px "
+        "'Bahnschrift';padding:2px;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
+        "733046;}QToolButton:disabled{color:#81767b;border-color:#4a3841;background:#201b20;}"));
+    group(QStringLiteral("RECORDING SETTINGS"));
     auto* modes = new QButtonGroup(this);
     modes->setExclusive(true);
     recordModes_.append(
@@ -318,8 +340,27 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     add("Recording settings", QStringLiteral("Recording settings: count-in, click, fixed length and inputs"),
         "record-settings");
     recordingSummary_ = toolbarGroups_.back()->findChild<QLabel*>();
-    recordingSummary_->setText(QStringLiteral("NEW TAKE"));
+    recordingSummary_->setText(QStringLiteral("SETTINGS \u00b7 NEW TAKE"));
+    group(QStringLiteral("EDIT TOOLS"));
+    tools_.append(add(
+        "Select", QStringLiteral("Select / move \u00b7 V \u00b7 drag edges to trim, upper corners to fade"),
+        "select", true));
+    tools_.append(
+        add("Split", QStringLiteral("Split \u00b7 S \u00b7 click a clip to split it"), "split", true));
+    tools_.append(add(
+        "Comp",
+        QStringLiteral("Comp selection \u00b7 C \u00b7 drag a passage on a take to use it in the main clip"),
+        "comp", true));
+    group(QStringLiteral("CLIPS"));
+    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
+    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
+    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
+    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
+    add("Remove WAV",
+        QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
     group(QStringLiteral("TIMELINE"));
+    followButton_ = add("Follow", QStringLiteral("Follow playhead during playback \u00b7 F"), "follow", true);
+    followButton_->setChecked(true);
     snapButton_ =
         add("Snap", QStringLiteral("Lock edits to the beat grid \u00b7 Alt: temporarily bypass snap"), "snap",
             true);
@@ -354,9 +395,35 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     tools_[0]->setChecked(true);
 }
 
+QVector<jam2::gui::GuiVirtualControl> TrackTimelineWidget::guiVirtualControls() const
+{
+    auto controls = LooperLaneStackWidget::guiVirtualControls();
+    controls.append(jam2::gui::makeGuiVirtualControl(
+        QStringLiteral("looper.playback-cursor"), QStringLiteral("looper.seek"),
+        jam2::gui::GuiControlAvailability::StateGated, {QStringLiteral("set-value")},
+        QStringLiteral("looper.timeline"),
+        {{QStringLiteral("enabled"), !protected_},
+         {QStringLiteral("value"), playheadMs_},
+         {QStringLiteral("timeline_frames"), extent()}},
+        QStringLiteral("timeline-cursor")));
+    return controls;
+}
 bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QString& operation,
                                                   const QVariant& value, QString& error)
 {
+    if (id == QStringLiteral("looper.playback-cursor"))
+    {
+        bool ok = false;
+        const auto ms = value.toLongLong(&ok);
+        if (operation != QStringLiteral("set-value") || !ok || value.toDouble() != ms || ms < 0 ||
+            ms > 300000 || ms * rate_ / 1000 > extent() || protected_ || !onSeek)
+        {
+            error = QStringLiteral("timeline cursor placement is unavailable or outside the timeline");
+            return false;
+        }
+        onSeek(ms * rate_ / 1000);
+        return true;
+    }
     const bool applied = LooperLaneStackWidget::invokeGuiVirtualControl(id, operation, value, error);
     if (applied && id.endsWith(QStringLiteral(".select")))
     {
@@ -884,12 +951,14 @@ void TrackTimelineWidget::setRecordingStatus(bool active, const QString& summary
 {
     recordingActive_ = active;
     recordButton_->setEnabled(active || !protected_);
-    recordButton_->setText(active ? QStringLiteral("Stop recording") : QStringLiteral("Record"));
-    recordButton_->setToolTip(recordButton_->text());
+    recordButton_->setText(active ? QStringLiteral("Stop") : QStringLiteral("Record"));
+    recordButton_->setToolTip(active ? QStringLiteral("Stop recording; playback keeps running")
+                                     : QStringLiteral("Start recording on the armed track"));
     recordButton_->setIcon(editIcon(active ? QStringLiteral("record-stop") : QStringLiteral("record")));
-    if (recordingSummary_->text() != summary)
+    const auto settingsCaption = QStringLiteral("SETTINGS \u00b7 %1").arg(summary);
+    if (recordingSummary_->text() != settingsCaption)
     {
-        recordingSummary_->setText(summary);
+        recordingSummary_->setText(settingsCaption);
         layoutToolbar();
         rebuildRows();
     }
@@ -1084,7 +1153,7 @@ TrackTimelineWidget::Drag TrackTimelineWidget::clipDragAt(int item, QPoint pos) 
 
 void TrackTimelineWidget::followPosition(int x)
 {
-    if (!follow_)
+    if (!follow_ || (!playbackRunning_ && !recording_.active))
         return;
     auto* area = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
     if (!area)
@@ -1414,7 +1483,8 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
             p.drawText(QRect(24, row.area.top(), header - 32, row.area.height()), Qt::AlignVCenter,
                        (take.itemKind == TrackItemKind::Layer
                             ? QStringLiteral("Layer %1 \u00b7 plays with track")
-                            : QStringLiteral("Take %1 \u00b7 drag to use"))
+                        : tool_ == Tool::Comp ? QStringLiteral("Take %1 \u00b7 drag to use")
+                                              : QStringLiteral("Take %1 \u00b7 select Comp to use"))
                            .arg(take.takeNumber));
             for (int i = 0; i < laneViews().size(); ++i)
                 if (takeGeometry(i).isValid() && takeGeometry(i).top() == takeGeometry(row.take).top())
@@ -1704,9 +1774,9 @@ void TrackTimelineWidget::action(const QString& name)
     }
     if (protected_ || !editor_)
         return;
-    if (name == "select" || name == "split")
+    if (name == "select" || name == "split" || name == "comp")
     {
-        tool_ = name == "select" ? Tool::Select : Tool::Split;
+        tool_ = name == "select" ? Tool::Select : name == "split" ? Tool::Split : Tool::Comp;
         for (int i = 0; i < tools_.size(); ++i)
             tools_[i]->setChecked(i == static_cast<int>(tool_));
         setCursor(tool_ == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
@@ -1873,7 +1943,12 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     }
     const int row = rowAt(pos.y());
     if (row < 0)
+    {
+        if (pos.x() >= header && onSeek)
+            onSeek(frameAt(pos.x(), false));
+        gesture_ = {};
         return;
+    }
     const auto r = rows_[row];
     if (laneViews()[r.root].transfer.pending() || (r.take >= 0 && laneViews()[r.take].transfer.pending()))
     {
@@ -1940,6 +2015,15 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     }
     if (r.take >= 0 && laneViews()[r.take].lane.itemKind == TrackItemKind::Take)
     {
+        if (tool_ != Tool::Comp)
+        {
+            selected_ = r.take;
+            if (onSelected)
+                onSelected(selected_);
+            gesture_ = {};
+            update();
+            return;
+        }
         int source = r.take;
         for (int i = 0; i < laneViews().size(); ++i)
             if (laneViews()[i].lane.itemKind == TrackItemKind::Take && takeGeometry(i).contains(pos))
@@ -1964,6 +2048,11 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         selection_ = {};
         if (laneViews()[i].transfer.pending())
             return;
+        if (tool_ == Tool::Comp)
+        {
+            gesture_ = {};
+            return;
+        }
         if (tool_ == Tool::Split)
         {
             gesture_ = {};
@@ -1988,6 +2077,8 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         return;
     }
     gesture_ = {};
+    if (pos.x() >= header && onSeek)
+        onSeek(frameAt(pos.x(), false));
 }
 void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
 {
@@ -2004,6 +2095,12 @@ void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
                     const auto drag = clipDragAt(i, pos);
                     if (drag == Drag::Left || drag == Drag::Right)
                         nextCursor = trimCursor(drag == Drag::Left);
+                    else if (drag == Drag::FadeIn || drag == Drag::FadeOut)
+                    {
+                        nextCursor = fadeCursor(drag == Drag::FadeIn);
+                        tip = drag == Drag::FadeIn ? QStringLiteral("Fade in: drag horizontally")
+                                                   : QStringLiteral("Fade out: drag horizontally");
+                    }
                     else
                         nextCursor = Qt::OpenHandCursor;
                     break;
@@ -2088,6 +2185,8 @@ void TrackTimelineWidget::mouseReleaseEvent(QMouseEvent* e)
     }
     if ((e->position().toPoint() - gesture.origin).manhattanLength() < 3)
     {
+        if (gesture.kind == Drag::Move && onSeek)
+            onSeek(frameAt(e->position().toPoint().x(), false));
         update();
         return;
     }
@@ -2132,6 +2231,8 @@ void TrackTimelineWidget::keyPressEvent(QKeyEvent* e)
         action("select");
     else if (e->key() == Qt::Key_S)
         action("split");
+    else if (e->key() == Qt::Key_C)
+        action("comp");
     else if (e->key() == Qt::Key_F)
         action("follow");
     else

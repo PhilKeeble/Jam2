@@ -40,6 +40,19 @@ public:
     std::function<void(bool)> onGridLockChanged;
     void setLanes(QVector<LaneView>, int, int, int, int, qint64, double, int, bool);
     void setPlaybackMarkers(qint64, qint64, qint64);
+    void setPlaybackRunning(bool running)
+    {
+        playbackRunning_ = running;
+    }
+    qint64 timelineFrames() const
+    {
+        return extent();
+    }
+    qint64 playbackMarkerMs() const
+    {
+        return playheadMs_;
+    }
+    QVector<jam2::gui::GuiVirtualControl> guiVirtualControls() const override;
     void setGridPosition(qint64, bool, double, int, int);
     void setLiveRecordingEndFrame(qint64);
     void setRemoteRecordingStates(QMap<QString, QString>, bool);
@@ -133,6 +146,7 @@ private:
     {
         Select,
         Split,
+        Comp,
     };
     enum class Drag
     {
@@ -211,6 +225,7 @@ private:
     qint64 minimumFrames_ = 1, liveEnd_ = 0, playheadMs_ = -1, queuedMs_ = -1;
     qint64 gridMs_ = 0;
     bool gridRunning_ = false;
+    bool playbackRunning_ = false;
     quint64 queuedBeat_ = 0;
     double bpm_ = 80;
     bool snap_ = true, protected_ = false, follow_ = true, punch_ = false, loopEnabled_ = false;

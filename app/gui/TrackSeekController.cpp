@@ -9,19 +9,23 @@ bool TrackSeekController::request(qint64 ms)
     if (!context)
         return false;
     const auto c = context();
-    if (c.recording || !c.clock.engineAnchored || c.clock.sampleRate <= 0 || c.preparedFrames <= 0 ||
-        ms < 0 || ms > 300000 || !std::isfinite(c.listeningSpeed) || c.listeningSpeed <= 0)
+    if (c.recording || (c.playbackRunning && !c.clock.engineAnchored) || c.clock.sampleRate <= 0 ||
+        qMax(c.preparedFrames, c.timelineFrames) <= 0 || ms < 0 || ms > 300000 ||
+        !std::isfinite(c.listeningSpeed) || c.listeningSpeed <= 0)
         return false;
     update();
     if (!pending_.id.isEmpty())
         return false;
-    const auto source = static_cast<quint64>(
+    const auto limit = static_cast<quint64>(qMax(c.preparedFrames, c.timelineFrames));
+    const auto requested = static_cast<quint64>(
         std::llround(ms * c.clock.sampleRate / 1000.0 / qBound(0.1, c.listeningSpeed, 2.0)));
-    if (source >= static_cast<quint64>(c.preparedFrames))
+    if (requested > limit)
         return false;
+    const auto source = qMin(requested, limit - 1);
     if (!c.network || !c.shared)
     {
-        if (!workflow_.seekPrepared(source, c.clock.rawCurrentFrame))
+        if (c.preparedFrames > 0 && c.clock.engineAnchored &&
+            !workflow_.seekPrepared(source, c.clock.rawCurrentFrame))
             return false;
         workflow_.noteManualPreparedSeek(source, c.clock.rawCurrentFrame);
         if (log)
@@ -29,6 +33,23 @@ bool TrackSeekController::request(qint64 ms)
                     .arg(ms)
                     .arg(source)
                     .arg(c.clock.rawCurrentFrame));
+        return true;
+    }
+    if (!c.playbackRunning)
+    {
+        if (!c.creator)
+            return send && send({{"type", "track.seek.request"},
+                                 {"source_ms", QString::number(ms)},
+                                 {"bank", c.bank}});
+        const QJsonObject message{{"type", "track.seek.set"},
+                                  {"source_ms", QString::number(ms)},
+                                  {"bank", c.bank},
+                                  {"target_abs_beat", "0"},
+                                  {"seek_id", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+        if (!schedule(message, c))
+            return false;
+        if (send)
+            send(message);
         return true;
     }
     const qint64 barMs =
@@ -68,18 +89,35 @@ bool TrackSeekController::schedule(const QJsonObject& m, const TrackSeekContext&
     const quint64 beat = m.value("target_abs_beat").toString().toULongLong(&ok);
     const qint64 ms = m.value("source_ms").toString().toLongLong(&sourceOk);
     const auto id = m.value("seek_id").toString();
+    const auto limit = qMax(c.preparedFrames, c.timelineFrames);
     if (c.recording || !ok || !sourceOk || ms < 0 || ms > 300000 || !std::isfinite(c.listeningSpeed) ||
         c.listeningSpeed <= 0 || id.isEmpty() || id == lastId_ || !pending_.id.isEmpty() ||
-        m.value("bank").toInt(-1) != c.bank || !c.clock.engineAnchored || !c.clock.running ||
-        beat <= c.clock.absoluteBeat || beat > c.clock.absoluteBeat + 64ULL * qMax(1, c.beatsPerBar) ||
-        beat % qMax(1, c.beatsPerBar) != 0 || c.clock.sampleRate <= 0 || c.preparedFrames <= 0)
+        m.value("bank").toInt(-1) != c.bank || c.clock.sampleRate <= 0 || limit <= 0)
+        return false;
+    const auto requested = static_cast<quint64>(
+        std::llround(ms * c.clock.sampleRate / 1000.0 / qBound(0.1, c.listeningSpeed, 2.0)));
+    if (requested > static_cast<quint64>(limit))
+        return false;
+    const auto source = qMin(requested, static_cast<quint64>(limit - 1));
+    // Beat zero parks the shared cursor while playback is stopped. It does not
+    // depend on a loaded WAV or the metronome being enabled.
+    if (beat == 0)
+    {
+        if (c.playbackRunning)
+            return false;
+        if (c.preparedFrames > 0 && c.clock.engineAnchored &&
+            !workflow_.seekPrepared(source, c.clock.rawCurrentFrame))
+            return false;
+        workflow_.noteManualPreparedSeek(source, c.clock.rawCurrentFrame);
+        lastId_ = id;
+        return true;
+    }
+    if (!c.playbackRunning || !c.clock.engineAnchored || !c.clock.running || beat <= c.clock.absoluteBeat ||
+        beat > c.clock.absoluteBeat + 64ULL * qMax(1, c.beatsPerBar) || beat % qMax(1, c.beatsPerBar) != 0)
         return false;
     const auto raw =
         jam2::transport_raw_frame_from_musical(c.clock.frameAtBeat(beat), c.clock.renderOffsetFrames);
-    const auto source = static_cast<quint64>(
-        std::llround(ms * c.clock.sampleRate / 1000.0 / qBound(0.1, c.listeningSpeed, 2.0)));
-    if (raw <= c.clock.rawCurrentFrame || source >= static_cast<quint64>(c.preparedFrames) ||
-        !workflow_.seekPrepared(source, raw))
+    if (raw <= c.clock.rawCurrentFrame || (c.preparedFrames > 0 && !workflow_.seekPrepared(source, raw)))
         return false;
     pending_ = {id, ms, beat, raw, source};
     lastId_ = id;

@@ -504,7 +504,8 @@ bool TrackRecordingWorkflow::restartPrepared(
         countdownStart,
         target,
         targetMusicalFrame,
-        localOnly);
+        localOnly,
+        cursor);
     if (scheduled && useCursor) noteManualPreparedSeek(cursor,target);
     return scheduled;
 }
@@ -527,13 +528,13 @@ bool TrackRecordingWorkflow::restartGlobalTransport(
             targetMusicalFrame)) {
         return false;
     }
-    if (!localOnly) manual_seek_valid_ = false;
-    else if (manual_seek_valid_) manual_seek_engine_ = target;
+    if (manual_seek_valid_) manual_seek_engine_ = target;
     return scheduleGlobalTransportStart(
         countdownStart,
         target,
         targetMusicalFrame,
-        localOnly);
+        localOnly,
+        manual_seek_valid_ ? manual_seek_source_ : 0);
 }
 
 bool TrackRecordingWorkflow::scheduleBankRestart(
@@ -566,12 +567,14 @@ bool TrackRecordingWorkflow::scheduleGlobalTransportStart(
     std::uint64_t countdownStartFrame,
     std::uint64_t targetFrame,
     std::uint64_t musicalFrame,
-    bool localOnly) noexcept
+    bool localOnly,
+    std::uint64_t sourceFrame) noexcept
 {
     jam2::EngineCommand transport;
     transport.type = jam2::EngineCommandType::ScheduleTransport;
     transport.transport_local_only = localOnly;
     transport.transport_action = jam2::EngineTransportAction::TrackRestart;
+    transport.transport_source_frame = sourceFrame;
     transport.transport_target_frame = targetFrame;
     transport.transport_musical_frame = musicalFrame;
     transport.transport_countdown_start_frame = countdownStartFrame;
@@ -651,10 +654,26 @@ void TrackRecordingWorkflow::cancelPreparedAttach() noexcept
 
 qint64 TrackRecordingWorkflow::currentAudiblePositionMs(
     const PlaybackGrid::Position& enginePosition,
-    qint64 durationMs) const noexcept
+    qint64 durationMs,
+    qint64 loopStartMs,
+    qint64 loopEndMs) const noexcept
 {
     if (prepared_sample_rate_ <= 0) {
         return 0;
+    }
+    if (manual_seek_valid_) {
+        // A mix reload may still report zero during the scheduled-start wait.
+        // Keep the cursor at its selected source until the transport advances.
+        auto source = manual_seek_source_;
+        const bool playing = prepared_playing_ || global_transport_playing_;
+        if (playing && enginePosition.engineAnchored && enginePosition.rawCurrentFrame >= manual_seek_engine_) {
+            source += enginePosition.rawCurrentFrame - manual_seek_engine_;
+        }
+        qint64 ms = static_cast<qint64>(source * 1000 / prepared_sample_rate_);
+        const auto end = loopEndMs > loopStartMs ? loopEndMs : durationMs;
+        const auto start = loopEndMs > loopStartMs ? loopStartMs : 0;
+        if (playing && end > start && ms >= end) ms = start + (ms - start) % (end - start);
+        return ms;
     }
     qint64 sourceFrame = prepared_source_frame_;
     if (prepared_playing_ && enginePosition.engineAnchored &&
@@ -765,6 +784,9 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (snapshot.transport_revision > observed_transport_revision_) {
         observed_transport_revision_ = snapshot.transport_revision;
+        if (snapshot.transport_action == jam2::EngineTransportAction::TrackRestart && snapshot.transport_source_frame > 0) {
+            noteManualPreparedSeek(snapshot.transport_source_frame, snapshot.transport_target_frame);
+        }
         if ((snapshot.transport_action == jam2::EngineTransportAction::TrackRestart &&
              snapshot.transport_target_frame != manual_seek_engine_) ||
             snapshot.transport_action == jam2::EngineTransportAction::RecordStart ||
@@ -867,8 +889,8 @@ void TrackRecordingWorkflow::alignRecordingOrigin(std::uint64_t& target) noexcep
     }
     const auto advance = target > snap.engine_frame ? target - snap.engine_frame : 0;
     const auto source = snap.prepared_source_playing              ? snap.prepared_source_frame + advance
-                        : target >= global_transport_start_frame_ ? target - global_transport_start_frame_
-                                                                  : 0;
+                        : manual_seek_valid_ && target >= manual_seek_engine_ ? manual_seek_source_ + target - manual_seek_engine_
+                        : target >= global_transport_start_frame_ ? target - global_transport_start_frame_ : 0;
     const auto first = static_cast<std::uint64_t>(recording_plan_.loopStart);
     const auto period = static_cast<std::uint64_t>(recording_plan_.loopEnd - recording_plan_.loopStart);
     if (source < first) {
