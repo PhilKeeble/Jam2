@@ -428,11 +428,17 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         auto* spin = new QSpinBox(toolbarGroups_.back());
         spin->setRange(1, max);
         spin->setValue(value);
-        spin->setSuffix(QStringLiteral(" bar"));
+        const auto updateUnit = [spin](int bars) {
+            spin->setSuffix(bars == 1 ? QStringLiteral(" bar") : QStringLiteral(" bars"));
+        };
+        updateUnit(value);
+        connect(spin, &QSpinBox::valueChanged, spin, updateUnit);
         spin->setFixedSize(80, 36);
         spin->setStyleSheet(QStringLiteral(
             "QSpinBox{background:#121b1d;color:#e9e6dc;border:1px solid #354247;border-radius:5px;"
-            "padding-left:5px;font:12px 'Bahnschrift';}"
+            "padding:0 20px 0 6px;font:12px 'Bahnschrift';}"
+            "QSpinBox QLineEdit{background:transparent;border:0;padding:0;margin:0;font:12px 'Bahnschrift';}"
+            "QSpinBox::up-button,QSpinBox::down-button{width:18px;subcontrol-origin:border;}"
             "QSpinBox:focus{border-color:#66d4cf;}"
             "QSpinBox:disabled{background:#0b1011;color:#657174;border-color:#253033;}"));
         spin->setToolTip(tip);

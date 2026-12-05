@@ -22,6 +22,7 @@
 #include <QWheelEvent>
 #include <QComboBox>
 #include <QSpinBox>
+#include <QLineEdit>
 #include <QScrollBar>
 #include <QtEndian>
 #include <array>
@@ -1061,6 +1062,26 @@ void recordingControls()
     require(controls.countIn->isChecked() && controls.countInClick->isChecked() &&
                 !controls.recordingClick->isChecked() && controls.untilStopped->isChecked(),
             "toolbar preserves established recording defaults");
+    // Exercise inherited editor padding, as in the application theme. The
+    // compact toolbar fields must retain enough actual text area inside it.
+    widget.setStyleSheet(QStringLiteral(
+        "QAbstractSpinBox[jam2MutedEditor=\"true\"]{padding:2px 28px 2px 6px;}"
+        "QLineEdit{padding:6px;font-size:14px;}"));
+    for (auto* spin : {controls.countInBars, controls.durationBars})
+    {
+        for (int value : {1, 8, spin->maximum()})
+        {
+            spin->setValue(value);
+            QApplication::processEvents();
+            const auto* editor = spin->findChild<QLineEdit*>();
+            const auto margins = editor ? editor->textMargins() : QMargins{};
+            const int available = editor ? editor->contentsRect().width() - margins.left() - margins.right() : 0;
+            require(editor && editor->text() == QString::number(value) + (value == 1 ? " bar" : " bars") &&
+                        editor->fontMetrics().horizontalAdvance(editor->text()) + 2 <= available,
+                    "bar-length editor displays its entire value and unit, including disabled fields");
+        }
+    }
+    widget.setStyleSheet(QString());
     controls.countInBars->setValue(3);
     controls.durationBars->setValue(12);
     controls.countIn->click();
