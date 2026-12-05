@@ -1896,6 +1896,40 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                if (!invokeAndReceive(recorder, "overdub-stop-capture", "looper.edit.record", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "toolbar stops recording while backing playback continues",
+                        [](std::size_t peer, const QJsonObject& state)
+                        {
+                    const auto content = state.value("content").toObject();
+                    const auto performance = state.value("performance").toObject();
+                    return !content.value("lane_recording_protected").toBool() &&
+                           content.value("lane_recording_active_group_id").toString().isEmpty() &&
+                           performance.value("global_transport_playing").toBool() &&
+                           performance.value("prepared_source_playing").toBool() &&
+                           content.value("overdub_layer_count").toInt() >= 2 &&
+                           (peer != 1 || (!content.value("track_live_recording_active").toBool() &&
+                                          content.value("lane_recording_local_phase").toString() == "armed"));
+                        },
+                        states, 30s))
+                    return 1;
+                const int priorLayers =
+                    states[1].value("content").toObject().value("overdub_layer_count").toInt();
+                if (!invokeAndReceive(recorder, "overdub-quick-retake", "looper.edit.record", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "quick retake joins ongoing playback",
+                        [](std::size_t peer, const QJsonObject& state)
+                        {
+                    const auto content = state.value("content").toObject();
+                    return content.value("lane_recording_protected").toBool() &&
+                           !content.value("lane_recording_active_group_id").toString().isEmpty() &&
+                           (peer != 1 || (content.value("track_live_recording_active").toBool() &&
+                                          content.value("track_record_frames").toInteger() > 4800));
+                        },
+                        states, 30s))
+                    return 1;
                 if (!invokeAndReceive(coordinator.peer(2), "group-global-stop", "performance.track-toggle",
                                       "click"))
                     return 1;
@@ -1909,7 +1943,7 @@ int main(int argc, char* argv[])
                                         .toObject()
                                         .value("global_transport_playing")
                                         .toBool() &&
-                                   content.value("overdub_layer_count").toInt() >= 2 &&
+                                   content.value("overdub_layer_count").toInt() > priorLayers &&
                                    (peer != 1 ||
                                     content.value("lane_recording_local_phase").toString() == "armed");
                         },

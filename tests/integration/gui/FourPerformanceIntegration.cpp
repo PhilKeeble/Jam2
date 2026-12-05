@@ -973,7 +973,7 @@ int main(int argc, char* argv[])
     });
     if (!invoke(sharedRecorder,
             QStringLiteral("shared-recording-stop"),
-            QStringLiteral("looper.recording.start-stop"),
+            QStringLiteral("looper.edit.record"),
             QStringLiteral("click"))) return 1;
 
     // Two running workers are occupied, but the bounded outstanding queue is
@@ -981,8 +981,10 @@ int main(int argc, char* argv[])
     const bool importQueued = waitForAll(coordinator, QStringLiteral("recorded lane import queues behind held workers"),
         [](std::size_t peer, const QJsonObject& state) {
             const auto content = state.value(QStringLiteral("content")).toObject();
+            const auto performance = state.value(QStringLiteral("performance")).toObject();
             return peer != sharedRecordingPeer ||
-                (content.value(QStringLiteral("file_tasks_active")).toInt() == 3 &&
+                (performance.value(QStringLiteral("global_transport_playing")).toBool() &&
+                 content.value(QStringLiteral("file_tasks_active")).toInt() == 3 &&
                  content.value(QStringLiteral("lane_recording_import_busy_retries")).toInteger() == 0 &&
                  content.value(QStringLiteral("lane_recording_import_status")).toString() == QStringLiteral("staging"));
         }, states, 30s);

@@ -20,7 +20,7 @@
 namespace
 {
 constexpr int header = 332, trackHeight = 184, takeHeight = 72, footerHeight = 52;
-QCursor trimCursor(bool left)
+QCursor makeTrimCursor(bool left)
 {
     QPixmap pixmap(32, 32);
     pixmap.fill(Qt::transparent);
@@ -39,6 +39,12 @@ QCursor trimCursor(bool left)
     p.drawLine(24, 12, 28, 16);
     p.drawLine(28, 16, 24, 20);
     return QCursor(pixmap, left ? 8 : 23, 16);
+}
+const QCursor& trimCursor(bool left)
+{
+    static const QCursor leftCursor = makeTrimCursor(true);
+    static const QCursor rightCursor = makeTrimCursor(false);
+    return left ? leftCursor : rightCursor;
 }
 QIcon editIcon(const QString& action)
 {
@@ -804,15 +810,25 @@ void TrackTimelineWidget::setInteractionsProtected(bool protect)
 {
     protected_ = protect;
     LooperLaneStackWidget::setInteractionsProtected(protect);
+    // Apply each final state once. Temporarily disabling a usable button
+    // cancels its mouse press when a recording snapshot arrives mid-click.
     for (auto* button : toolbar_->findChildren<QToolButton*>())
-        button->setEnabled(!protect);
-    followButton_->setEnabled(true);
-    recordButton_->setEnabled(!protect || recordingActive_);
-    fitButton_->setEnabled(timelineZoomLevel() > 0);
-    zoomOutButton_->setEnabled(timelineZoomLevel() > 0);
-    zoomInButton_->setEnabled(timelineZoomLevel() < 6);
-    undo_->setEnabled(!protect && editor_ && !editor_->undoText().isEmpty());
-    redo_->setEnabled(!protect && editor_ && !editor_->redoText().isEmpty());
+    {
+        bool enabled = !protect;
+        if (button == followButton_)
+            enabled = true;
+        else if (button == recordButton_)
+            enabled = !protect || recordingActive_;
+        else if (button == fitButton_ || button == zoomOutButton_)
+            enabled = timelineZoomLevel() > 0;
+        else if (button == zoomInButton_)
+            enabled = timelineZoomLevel() < 6;
+        else if (button == undo_)
+            enabled = !protect && editor_ && !editor_->undoText().isEmpty();
+        else if (button == redo_)
+            enabled = !protect && editor_ && !editor_->redoText().isEmpty();
+        button->setEnabled(enabled);
+    }
     if (protect)
     {
         gesture_ = {};
@@ -1979,7 +1995,7 @@ void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
     if (gesture_.kind == Drag::None)
     {
         QString tip;
-        setCursor(tool_ == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
+        QCursor nextCursor(tool_ == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
         if (!protected_ && tool_ == Tool::Select)
             for (int i = laneViews().size() - 1; i >= 0; --i)
                 if (laneViews()[i].lane.itemKind != TrackItemKind::Take &&
@@ -1987,11 +2003,16 @@ void TrackTimelineWidget::mouseMoveEvent(QMouseEvent* e)
                 {
                     const auto drag = clipDragAt(i, pos);
                     if (drag == Drag::Left || drag == Drag::Right)
-                        setCursor(trimCursor(drag == Drag::Left));
+                        nextCursor = trimCursor(drag == Drag::Left);
                     else
-                        setCursor(Qt::OpenHandCursor);
+                        nextCursor = Qt::OpenHandCursor;
                     break;
                 }
+        const auto currentCursor = cursor();
+        if (currentCursor.shape() != nextCursor.shape() ||
+            (nextCursor.shape() == Qt::BitmapCursor &&
+             currentCursor.pixmap().cacheKey() != nextCursor.pixmap().cacheKey()))
+            setCursor(nextCursor);
         const int row = rowAt(pos.y());
         if (row >= 0 && rows_[row].take < 0)
         {

@@ -414,11 +414,34 @@ void trackInteractionUpdates()
     mouse(*view, QEvent::MouseMove, clip.center());
     require(view->toolTip().isEmpty() && view->cursor().shape() == Qt::OpenHandCursor,
             "lane body has no generic tooltip and shows its move cursor");
+    struct CursorChanges : QObject
+    {
+        int count = 0;
+        bool eventFilter(QObject*, QEvent* event) override
+        {
+            if (event->type() == QEvent::CursorChange)
+                ++count;
+            return false;
+        }
+    } cursorChanges;
+    view->installEventFilter(&cursorChanges);
+    for (int i = 0; i < 6; ++i)
+        mouse(*view, QEvent::MouseMove, clip.center() + QPoint(i, 0));
+    refresh();
+    require(cursorChanges.count == 0, "clip hover keeps hand cursor stable without transient arrow resets");
     mouse(*view, QEvent::MouseMove, view->rulerGeometry().center());
-    require(view->toolTip().isEmpty(), "ruler has no repeating hover tooltip");
+    require(view->toolTip().isEmpty() && view->cursor().shape() == Qt::ArrowCursor &&
+                cursorChanges.count == 1,
+            "moving to ruler changes cursor once and has no repeating hover tooltip");
     const QPoint trimPoint(clip.left() + 4, clip.bottom() - 8);
     mouse(*view, QEvent::MouseMove, trimPoint);
     require(!view->cursor().pixmap().isNull(), "bottom trim grip displays a trim cursor");
+    const auto trimCursorKey = view->cursor().pixmap().cacheKey();
+    cursorChanges.count = 0;
+    for (int i = 0; i < 6; ++i)
+        mouse(*view, QEvent::MouseMove, trimPoint + QPoint(0, i % 2));
+    require(cursorChanges.count == 0 && view->cursor().pixmap().cacheKey() == trimCursorKey,
+            "trim hover reuses the same cursor without Windows cursor resets");
     mouse(*view, QEvent::MouseButtonPress, trimPoint);
     const auto trimBefore = p.toJson();
     mouse(*view, QEvent::MouseMove, trimPoint + QPoint(20, 0));
@@ -1023,7 +1046,17 @@ void recordingControls()
     require(!input->isEnabled() && !button(widget, "replace-take")->isEnabled() &&
                 button(widget, "record")->isEnabled(),
             "active capture locks setup but keeps stop-recording usable");
-    button(widget, "record")->click();
+    auto* stopRecording = button(widget, "record");
+    mouse(*stopRecording, QEvent::MouseButtonPress, stopRecording->rect().center());
+    require(stopRecording->isDown(), "real mouse press holds stop recording button");
+    // Engine snapshots refresh this state between a normal mouse press/release.
+    widget.setRecordingStatus(true, "OVERDUB / PASS 3");
+    widget.setRemoteRecordingStates({}, true);
+    widget.setRecordingStatus(true, "OVERDUB / PASS 3");
+    widget.setInteractionsProtected(true);
+    require(stopRecording->isDown() && records == 1,
+            "recording refresh preserves in-progress stop recording click");
+    mouse(*stopRecording, QEvent::MouseButtonRelease, stopRecording->rect().center());
     require(records == 2, "stop recording invokes same action while edits protected");
     widget.setRecordingStatus(false, "NEW TAKE");
     widget.setInteractionsProtected(false);
