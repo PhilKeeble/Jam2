@@ -221,6 +221,7 @@ private:
     QToolButton* shareButton_ = nullptr;
     bool sharingAvailable_ = false;
     QLabel* recordingSummary_ = nullptr;
+    QLabel* punchRangeHint_ = nullptr;
     TrackRecordMode recordMode_ = TrackRecordMode::NewTake;
     bool recordingActive_ = false;
     QVector<TrackInputChoice> inputChoices_{{QStringLiteral("My inputs"), {}}};

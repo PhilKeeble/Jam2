@@ -900,6 +900,24 @@ void widgetActions()
     widget.onPunchChanged = [&](bool value) { punch = value; };
     button(widget, "punch")->click();
     require(punch && widget.punchEnabled(), "punch control typed state");
+    auto* punchHint = widget.findChild<QLabel*>(QStringLiteral("TrackPunchRangeHint"));
+    require(punchHint && punchHint->isVisible() && punchHint->text().contains("loop bar") &&
+                punchHint->geometry().bottom() < widget.rulerGeometry().top() &&
+                punchHint->fontMetrics().horizontalAdvance(punchHint->text()) <= punchHint->width(),
+            "Punch exposes an unclipped instruction beside the loop bar without covering the ruler");
+    const auto priorPunchRange = widget.loopRange();
+    const auto strip = widget.loopGeometry();
+    const QPoint leftHandle(strip.left() + strip.width() / 4, strip.center().y());
+    mouse(widget, QEvent::MouseButtonPress, leftHandle);
+    mouse(widget, QEvent::MouseMove, leftHandle + QPoint(strip.width() / 8, 0));
+    mouse(widget, QEvent::MouseButtonRelease, leftHandle + QPoint(strip.width() / 8, 0));
+    require(widget.punchEnabled() && widget.loopRange().start > priorPunchRange.start &&
+                widget.loopRange().end == priorPunchRange.end && punchHint->isVisible(),
+            "dragging the real loop-bar handle narrows the active punch range while keeping guidance visible");
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-punch-guidance.png"));
+    button(widget, "punch")->click();
+    require(!punchHint->isVisible() && !widget.punchEnabled(), "punch guidance hides when Punch is switched off");
+    button(widget, "punch")->click();
     widget.setInteractionsProtected(true);
     const auto locked = p.toJson();
     key(widget, Qt::Key_Delete);

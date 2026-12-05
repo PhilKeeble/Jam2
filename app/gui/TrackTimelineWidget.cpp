@@ -326,6 +326,11 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
 {
     setObjectName(QStringLiteral("TrackTimeline"));
     setFocusPolicy(Qt::StrongFocus);
+    punchRangeHint_ = new QLabel(QStringLiteral("Drag loop bar \u2192 to set punch IN / OUT"), this);
+    punchRangeHint_->setObjectName(QStringLiteral("TrackPunchRangeHint"));
+    punchRangeHint_->setStyleSheet(QStringLiteral("background:transparent;color:#66d4cf;font:12px 'Bahnschrift';"));
+    punchRangeHint_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    punchRangeHint_->hide();
     toolbar_ = new QWidget(this);
     QHBoxLayout* groupLayout = nullptr;
     const auto group = [&](const QString& caption)
@@ -475,7 +480,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     punchButton_ =
         add("Punch",
             QStringLiteral(
-                "Punch recording \u00b7 replace only the loop passage; preserve other audio and takes"),
+                "Punch recording \u00b7 drag the loop bar above the timeline to set IN / OUT, then record"),
             "punch", true);
     recordButton_ =
         add("Record", QStringLiteral("Record / Stop recording; playback keeps running"), "record");
@@ -732,6 +737,7 @@ void TrackTimelineWidget::layoutToolbar()
     }
     toolbarHeight_ = y + rowHeight + 8;
     toolbar_->setGeometry(offset, 0, available, toolbarHeight_);
+    punchRangeHint_->setGeometry(18, loopGeometry().top() + 16, header - 30, 16);
 }
 
 QRect TrackTimelineWidget::headerActionGeometry(int item, HeaderAction action) const
@@ -1091,6 +1097,7 @@ void TrackTimelineWidget::setPunchEnabled(bool enabled)
 {
     punch_ = enabled;
     punchButton_->setChecked(enabled);
+    punchRangeHint_->setVisible(enabled);
     if (onPunchChanged)
         onPunchChanged(enabled);
     update();
@@ -1592,8 +1599,16 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     p.setPen(theme::border);
     p.drawLine(8, toolbarHeight_, width() - 12, toolbarHeight_);
     p.setPen(theme::textMuted);
-    p.drawText(QRect(18, loopGeometry().top(), header - 30, loopGeometry().height()), Qt::AlignVCenter,
+    p.drawText(QRect(18, loopGeometry().top(), header - 30, punch_ ? 16 : loopGeometry().height()), Qt::AlignVCenter,
                punch_ ? QStringLiteral("LOOP RANGE \u00b7 PUNCH ACTIVE") : QStringLiteral("LOOP RANGE"));
+    if (punch_)
+    {
+        p.save();
+        p.setPen(QPen(theme::withAlpha(theme::accent, 130), 1));
+        p.setBrush(theme::withAlpha(theme::accent, 10));
+        p.drawRoundedRect(loopGeometry().adjusted(1, 1, -1, -1), 4, 4);
+        p.restore();
+    }
     p.drawText(QRect(18, rulerGeometry().top(), header - 30, rulerGeometry().height()), Qt::AlignVCenter,
                queuedMs_ >= 0 ? QStringLiteral("SEEK QUEUED · BEAT %1").arg(queuedBeat_)
                               : QStringLiteral("BARS / BEATS · click to seek"));
@@ -1617,7 +1632,8 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     else
     {
         p.setPen(theme::textMuted);
-        p.drawText(loopGeometry(), Qt::AlignCenter, QStringLiteral("Drag here to set the loop passage"));
+        p.drawText(loopGeometry(), Qt::AlignCenter,
+            punch_ ? QStringLiteral("Drag here to set punch IN / OUT") : QStringLiteral("Drag here to set the loop passage"));
     }
     for (const auto& row : rows_)
     {
