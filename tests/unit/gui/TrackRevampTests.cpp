@@ -1215,6 +1215,66 @@ void recordingControls()
     widget.setInteractionsProtected(true);
     require(!button(widget, "record")->isEnabled(), "remote recording protection overrides an armed track");
 }
+void punchRangeValidation()
+{
+    LooperProject project;
+    LooperLane lane;
+    lane.id = "punch-track";
+    lane.name = "Punch track";
+    require(project.appendLane(0, lane), "create armed punch track");
+    TrackEditController editor(project);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor);
+    widget.resize(1100, 650);
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
+    widget.show();
+    widget.setPunchEnabled(true);
+    QApplication::processEvents();
+    require(jam2::gui::guiControlAvailability(*button(widget, "record")) == "modal",
+            "Record declares its conditional dialog boundary for real GUI automation");
+    int records = 0;
+    widget.onRecord = [&] { ++records; };
+    const auto before = project.toJson();
+    for (bool dismiss : {false, true})
+    {
+        bool dialogSeen = false;
+        QTimer::singleShot(0, [&] {
+            if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                dialogSeen = dialog->windowTitle() == "Set a punch-in range" &&
+                    dialog->text().contains("loop bar") && dialog->text().contains("Record again") &&
+                    jam2::gui::guiControlId(*dialog->button(QMessageBox::Ok)) == "looper.punch-range-dialog.ok";
+                if (!artifactFolder.isEmpty()) dialog->grab().save(QDir(artifactFolder).filePath("track-punch-range-dialog.png"));
+                if (dismiss) dialog->reject();
+                else dialog->button(QMessageBox::Ok)->click();
+            }
+        });
+        button(widget, "record")->click();
+        require(dialogSeen && records == 0 && !widget.hasPunchRange() && widget.punchEnabled() &&
+                    project.toJson() == before && button(widget, "record")->isEnabled(),
+                "Record explains the missing punch range in a real cancellable dialog without starting or changing the track");
+    }
+    TrackFrameRange applied;
+    widget.onLoopRange = [&](auto range) { applied = range; };
+    const auto strip = widget.loopGeometry();
+    mouse(widget, QEvent::MouseButtonPress, QPoint(strip.left(), strip.center().y()));
+    mouse(widget, QEvent::MouseMove, QPoint(strip.center().x(), strip.center().y()));
+    mouse(widget, QEvent::MouseButtonRelease, QPoint(strip.center().x(), strip.center().y()));
+    require(widget.hasPunchRange() && applied.start == 0 && applied.end > 0,
+            "a fresh punch range can be drawn from the beginning of an empty loop bar");
+    button(widget, "record")->click();
+    require(records == 1, "Record starts once an explicit punch range has been committed");
+    widget.setPlaybackMarkers(0, -1, -1);
+    require(!widget.hasPunchRange(), "clearing loop markers removes the explicit punch range");
+    widget.setPunchEnabled(false);
+    button(widget, "record")->click();
+    require(records == 2, "ordinary recording remains available without a punch range");
+    widget.setPunchEnabled(true);
+    widget.setRecordingStatus(true, "NEW TAKE");
+    widget.setInteractionsProtected(true);
+    button(widget, "record")->click();
+    require(records == 3, "missing punch range never prevents stopping an active recording");
+}
 void punchSchedule()
 {
     std::vector<jam2::EngineCommand> commands;
@@ -1646,6 +1706,7 @@ int main(int argc, char** argv)
         widgetPresentation();
         widgetActions();
         recordingControls();
+        punchRangeValidation();
         punchSchedule();
         emptyTimelinePlayback();
         renderedFades();

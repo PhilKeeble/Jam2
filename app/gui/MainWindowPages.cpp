@@ -1347,7 +1347,8 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     w.loadWavButton_ = nullptr;
     w.startArmedLaneRecordingButton_ = new QPushButton(QStringLiteral("Start Recording"), page);
     registerTrack(
-        *w.startArmedLaneRecordingButton_, "recording.start-stop", "looper.recording-lifecycle");
+        *w.startArmedLaneRecordingButton_, "recording.start-stop", "looper.recording-lifecycle",
+        jam2::gui::GuiControlAvailability::Modal, "looper.recording-lifecycle");
 
     w.laneRecordingState_.outputPath =
         appDataFilePath(QStringLiteral("captures"), QStringLiteral("take.wav"));
@@ -1698,7 +1699,8 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
             }
             return;
         }
-        w.startArmedLooperLaneRecording();
+        if (w.looperStack_->validateRecordingRange())
+            w.startArmedLooperLaneRecording();
     });
     w.looperStack_->onSelected = [&w](int lane) { w.selectedLooperLane_ = lane; };
     w.looperStack_->onAddLane = [&w] { if (!w.sharedRecordingProtected()) w.addEmptyLooperLane(); };
@@ -1811,10 +1813,10 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     };
     w.looperStack_->onClearLoop = [&w] { w.clearTrackLoop(); };
     w.looperStack_->onPunchChanged = [&w](bool enabled) {
-        const auto range = w.looperStack_->loopRange();
-        w.trackWorkspace_.punchRecordingRange =
-            enabled ? std::optional<TrackFrameRange>(range) : std::nullopt;
-        w.trackRecordingWorkflow_.setPunchRecording(enabled ? range.start : 0, enabled ? range.end : 0);
+        const auto range = enabled && w.looperStack_->hasPunchRange()
+            ? std::optional<TrackFrameRange>(w.looperStack_->loopRange()) : std::nullopt;
+        w.trackWorkspace_.punchRecordingRange = range;
+        w.trackRecordingWorkflow_.setPunchRecording(range ? range->start : 0, range ? range->end : 0);
     };
     w.looperStack_->onRecord = [&w] {
         if (!w.trackRecordingWorkflow_.laneArmed() && !w.trackRecordingWorkflow_.inputTakeActive())

@@ -84,6 +84,11 @@ public:
         return follow_;
     }
     void setPunchEnabled(bool);
+    bool hasPunchRange() const
+    {
+        return loop_.valid();
+    }
+    bool validateRecordingRange();
     void setLoopEnabled(bool enabled)
     {
         loopEnabled_ = enabled;

@@ -1395,6 +1395,19 @@ bool exerciseLoopbackSharing(
         const auto exportDialog = snapshotAll(creator, "toolbar-export-modal");
         requireControls(exportDialog, "Toolbar Export", {"looper.export-dialog.scope", "looper.export-dialog.cancel"});
         closeModal(creator, "toolbar-export-cancel", QStringLiteral("looper.export-dialog.cancel"));
+        if (!invokeAndReceive(creator, "punch-arm", "looper.lane.0.arm", "click") ||
+            !invokeAndReceive(creator, "punch-enable", "looper.edit.punch", "click")) return false;
+        openModal(creator, "punch-without-range", QStringLiteral("looper.edit.record"));
+        const auto punchDialog = snapshotAll(creator, "punch-range-required");
+        requireControls(punchDialog, "Missing punch range", {"looper.punch-range-dialog.ok"});
+        if (punchDialog.content.value("loopback_recording_running").toBool() ||
+            punchDialog.content.value("lane_recording_protected").toBool()) {
+            fail("missing punch range must not start a capture or lock the shared recording group");
+            return false;
+        }
+        closeModal(creator, "punch-range-dismiss", QStringLiteral("looper.punch-range-dialog.ok"));
+        if (!invokeAndReceive(creator, "punch-disable", "looper.edit.punch", "click") ||
+            !invokeAndReceive(creator, "punch-disarm", "looper.lane.0.arm", "click")) return false;
         if (!invokeAndReceive(creator, "empty-play-from-zero", "performance.track-toggle", "click")) return false;
         if (!waitForAll(coordinator, "empty timeline playhead advances from zero on all four peers",
                 [](std::size_t, const QJsonObject& state) {

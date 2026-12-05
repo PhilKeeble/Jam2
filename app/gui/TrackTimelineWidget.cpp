@@ -328,7 +328,8 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     setFocusPolicy(Qt::StrongFocus);
     punchRangeHint_ = new QLabel(QStringLiteral("Drag loop bar \u2192 to set punch IN / OUT"), this);
     punchRangeHint_->setObjectName(QStringLiteral("TrackPunchRangeHint"));
-    punchRangeHint_->setStyleSheet(QStringLiteral("background:transparent;color:#66d4cf;font:12px 'Bahnschrift';"));
+    punchRangeHint_->setStyleSheet(
+        QStringLiteral("background:transparent;color:#66d4cf;font:12px 'Bahnschrift';"));
     punchRangeHint_->setAttribute(Qt::WA_TransparentForMouseEvents);
     punchRangeHint_->hide();
     toolbar_ = new QWidget(this);
@@ -359,12 +360,12 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         button->setAccessibleName(tip);
         button->setFixedSize(48, 48);
         button->setCheckable(check);
-        button->setStyleSheet(QStringLiteral(
-            "QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;}"
-            "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
-            "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
-            "QToolButton:focus{border-color:#e8a44a;}"
-            "QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
+        button->setStyleSheet(
+            QStringLiteral("QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;}"
+                           "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
+                           "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
+                           "QToolButton:focus{border-color:#e8a44a;}"
+                           "QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
         jam2::gui::registerGuiControl(*button, QStringLiteral("looper.edit.") + id,
                                       QStringLiteral("looper.clip-edit"),
                                       jam2::gui::GuiControlAvailability::StateGated);
@@ -433,9 +434,8 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         auto* spin = new QSpinBox(toolbarGroups_.back());
         spin->setRange(1, max);
         spin->setValue(value);
-        const auto updateUnit = [spin](int bars) {
-            spin->setSuffix(bars == 1 ? QStringLiteral(" bar") : QStringLiteral(" bars"));
-        };
+        const auto updateUnit = [spin](int bars)
+        { spin->setSuffix(bars == 1 ? QStringLiteral(" bar") : QStringLiteral(" bars")); };
         updateUnit(value);
         connect(spin, &QSpinBox::valueChanged, spin, updateUnit);
         spin->setFixedSize(80, 36);
@@ -484,6 +484,9 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
             "punch", true);
     recordButton_ =
         add("Record", QStringLiteral("Record / Stop recording; playback keeps running"), "record");
+    jam2::gui::registerGuiControl(*recordButton_, QStringLiteral("looper.edit.record"),
+        QStringLiteral("looper.recording-lifecycle"), jam2::gui::GuiControlAvailability::Modal,
+        QStringLiteral("looper.recording-lifecycle"));
     recordButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     recordButton_->setFixedWidth(116);
     recordButton_->setStyleSheet(QStringLiteral(
@@ -1102,6 +1105,24 @@ void TrackTimelineWidget::setPunchEnabled(bool enabled)
         onPunchChanged(enabled);
     update();
 }
+bool TrackTimelineWidget::validateRecordingRange()
+{
+    if (!punch_ || recordingActive_ || hasPunchRange())
+        return true;
+    QMessageBox dialog(
+        QMessageBox::Information, QStringLiteral("Set a punch-in range"),
+        QStringLiteral(
+            "Drag across the loop bar above the timeline to choose where recording starts and stops. "
+            "Then press Record again."),
+        QMessageBox::Ok, this);
+    jam2::gui::registerGuiControl(
+        *dialog.button(QMessageBox::Ok), QStringLiteral("looper.punch-range-dialog.ok"),
+        QStringLiteral("looper.recording-range"), jam2::gui::GuiControlAvailability::Modal,
+        QStringLiteral("looper.punch-range-dialog"));
+    dialog.exec();
+    setFocus(Qt::OtherFocusReason);
+    return false;
+}
 void TrackTimelineWidget::setRecordMode(TrackRecordMode mode)
 {
     recordMode_ = mode;
@@ -1599,7 +1620,8 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     p.setPen(theme::border);
     p.drawLine(8, toolbarHeight_, width() - 12, toolbarHeight_);
     p.setPen(theme::textMuted);
-    p.drawText(QRect(18, loopGeometry().top(), header - 30, punch_ ? 16 : loopGeometry().height()), Qt::AlignVCenter,
+    p.drawText(QRect(18, loopGeometry().top(), header - 30, punch_ ? 16 : loopGeometry().height()),
+               Qt::AlignVCenter,
                punch_ ? QStringLiteral("LOOP RANGE \u00b7 PUNCH ACTIVE") : QStringLiteral("LOOP RANGE"));
     if (punch_)
     {
@@ -1633,7 +1655,8 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     {
         p.setPen(theme::textMuted);
         p.drawText(loopGeometry(), Qt::AlignCenter,
-            punch_ ? QStringLiteral("Drag here to set punch IN / OUT") : QStringLiteral("Drag here to set the loop passage"));
+                   punch_ ? QStringLiteral("Drag here to set punch IN / OUT")
+                          : QStringLiteral("Drag here to set the loop passage"));
     }
     for (const auto& row : rows_)
     {
@@ -1998,7 +2021,7 @@ void TrackTimelineWidget::action(const QString& name)
     }
     if (name == "record")
     {
-        if (!recordActionAvailable())
+        if (!recordActionAvailable() || !validateRecordingRange())
             return;
         if (onRecord)
             onRecord();
@@ -2145,7 +2168,8 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     if (loopGeometry().contains(pos))
     {
         const int left = xAt(loop_.start), right = xAt(loop_.end);
-        gesture_.kind = std::abs(pos.x() - left) < 9        ? Drag::LoopLeft
+        gesture_.kind = !loop_.valid()                      ? Drag::LoopNew
+                        : std::abs(pos.x() - left) < 9      ? Drag::LoopLeft
                         : std::abs(pos.x() - right) < 9     ? Drag::LoopRight
                         : pos.x() > left && pos.x() < right ? Drag::LoopMove
                                                             : Drag::LoopNew;
