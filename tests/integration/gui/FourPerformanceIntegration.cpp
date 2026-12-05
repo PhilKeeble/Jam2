@@ -1402,13 +1402,14 @@ int main(int argc, char* argv[])
             [](std::size_t, const QJsonObject& state) {
                 const QJsonObject content = state.value(
                     QStringLiteral("content")).toObject();
-                return !content.value(QStringLiteral("track_loop_enabled")).toBool() &&
+                return content.value(QStringLiteral("track_loop_enabled")).toBool() &&
                     content.value(QStringLiteral("track_loop_start_seconds"))
                         .toDouble(-2.0) == -1.0 &&
                     content.value(QStringLiteral("track_loop_end_seconds"))
                         .toDouble(-2.0) == -1.0 &&
-                    !content.value(QStringLiteral("track_loop_effective_enabled"))
-                        .toBool();
+                    content.value(QStringLiteral("track_loop_effective_enabled")).toBool() &&
+                    content.value(QStringLiteral("track_loop_effective_start_frame")).toInteger(-1) == 0 &&
+                    content.value(QStringLiteral("track_loop_effective_end_frame")).toInteger() > 0;
             }, states)) return 1;
     for (std::size_t peer = 0; peer < states.size(); ++peer) {
         if (!invoke(
@@ -1465,25 +1466,6 @@ int main(int argc, char* argv[])
     for (std::size_t peer = 0; peer < states.size(); ++peer) {
         if (!invoke(
                 coordinator.peer(peer),
-                QStringLiteral("loop-disable-%1").arg(peer + 1),
-                QStringLiteral("looper.loop.enabled"),
-                QStringLiteral("set-checked"), false)) return 1;
-    }
-    if (!waitForAll(coordinator, QStringLiteral("four disabled local loop regions"),
-            [](std::size_t, const QJsonObject& state) {
-                const QJsonObject content = state.value(
-                    QStringLiteral("content")).toObject();
-                return !content.value(QStringLiteral("track_loop_enabled")).toBool() &&
-                    !content.value(QStringLiteral("track_loop_effective_enabled")).toBool();
-            }, states)) return 1;
-    for (std::size_t peer = 0; peer < states.size(); ++peer) {
-        if (!invoke(
-                coordinator.peer(peer),
-                QStringLiteral("loop-enable-%1").arg(peer + 1),
-                QStringLiteral("looper.loop.enabled"),
-                QStringLiteral("set-checked"), true) ||
-            !invoke(
-                coordinator.peer(peer),
                 QStringLiteral("loop-final-clear-%1").arg(peer + 1),
                 QStringLiteral("looper.loop.clear"),
                 QStringLiteral("click"))) return 1;
@@ -1492,7 +1474,7 @@ int main(int argc, char* argv[])
             [](std::size_t, const QJsonObject& state) {
                 const QJsonObject content = state.value(
                     QStringLiteral("content")).toObject();
-                return !content.value(QStringLiteral("track_loop_enabled")).toBool() &&
+                return content.value(QStringLiteral("track_loop_enabled")).toBool() &&
                     content.value(QStringLiteral("track_loop_start_seconds"))
                         .toDouble(-2.0) == -1.0 &&
                     content.value(QStringLiteral("track_loop_end_seconds"))
@@ -1537,8 +1519,8 @@ int main(int argc, char* argv[])
             QStringLiteral("click"))) return 1;
     const auto removedLocally = snapshot(sharedRecorder, sharedRecordingPeer + 1, 0);
     if (!removedLocally || jsonStringIndex(removedLocally->value(QStringLiteral("content")).toObject()
-            .value(QStringLiteral("lane_ids")).toArray(), sharedRecordingLaneId) >= 0 || QFileInfo::exists(cleanupWavPath)) {
-        fail(QStringLiteral("confirmed lane removal must immediately remove the recorded lane and its WAV locally"));
+            .value(QStringLiteral("lane_ids")).toArray(), sharedRecordingLaneId) >= 0 || !QFileInfo::exists(cleanupWavPath)) {
+        fail(QStringLiteral("confirmed track removal must remove the recorded lane and preserve its source WAV for undo"));
         return 1;
     }
     if (!waitForAll(coordinator, QStringLiteral("shared recording fixture restoration"),

@@ -1324,9 +1324,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         jam2::gui::GuiControlAvailability::StateGated, "looper.focus-frequency");
     registerTrack(*w.focusFrequencySpin_, "focus.value", "looper.focus-filter",
         jam2::gui::GuiControlAvailability::StateGated, "looper.focus-frequency");
-    w.trackGridLockCheck_ = new QCheckBox(QStringLiteral("Lock to grid"), page);
-    w.trackGridLockCheck_->setChecked(w.looperProject_.gridLockEnabled());
-    registerTrack(*w.trackGridLockCheck_, "grid-lock", "looper.grid-lock");
     w.captureManualStopCheck_ = new QCheckBox(QStringLiteral("Record until stopped"), page);
     w.captureManualStopCheck_->setChecked(true);
     w.captureCountInCheck_ = new QCheckBox(QStringLiteral("Count-in"), page);
@@ -1363,15 +1360,12 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     w.loopStartButton_ = new QPushButton(QStringLiteral("Loop Start"), page);
     w.loopEndButton_ = new QPushButton(QStringLiteral("Loop End"), page);
     w.clearLoopButton_ = new QPushButton(QStringLiteral("Clear Loop"), page);
-    w.loopEnabledCheck_ = new QCheckBox(QStringLiteral("Loop whole track"), page);
-    w.loopEnabledCheck_->setChecked(w.trackController_.model().loopEnabled);
     registerTrack(*w.loopStartButton_, "loop.start", "looper.loop-region",
         jam2::gui::GuiControlAvailability::StateGated, "looper.loop-region");
     registerTrack(*w.loopEndButton_, "loop.end", "looper.loop-region",
         jam2::gui::GuiControlAvailability::StateGated, "looper.loop-region");
     registerTrack(*w.clearLoopButton_, "loop.clear", "looper.loop-region",
         jam2::gui::GuiControlAvailability::StateGated, "looper.loop-region");
-    registerTrack(*w.loopEnabledCheck_, "loop.enabled", "looper.loop-region");
     w.loadWavButton_ = nullptr;
     w.shareTracksButton_ = new QPushButton(QStringLiteral("Share with Jam Now"), page);
     registerTrack(*w.shareTracksButton_, "share-now", "looper.wav-sharing");
@@ -1417,33 +1411,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     focusLayout->addWidget(w.focusPresetBox_);
     focusLayout->addWidget(w.focusFrequencySlider_, 1);
     focusLayout->addWidget(w.focusFrequencySpin_);
-    auto* loopOptionsControl = new QWidget(page);
-    auto* loopOptionsLayout = new QHBoxLayout(loopOptionsControl);
-    loopOptionsLayout->setContentsMargins(0, 0, 0, 0);
-    loopOptionsLayout->setSpacing(10);
-    auto* fitTimelineButton = new QPushButton(QStringLiteral("Fit"), loopOptionsControl);
-    auto* zoomOutButton = new QPushButton(QStringLiteral("\u2212"), loopOptionsControl);
-    auto* zoomInButton = new QPushButton(QStringLiteral("+"), loopOptionsControl);
-    registerTrack(*fitTimelineButton, "timeline.fit", "looper.timeline-zoom",
-        jam2::gui::GuiControlAvailability::StateGated, "looper.timeline-zoom");
-    registerTrack(*zoomOutButton, "timeline.zoom-out", "looper.timeline-zoom",
-        jam2::gui::GuiControlAvailability::StateGated, "looper.timeline-zoom");
-    registerTrack(*zoomInButton, "timeline.zoom-in", "looper.timeline-zoom",
-        jam2::gui::GuiControlAvailability::StateGated, "looper.timeline-zoom");
-    fitTimelineButton->setFixedSize(42, 28);
-    zoomOutButton->setFixedSize(30, 28);
-    zoomInButton->setFixedSize(30, 28);
-    fitTimelineButton->setToolTip(QStringLiteral("Fit the complete track timeline in the view"));
-    zoomOutButton->setToolTip(QStringLiteral("Zoom out on the track timeline"));
-    zoomInButton->setToolTip(QStringLiteral("Zoom in on the track timeline"));
-    fitTimelineButton->setEnabled(false);
-    zoomOutButton->setEnabled(false);
-    loopOptionsLayout->addWidget(w.trackGridLockCheck_);
-    loopOptionsLayout->addSpacing(4);
-    loopOptionsLayout->addWidget(fitTimelineButton);
-    loopOptionsLayout->addWidget(zoomOutButton);
-    loopOptionsLayout->addWidget(zoomInButton);
-
     auto* form = new QFormLayout();
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->addRow(QStringLiteral("Speed"), speedControl);
@@ -1562,17 +1529,9 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     });
     sectionRow->addWidget(w.arrangementButton_);
 
-    auto* loopRow = new QHBoxLayout();
-    auto* loopLabel = new QLabel(QStringLiteral("LOOP"), page);
-    loopLabel->setObjectName(QStringLiteral("BankStripLabel"));
-    loopRow->addWidget(loopLabel);
     w.loopStartButton_->hide();
     w.loopEndButton_->hide();
     w.clearLoopButton_->hide();
-    w.loopEnabledCheck_->setText(QStringLiteral("Repeat loop range"));
-    loopRow->addWidget(w.loopEnabledCheck_);
-    loopRow->addStretch(1);
-    loopRow->addWidget(loopOptionsControl);
 
     auto* toolsGroup = new QWidget(page);
     toolsGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
@@ -1654,27 +1613,9 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     laneScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     laneScroll->setWidget(w.looperStack_);
 
-    const auto applyTimelineZoom = [laneScroll, fitTimelineButton, zoomOutButton, zoomInButton, &w](int level) {
-        w.looperStack_->setTimelineZoomLevel(level, laneScroll->viewport()->width());
-        fitTimelineButton->setEnabled(level > 0);
-        zoomOutButton->setEnabled(level > 0);
-        zoomInButton->setEnabled(level < 6);
-    };
-    QObject::connect(fitTimelineButton, &QPushButton::clicked, laneScroll,
-        [applyTimelineZoom] { applyTimelineZoom(0); });
-    QObject::connect(zoomOutButton, &QPushButton::clicked, laneScroll,
-        [applyTimelineZoom, &w] {
-            applyTimelineZoom(qMax(0, w.looperStack_->timelineZoomLevel() - 1));
-        });
-    QObject::connect(zoomInButton, &QPushButton::clicked, laneScroll,
-        [applyTimelineZoom, &w] {
-            applyTimelineZoom(qMin(6, w.looperStack_->timelineZoomLevel() + 1));
-        });
-
     auto* layout = new QVBoxLayout(page);
     layout->setSizeConstraint(QLayout::SetMinimumSize);
     layout->addLayout(sectionRow);
-    layout->addLayout(loopRow);
     layout->addWidget(w.recordingContextFrame_);
     layout->addWidget(laneScroll, 1);
     layout->addWidget(toolsGroup);
@@ -1728,11 +1669,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         w.setLoopEndAtCurrentPosition();
     });
     QObject::connect(w.clearLoopButton_, &QPushButton::clicked, &w, [&w] { w.clearTrackLoop(); });
-    QObject::connect(w.loopEnabledCheck_, &QCheckBox::toggled, &w, [&w](bool checked) {
-        w.trackController_.setLoopEnabled(checked);
-        w.updateTrackControls();
-        w.loadPreparedMixIntoEngine();
-    });
     QObject::connect(w.focusFrequencyCheck_, &QCheckBox::toggled, &w, [&w](bool checked) {
         w.trackController_.model().focusEnabled = checked;
         w.editListeningTools(true);
@@ -1798,10 +1734,10 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         }
         w.editListeningTools();
     });
-    QObject::connect(w.trackGridLockCheck_, &QCheckBox::toggled, &w, [&w](bool checked) {
+    w.looperStack_->onGridLockChanged = [&w](bool checked) {
         w.looperProject_.setGridLockEnabled(checked);
         w.refreshLooperLanes();
-    });
+    };
     QObject::connect(w.captureManualStopCheck_, &QCheckBox::toggled, &w, [&w](bool checked) {
         (void)checked;
         updateCaptureDurationControl(w.captureManualStopCheck_, w.captureDurationSpin_);
@@ -1918,6 +1854,7 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         const int rate = w.activeTrackSampleRate();
         const double speed = qBound(0.1, w.trackController_.model().speed, 2.0);
         auto &model = w.trackController_.model();
+        model.loopEnabled = true;
         model.loopStartSeconds = range.start / static_cast<double>(qMax(1, rate)) / speed;
         model.loopEndSeconds = range.end / static_cast<double>(qMax(1, rate)) / speed;
         if (w.looperStack_->punchEnabled())

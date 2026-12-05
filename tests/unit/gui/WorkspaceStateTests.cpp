@@ -351,12 +351,11 @@ void testSharedTrackLoopAndProjectState(const QString& fixtureRoot)
             !controller.effectiveLoop(48000, 0).enabled,
         "effective loop conversion must reject missing sample or frame domains");
     controller.clearLoop();
-    require(!controller.model().loopEnabled &&
+    require(controller.model().loopEnabled &&
             controller.model().loopStartSeconds == -1.0 &&
             controller.model().loopEndSeconds == -1.0 &&
-            !controller.effectiveLoop(48000, 480000).enabled,
-        "clear loop must atomically disable and remove both loop points");
-    controller.setLoopEnabled(true);
+            controller.effectiveLoop(48000, 480000).enabled,
+        "clearing loop markers must restore whole-timeline repetition");
     require(controller.effectiveLoop(48000, 480000).enabled &&
             controller.effectiveLoop(48000, 480000).startFrame == 0 &&
             controller.effectiveLoop(48000, 480000).endFrame == 480000,
@@ -420,6 +419,17 @@ void testSharedTrackLoopAndProjectState(const QString& fixtureRoot)
             missing.model.filePath.isEmpty() && missing.model.fileBytes == 0 &&
             missing.model.durationMs == 0 && missing.model.syncControls,
         "missing project track state must produce a clean model, not retain another project");
+
+    QJsonObject legacy = encoded;
+    legacy.insert(QStringLiteral("loop_enabled"), false);
+    const auto legacyDecoded = SharedTrackController::decodeProjectJson(legacy, fixtureRoot, false);
+    require(legacyDecoded.valid && legacyDecoded.normalized && legacyDecoded.model.loopEnabled &&
+            legacyDecoded.model.loopStartSeconds == 2.0 && legacyDecoded.model.loopEndSeconds == 8.0,
+        "legacy disabled loops normalize to always-repeat while preserving their marked passage");
+    auto legacyModel = projectModel;
+    legacyModel.loopEnabled = false;
+    controller.replaceModel(legacyModel);
+    require(controller.model().loopEnabled, "model replacement preserves always-repeat playback");
 
     QJsonObject normalized = encoded;
     normalized.insert(QStringLiteral("duration_ms"), 1000);

@@ -41,7 +41,6 @@ public:
     SharedTrackModel& model();
     const SharedTrackModel& model() const;
     void replaceModel(SharedTrackModel model) noexcept;
-    void setLoopEnabled(bool enabled) noexcept;
     bool setLoopStartAtMilliseconds(qint64 positionMs) noexcept;
     bool setLoopEndAtMilliseconds(qint64 positionMs) noexcept;
     void setWholeTrackLoop() noexcept;

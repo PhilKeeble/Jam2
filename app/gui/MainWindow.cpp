@@ -5450,9 +5450,7 @@ void MainWindow::applyPreferencesToControls()
     (void)chordModel_.setGuitarReference(
         preferences_.views.guitarStrings, preferences_.views.guitarDropTuning);
     looperProject_.setGridLockEnabled(preferences_.views.trackGridLock);
-    if (trackGridLockCheck_) trackGridLockCheck_->setChecked(preferences_.views.trackGridLock);
     SharedTrackModel& track = trackController_.model();
-    trackController_.setLoopEnabled(preferences_.views.trackLoop);
     track.speed = preferences_.views.trackSpeed;
     track.pitchCents = preferences_.views.trackPitch * 100;
     track.trackGainDb = preferences_.levels.backingTrackDb;
@@ -5510,7 +5508,6 @@ void MainWindow::applyNewJamDefaults()
     looperProject_.setGridLockEnabled(preferences_.views.trackGridLock);
     SharedTrackModel& track = trackController_.model();
     track.acceptedBpm = preferences_.general.bpm;
-    trackController_.setLoopEnabled(preferences_.views.trackLoop);
     track.speed = preferences_.views.trackSpeed;
     track.pitchCents = preferences_.views.trackPitch * 100;
     track.trackGainDb = preferences_.levels.backingTrackDb;
@@ -10059,7 +10056,7 @@ void MainWindow::updateSharedRecordingPresentation()
 
     const QList<QWidget*> protectedWidgets{
         playTrackButton_, stopTrackButton_, loopStartButton_, loopEndButton_,
-        clearLoopButton_, loopEnabledCheck_, trackSpeedSlider_,
+        clearLoopButton_, trackSpeedSlider_,
         trackSpeedSpin_, trackPitchSlider_, trackPitchSpin_, focusFrequencyCheck_,
         focusPresetBox_, loadWavButton_, arrangementButton_, songTitleEdit_,
         metronomeBpmSpin_, metronomeBeatsSpin_, metronomeBeatUnitBox_,
@@ -11062,28 +11059,6 @@ void MainWindow::updateTrackControls()
         focusFrequencySpin_->setEnabled(customFocus);
     }
     refreshLooperLanes();
-    if (loopEnabledCheck_) {
-        const QSignalBlocker blocker(loopEnabledCheck_);
-        loopEnabledCheck_->setChecked(model.loopEnabled);
-        loopEnabledCheck_->setText(QStringLiteral("Repeat loop range"));
-        if (model.loopStartSeconds >= 0.0 && model.loopEndSeconds > model.loopStartSeconds) {
-            loopEnabledCheck_->setToolTip(QStringLiteral("Loop: %1.%2 s to %3.%4 s")
-                .arg(static_cast<int>(model.loopStartSeconds))
-                .arg(static_cast<int>(std::llround(model.loopStartSeconds * 10.0)) % 10)
-                .arg(static_cast<int>(model.loopEndSeconds))
-                .arg(static_cast<int>(std::llround(model.loopEndSeconds * 10.0)) % 10));
-        } else if (model.loopStartSeconds >= 0.0) {
-            loopEnabledCheck_->setToolTip(QStringLiteral("Loop from %1.%2 s")
-                .arg(static_cast<int>(model.loopStartSeconds))
-                .arg(static_cast<int>(std::llround(model.loopStartSeconds * 10.0)) % 10));
-        } else if (model.loopEndSeconds >= 0.0) {
-            loopEnabledCheck_->setToolTip(QStringLiteral("Loop to %1.%2 s")
-                .arg(static_cast<int>(model.loopEndSeconds))
-                .arg(static_cast<int>(std::llround(model.loopEndSeconds * 10.0)) % 10));
-        } else {
-            loopEnabledCheck_->setToolTip(QStringLiteral("Repeat the whole timeline until a loop passage is selected"));
-        }
-    }
     const bool trackCompatible = trackController_.model().sampleRateCompatible;
     if (playTrackButton_) {
         playTrackButton_->setEnabled(trackCompatible);

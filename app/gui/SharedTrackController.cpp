@@ -126,12 +126,8 @@ const SharedTrackModel& SharedTrackController::model() const
 
 void SharedTrackController::replaceModel(SharedTrackModel model) noexcept
 {
+    model.loopEnabled = true;
     model_ = std::move(model);
-}
-
-void SharedTrackController::setLoopEnabled(bool enabled) noexcept
-{
-    model_.loopEnabled = enabled;
 }
 
 bool SharedTrackController::setLoopStartAtMilliseconds(qint64 positionMs) noexcept
@@ -174,9 +170,7 @@ void SharedTrackController::setWholeTrackLoop() noexcept
 
 void SharedTrackController::clearLoop() noexcept
 {
-    model_.loopEnabled = false;
-    model_.loopStartSeconds = -1.0;
-    model_.loopEndSeconds = -1.0;
+    setWholeTrackLoop();
 }
 
 SharedTrackController::EffectiveLoop SharedTrackController::effectiveLoop(
@@ -350,6 +344,10 @@ SharedTrackController::ProjectDecodeResult SharedTrackController::decodeProjectJ
             candidate.loopEndSeconds = -1.0;
             result.normalized = true;
         }
+    }
+    if (!candidate.loopEnabled) {
+        candidate.loopEnabled = true;
+        result.normalized = true;
     }
     result.model = std::move(candidate);
     result.valid = true;

@@ -1030,9 +1030,7 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     auto* trackDefaultsBox = new QGroupBox(QStringLiteral("Track view"), viewsContent);
     auto* trackDefaultsForm = new QFormLayout(trackDefaultsBox);
     auto* defaultGridLock = new QCheckBox(QStringLiteral("Lock transport actions to the grid"), trackDefaultsBox);
-    auto* defaultTrackLoop = new QCheckBox(QStringLiteral("Loop whole track"), trackDefaultsBox);
     defaultGridLock->setChecked(preferences_.views.trackGridLock);
-    defaultTrackLoop->setChecked(preferences_.views.trackLoop);
     auto* defaultTrackSpeed = makeDoubleSpin(preferences_.views.trackSpeed, 0.1, 2.0, 2);
     auto* defaultTrackPitch = makeSpin(preferences_.views.trackPitch, -12, 12);
     auto* defaultFocusEnabled = new QCheckBox(QStringLiteral("Enable focus frequency"), trackDefaultsBox);
@@ -1047,7 +1045,6 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     auto* defaultFocusFrequency = makeSpin(preferences_.views.focusFrequencyHz, 40, 8000);
     defaultFocusFrequency->setSuffix(QStringLiteral(" Hz"));
     trackDefaultsForm->addRow(QString(), defaultGridLock);
-    trackDefaultsForm->addRow(QString(), defaultTrackLoop);
     trackDefaultsForm->addRow(QStringLiteral("Playback speed"), defaultTrackSpeed);
     trackDefaultsForm->addRow(QStringLiteral("Pitch semitones"), defaultTrackPitch);
     trackDefaultsForm->addRow(QString(), defaultFocusEnabled);
@@ -1432,7 +1429,7 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
         {chordFollow, "chord-follow"}, {drumFollow, "drum-follow"},
         {guitarStrings, "guitar-strings"}, {guitarTuning, "guitar-tuning"},
         {defaultGridLock, "track-grid-lock"},
-        {defaultTrackLoop, "track-loop"}, {defaultTrackSpeed, "track-speed"},
+        {defaultTrackSpeed, "track-speed"},
         {defaultTrackPitch, "track-pitch"},
         {defaultFocusEnabled, "focus-enabled"},
         {defaultFocusPreset, "focus-preset"},
@@ -1667,7 +1664,7 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     updated.views.guitarStrings = guitarStrings->currentData().toInt();
     updated.views.guitarDropTuning = guitarTuning->currentData().toBool();
     updated.views.trackGridLock = defaultGridLock->isChecked();
-    updated.views.trackLoop = defaultTrackLoop->isChecked();
+    updated.views.trackLoop = true;
     updated.views.trackSpeed = defaultTrackSpeed->value();
     updated.views.trackPitch = defaultTrackPitch->value();
     updated.views.focusFrequencyEnabled = defaultFocusEnabled->isChecked();

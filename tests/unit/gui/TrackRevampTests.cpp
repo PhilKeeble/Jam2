@@ -12,6 +12,7 @@
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QInputDialog>
+#include <QMessageBox>
 #include <QTimer>
 #include <QMenu>
 #include <QDir>
@@ -217,7 +218,10 @@ void key(QWidget& widget, int value, Qt::KeyboardModifiers modifiers = Qt::NoMod
 QToolButton* button(TrackTimelineWidget& widget, const QString& id)
 {
     for (auto* b : widget.findChildren<QToolButton*>())
-        if (jam2::gui::guiControlId(*b) == "looper.edit." + id)
+        if (jam2::gui::guiControlId(*b) == (id == "snap" ? QStringLiteral("looper.grid-lock")
+                                            : id == "fit" || id.startsWith("zoom-")
+                                                ? QStringLiteral("looper.timeline.") + id
+                                                : QStringLiteral("looper.edit.") + id))
             return b;
     throw std::runtime_error("missing toolbar button");
 }
@@ -317,6 +321,82 @@ void widgetPresentation()
     click(*gain, handle(gain).center());
     require(changes == 2 && p.banks()[0].lanes[0].gainDb == -6.013,
             "clicking a stationary slider preserves exact stored gain without creating an edit");
+    const auto beforeFade = p.toJson();
+    const auto fadeHandle = widget.clipGeometry(0).topLeft() + QPoint(7, 7);
+    mouse(widget, QEvent::MouseButtonPress, fadeHandle);
+    mouse(widget, QEvent::MouseMove, fadeHandle + QPoint(40, 0));
+    mouse(widget, QEvent::MouseButtonRelease, fadeHandle + QPoint(40, 0));
+    require(p.banks()[0].lanes[0].fadeInFrames > 0, "visible clip corner edits a fade without a duration modal");
+    button(widget, "undo")->click();
+    require(p.toJson() == beforeFade, "visible fade edit remains undoable");
+    bool snapped = true;
+    widget.onGridLockChanged = [&](bool enabled)
+    {
+        snapped = enabled;
+        p.setGridLockEnabled(enabled);
+    };
+    button(widget, "snap")->click();
+    require(snapped && p.gridLockEnabled() && button(widget, "snap")->isChecked(),
+            "toolbar grid icon updates typed snap state");
+    widget.setGridLockEnabled(false);
+    require(!button(widget, "snap")->isChecked(), "incoming grid setting updates the toolbar icon");
+    snapped = false;
+    button(widget, "snap")->setChecked(true);
+    require(snapped && p.gridLockEnabled(), "automation checking the grid icon updates the same typed state");
+    widget.setGridLockEnabled(false);
+    require(!button(widget, "fit")->isEnabled() && !button(widget, "zoom-out")->isEnabled(),
+            "fitted timeline disables fit and zoom-out");
+    button(widget, "zoom-in")->click();
+    require(widget.timelineZoomLevel() == 1 && widget.minimumWidth() > 1100 &&
+                button(widget, "fit")->isEnabled(),
+            "toolbar zoom changes the actual native timeline width");
+    button(widget, "zoom-out")->click();
+    require(widget.timelineZoomLevel() == 0, "toolbar zoom-out returns to fit");
+    for (int n = 0; n < 6; ++n)
+        button(widget, "zoom-in")->click();
+    require(widget.timelineZoomLevel() == 6 && !button(widget, "zoom-in")->isEnabled(),
+            "timeline zoom has a bounded maximum");
+    widget.setInteractionsProtected(true);
+    button(widget, "fit")->click();
+    require(widget.timelineZoomLevel() == 0 && !button(widget, "snap")->isEnabled(),
+            "view zoom remains usable while recording protects edits");
+    widget.setInteractionsProtected(false);
+    widget.resize(1100, widget.height());
+    widget.setGridPosition(0, true, 120, 4, 1);
+    const QRect firstBeat = widget.beatMarkerGeometry();
+    widget.setPlaybackMarkers(1500, -1, -1);
+    widget.setQueuedSeek(500, 2);
+    require(firstBeat.isValid() && widget.beatMarkerGeometry() == firstBeat &&
+                firstBeat.bottom() < widget.rulerGeometry().top() + 16,
+            "independent metronome dot occupies the ruler above numbers without following playback or queued "
+            "seeking");
+    widget.setGridPosition(499, true, 120, 4, 1);
+    require(widget.beatMarkerGeometry() == firstBeat, "beat dot holds its position between beats");
+    widget.setGridPosition(500, true, 120, 4, 1);
+    const auto secondBeat = widget.beatMarkerGeometry();
+    require(
+        std::abs(secondBeat.center().x() - firstBeat.center().x() - widget.rulerGeometry().width() / 4.0) < 2,
+        "beat dot steps to the next ruler beat on the metronome boundary");
+    widget.setInteractionsProtected(true);
+    widget.setGridPosition(1000, true, 120, 4, 1);
+    require(widget.beatMarkerGeometry().center().x() > secondBeat.center().x(),
+            "beat dot keeps advancing while recording protects editing controls");
+    widget.setInteractionsProtected(false);
+    widget.setGridPosition(500, true, 120, 4, 1);
+    const auto painted = widget.grab().toImage();
+    const QPoint dotPixel = secondBeat.center() * painted.devicePixelRatio();
+    require(painted.pixelColor(dotPixel) == jam2::gui::theme::accent,
+            "native ruler paints the separate teal beat dot");
+    widget.setGridPosition(2000, true, 120, 4, 1);
+    require(widget.beatMarkerGeometry() == firstBeat, "beat dot wraps at the timeline extent");
+    widget.setGridPosition(500, true, 60, 4, 1);
+    require(widget.beatMarkerGeometry() == firstBeat, "beat dot follows tempo changes");
+    widget.setGridPosition(167, true, 120, 6, 3);
+    require(widget.beatMarkerGeometry().center().x() > firstBeat.center().x(),
+            "compound-meter pulse units affect beat dot timing");
+    widget.setGridPosition(500, false, 120, 4, 1);
+    require(!widget.beatMarkerGeometry().isValid(), "stopping the metronome hides its beat dot");
+    widget.setGridPosition(500, true, 120, 4, 1);
     const int wideRuler = widget.rulerGeometry().top();
     for (const int width : {1100, 800, 640})
     {
@@ -383,12 +463,37 @@ void widgetPresentation()
     click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Menu).center());
     require(trackMenuSeen && p.toJson() == beforeMenu,
             "track header menu opens its real native popup and cancels without edits");
+    int renamed = -1;
+    widget.onRename = [&](int item) { renamed = item; };
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Rename).center());
+    require(renamed == 0, "visible pencil routes rename to its track");
+    bool deleteSeen = false;
+    const auto beforeDelete = p.toJson();
+    QTimer::singleShot(0,
+                       [&]
+                       {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            deleteSeen = true;
+            dialog->reject();
+        }
+    });
+    click(widget, widget.headerActionGeometry(1, TrackTimelineWidget::HeaderAction::Delete).center());
+    require(deleteSeen && p.toJson() == beforeDelete,
+            "visible trash opens a real cancellable track deletion dialog");
     QPointer<QSlider> removed = widget.trackGainSlider(1);
-    require(editor.removeTrack(0, 1), "remove second track for volume ownership check");
-    refresh();
+    QTimer::singleShot(0,
+                       []
+                       {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            for (auto* choice : dialog->buttons())
+                if (dialog->buttonRole(choice) == QMessageBox::DestructiveRole)
+                    choice->click();
+    });
+    click(widget, widget.headerActionGeometry(1, TrackTimelineWidget::HeaderAction::Delete).center());
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    require(removed.isNull() && widget.trackGainSlider(0) == gain,
-            "removing a track destroys only its owned volume control");
+    require(p.banks()[0].lanes.size() == 1 && removed.isNull() && widget.trackGainSlider(0) == gain,
+            "confirmed header deletion removes only its track and owned volume control");
 }
 void widgetActions()
 {
@@ -487,40 +592,55 @@ void widgetActions()
         require(widget.grab().save(QDir(artifactFolder).filePath("track-editor.png")),
                 "capture native production track view");
     }
-    // The real numeric fade modal has a cancellation boundary, not just a
-    // helper call. Closing its menu via Escape leaves the model unchanged.
     const auto modalBefore = p.toJson();
-    QTimer::singleShot(0,
-                       []
-                       {
-        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
-            menu->close();
-    });
-    mouse(widget, QEvent::MouseButtonPress, widget.clipGeometry(0).center(), Qt::RightButton);
-    require(p.toJson() == modalBefore, "cancelled native context menu preserves state");
-    bool fadeDialogSeen = false;
+    QStringList menuLabels;
     QTimer::singleShot(0,
                        [&]
                        {
         if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
         {
-            menu->setActiveAction(menu->actions()[3]);
-            QTimer::singleShot(0,
-                               [&]
-                               {
-                if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
-                {
-                    fadeDialogSeen = true;
-                    dialog->reject();
-                }
-            });
-            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-            QApplication::sendEvent(menu, &enter);
+            for (auto* entry : menu->actions())
+                menuLabels.append(entry->text());
+            menu->close();
         }
     });
     mouse(widget, QEvent::MouseButtonPress, widget.clipGeometry(0).center(), Qt::RightButton);
-    require(fadeDialogSeen && p.toJson() == modalBefore,
-            "real fade-duration dialog cancellation preserves model");
+    require(menuLabels == QStringList{"Remove WAV", "Analyze WAV", "Reveal WAV"} && p.toJson() == modalBefore,
+            "WAV popup contains only the requested three actions in order and cancels without edits");
+    int analyzed = -1, revealed = -1;
+    widget.onAnalyzeWav = [&](int item) { analyzed = item; };
+    widget.onRevealWav = [&](int item) { revealed = item; };
+    const auto chooseWavAction = [&](int index)
+    {
+        QTimer::singleShot(0,
+                           [index]
+                           {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+            {
+                menu->setActiveAction(menu->actions()[index]);
+                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(menu, &enter);
+            }
+        });
+        mouse(widget, QEvent::MouseButtonPress, widget.clipGeometry(0).center(), Qt::RightButton);
+    };
+    chooseWavAction(1);
+    chooseWavAction(2);
+    require(analyzed == 0 && revealed == 0,
+            "simplified WAV menu routes analyze and reveal to the clicked clip");
+    chooseWavAction(0);
+    require(p.banks()[0].lanes[0].assetHash.isEmpty() &&
+                p.banks()[0].lanes.size() == widget.laneViews().size(),
+            "WAV menu removes audio while retaining the track");
+    button(widget, "undo")->click();
+    const auto fadeRect = widget.clipGeometry(0);
+    const auto fadeHandle = fadeRect.topLeft() + QPoint(7, 7);
+    const auto fadeBefore = p.toJson();
+    mouse(widget, QEvent::MouseButtonPress, fadeHandle);
+    mouse(widget, QEvent::MouseMove, fadeHandle + QPoint(12, 0));
+    key(widget, Qt::Key_Escape);
+    mouse(widget, QEvent::MouseButtonRelease, fadeHandle + QPoint(12, 0));
+    require(p.toJson() == fadeBefore, "Escape cancels the visible fade handle without a duration dialog");
     const auto dragged = widget.clipGeometry(0).center();
     mouse(widget, QEvent::MouseButtonPress, dragged);
     mouse(widget, QEvent::MouseMove, dragged + QPoint(20, 0));

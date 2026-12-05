@@ -36,7 +36,7 @@ if(WIN32)
     set_tests_properties(jam2_track_revamp_units jam2_four_track_seek_integration PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
 endif()
-set_property(TEST jam2_looper_project_units jam2_prepared_mix_renderer_units
+set_property(TEST jam2_workspace_state_units jam2_four_performance_integration jam2_looper_project_units jam2_prepared_mix_renderer_units
     jam2_track_recording_workflow_units jam2_project_persistence_units
     jam2_track_workspace_support_units jam2_control_wire_units
     jam2_four_loopback_sync_auto_integration jam2_four_loopback_sync_manual_integration
@@ -44,7 +44,8 @@ set_property(TEST jam2_looper_project_units jam2_prepared_mix_renderer_units
 add_custom_target(jam2_tests_track_revamp DEPENDS jam2 jam2_track_revamp_tests
     jam2_looper_project_tests jam2_prepared_mix_renderer_tests
     jam2_track_recording_workflow_tests jam2_project_persistence_tests
-    jam2_track_workspace_support_tests jam2_control_wire_tests jam2_four_gui_modal_integration)
+    jam2_track_workspace_support_tests jam2_control_wire_tests jam2_four_gui_modal_integration
+    jam2_workspace_state_tests jam2_four_performance_integration)
 add_dependencies(jam2_tests_gui jam2_track_revamp_tests)
 add_dependencies(jam2_tests_unit jam2_track_revamp_tests)
 add_dependencies(jam2_tests_all jam2_track_revamp_tests)

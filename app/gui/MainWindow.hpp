@@ -680,8 +680,6 @@ private:
     QPushButton* loopStartButton_ = nullptr;
     QPushButton* loopEndButton_ = nullptr;
     QPushButton* clearLoopButton_ = nullptr;
-    QCheckBox* loopEnabledCheck_ = nullptr;
-    QCheckBox* trackGridLockCheck_ = nullptr;
     QSlider* trackLevelSlider_ = nullptr;
     QLabel* trackLevelDbLabel_ = nullptr;
     QSlider* mixTrackLevelSlider_ = nullptr;

@@ -23,6 +23,7 @@ public:
     std::function<void(bool)> onPunchChanged;
     std::function<void(int)> onRecordAgain;
     std::function<void(int, int, qint64)> onClipMoved;
+    std::function<void(bool)> onGridLockChanged;
     void setLanes(QVector<LaneView>, int, int, int, int, qint64, double, int, bool);
     void setPlaybackMarkers(qint64, qint64, qint64);
     void setGridPosition(qint64, bool, double, int, int);
@@ -59,12 +60,16 @@ public:
     QRect rulerGeometry() const;
     QRect loopGeometry() const;
     QRect takeGeometry(int item) const;
+    QRect beatMarkerGeometry() const;
+    void setGridLockEnabled(bool enabled);
     enum class HeaderAction
     {
         Arm,
         Mute,
         Solo,
         Takes,
+        Rename,
+        Delete,
         Menu
     };
     QRect headerActionGeometry(int item, HeaderAction action) const;
@@ -128,6 +133,7 @@ private:
     QWidget* toolbar_ = nullptr;
     QVector<QWidget*> toolbarGroups_;
     int toolbarHeight_ = 80;
+    int zoomViewportWidth_ = 0;
     struct GainControl
     {
         QWidget* container = nullptr;
@@ -137,12 +143,16 @@ private:
     };
     QMap<QString, GainControl> gains_;
     QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
+    QToolButton *snapButton_ = nullptr, *fitButton_ = nullptr, *zoomOutButton_ = nullptr,
+                *zoomInButton_ = nullptr;
     QVector<QToolButton*> tools_;
     QVector<Row> rows_;
     QSet<QString> expanded_;
     QMap<QString, QString> remote_;
     int bank_ = 0, selected_ = -1, armed_ = -1, rate_ = 48000, beats_ = 4, pulses_ = 1;
     qint64 minimumFrames_ = 1, liveEnd_ = 0, playheadMs_ = -1, queuedMs_ = -1;
+    qint64 gridMs_ = 0;
+    bool gridRunning_ = false;
     quint64 queuedBeat_ = 0;
     double bpm_ = 80;
     bool snap_ = true, protected_ = false, follow_ = true, punch_ = false, loopEnabled_ = false;
