@@ -4,6 +4,7 @@
 #include "ArrangementEditorDialog.hpp"
 #include "AudioDeviceUiSupport.hpp"
 #include "TrackWidgets.hpp"
+#include "TrackTimelineWidget.hpp"
 #include "TrackAssetOwnership.hpp"
 #include "LooperAssetFiles.hpp"
 #include "TrackWorkspaceSupport.hpp"
@@ -979,6 +980,10 @@ MainWindow::MainWindow(
                 switchId == sharedBankLaunch_.snapshot().switchId) {
                 cancelSharedBankLaunch(false, QStringLiteral("cancelled by the jam creator"));
             }
+            return;
+        }
+        if (type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set")) {
+            trackWorkspace_.trackSeek.receive(message);
             return;
         }
         if (type == QStringLiteral("bank.switch")) {
@@ -2217,6 +2222,7 @@ void MainWindow::startLocalPerform()
 
 void MainWindow::resetTrackSyncSessionState()
 {
+    trackWorkspace_.trackSeek.reset();
     ++songAssetCheckRevision_;
     songAssetCheckRetryTimer_.stop();
     pendingTrackContributions_.clear();
@@ -2648,6 +2654,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         };
     }
     int laneCount = 0;
+    int trackCount=0,clipCount=0,retainedTakeCount=0;
     QJsonArray assetHashes;
     QJsonArray assetAvailable;
     QJsonArray assetBytes;
@@ -2658,6 +2665,9 @@ QJsonObject MainWindow::automationContentSnapshot() const
     for (const LooperBank& bank : looperProject_.banks()) {
         laneCount += bank.lanes.size();
         for (const LooperLane& lane : bank.lanes) {
+            if(lane.itemKind==TrackItemKind::Track)++trackCount;
+            else if(lane.itemKind==TrackItemKind::Clip)++clipCount;
+            else ++retainedTakeCount;
             assetHashes.append(lane.assetHash.toLower());
             const QFileInfo assetFile(looperAssetAbsolutePath(lane));
             assetAvailable.append(!lane.assetHash.isEmpty() && assetFile.isFile());
@@ -2827,6 +2837,16 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("active_bank_lane_ids"), activeBankLaneIds},
         {QStringLiteral("bank_count"), looperProject_.banks().size()},
         {QStringLiteral("lane_count"), laneCount},
+        {QStringLiteral("track_count"), trackCount},
+        {QStringLiteral("clip_count"), clipCount},
+        {QStringLiteral("retained_take_count"), retainedTakeCount},
+        {QStringLiteral("track_edit_undo_steps"), trackWorkspace_.trackEditor.undoCount()},
+        {QStringLiteral("track_edit_redo_steps"), trackWorkspace_.trackEditor.redoCount()},
+        {QStringLiteral("track_edit_history_limit"), TrackEditController::historyLimit()},
+        {QStringLiteral("track_seek_pending_source_ms"), trackWorkspace_.trackSeek.pending().sourceMs},
+        {QStringLiteral("track_seek_pending_target_beat"), QString::number(trackWorkspace_.trackSeek.pending().targetBeat)},
+        {QStringLiteral("track_seek_pending_target_frame"), QString::number(trackWorkspace_.trackSeek.pending().targetFrame)},
+        {QStringLiteral("track_seek_minimum_lead_ms"), TrackSeekController::minimumLeadMs()},
         {QStringLiteral("asset_hashes"), assetHashes},
         {QStringLiteral("asset_available"), assetAvailable},
         {QStringLiteral("asset_bytes"), assetBytes},
@@ -3818,7 +3838,10 @@ void MainWindow::restartPreparedTrackQuantized()
     const int activeBank = looperProject_.activeBankIndex();
     const int beatsPerBar = bankMetronomePattern(activeBank).beats_per_bar;
     if (!trackRecordingWorkflow_.restartPrepared(
-            position, false, countInBars, beatsPerBar)) {
+            position, false, countInBars, beatsPerBar,
+            !jam2_.isNetworkRunning() || !jamSyncPolicy_.globalPlayback
+                ? TrackRecordingWorkflow::PreparedStartPosition::Cursor
+                : TrackRecordingWorkflow::PreparedStartPosition::Beginning)) {
         appendLog(QStringLiteral("engine command queue unavailable: prepared track restart"));
     }
 }
@@ -8912,7 +8935,7 @@ void MainWindow::addLooperWavs()
                 lane.sampleRateCompatible = true;
                 lane.sourceFrames = asset.metadata.frames;
                 lane.originKind = QStringLiteral("imported");
-                if (!looperProject_.appendLane(bankIndex, std::move(lane))) {
+                if (!trackWorkspace_.trackEditor.addTrack(bankIndex, std::move(lane))) {
                     appendLog(QStringLiteral("could not add WAV lane: ") + asset.sourcePath);
                     continue;
                 }
@@ -9031,9 +9054,8 @@ bool MainWindow::importWavIntoLooperLane(int laneIndex, const QString& sourcePat
             candidate.loopEndFrame = -1;
             candidate.loopEnabled = false;
             const bool attached = targetLaneId.isEmpty()
-                ? looperProject_.appendLane(bankIndex, std::move(candidate))
-                : looperProject_.replaceLane(
-                    bankIndex, laneIndex, std::move(candidate));
+                ? trackWorkspace_.trackEditor.addTrack(bankIndex, std::move(candidate))
+                : trackWorkspace_.trackEditor.replaceAsset(bankIndex, laneIndex, std::move(candidate));
             if (!attached) {
                 QMessageBox::warning(this, QStringLiteral("Load WAV"),
                     targetLaneId.isEmpty()
@@ -9078,7 +9100,7 @@ void MainWindow::addEmptyLooperLane()
         return;
     }
     LooperLane lane;
-    if (!looperProject_.appendLane(viewedBankIndex_, std::move(lane))) {
+    if (!trackWorkspace_.trackEditor.addTrack(viewedBankIndex_, std::move(lane))) {
         appendLog(QStringLiteral("could not add empty lane"));
         return;
     }
@@ -9307,6 +9329,7 @@ bool MainWindow::showLaneRecordingDialog(
     localRecordingTargetBankId_ = looperProject_.banks().at(resolved.bank).id;
     localRecordingTargetLaneId_ = looperProject_.banks().at(resolved.bank)
         .lanes.at(resolved.lane).id;
+    trackRecordingWorkflow_.rememberLaneConfiguration(localRecordingTargetBankId_,localRecordingTargetLaneId_);
     recordedLaneImportStatus_ = QStringLiteral("armed");
     recordedLaneImportTargetId_ = localRecordingTargetLaneId_;
     recordedLaneImportLastHash_.clear();
@@ -9324,6 +9347,10 @@ bool MainWindow::showLaneRecordingDialog(
 
 void MainWindow::startArmedLooperLaneRecording()
 {
+    if (trackWorkspace_.punchRecordingRange && std::abs(trackController_.model().speed - 1.0) > 0.00001) {
+        QMessageBox::information(this,QStringLiteral("Punch recording"),QStringLiteral("Set playback speed to 1.00 before punch recording."));
+        return;
+    }
     if (loopbackRecordingStartFrame_ > 0) {
         cancelLoopbackCountIn();
         return;
@@ -10176,9 +10203,10 @@ void MainWindow::importLastCaptureToArmedLane()
             candidate.loopEnabled = false;
             const bool recovered = laneIndex < 0;
             const bool attached = recovered
-                ? looperProject_.appendLane(bankIndex, std::move(candidate))
-                : looperProject_.replaceLane(
-                    bankIndex, laneIndex, std::move(candidate));
+                ? trackWorkspace_.trackEditor.addTrack(bankIndex, std::move(candidate))
+                : trackWorkspace_.trackEditor.attachRecording(
+                    bankIndex, laneIndex, std::move(candidate), trackWorkspace_.punchRecordingRange,
+                    trackRecordingWorkflow_.captureMode() == TrackRecordingWorkflow::CaptureMode::Loopback);
             if (!attached) {
                 ++recordedLaneImportFailures_;
                 recordedLaneImportStatus_ = recovered
@@ -10199,6 +10227,10 @@ void MainWindow::importLastCaptureToArmedLane()
             }
             registerTransientTrackWav(result->stagedPath);
             looperWaveformCache_.remove(result->stagedPath);
+            if(!recovered){
+                const auto& items=looperProject_.banks()[bankIndex].lanes;
+                for(int index=0;index<items.size();++index)if(items[index].id==trackWorkspace_.trackEditor.lastRecordedItemId()){laneIndex=index;break;}
+            }
             const LooperLane& lane =
                 looperProject_.banks().at(bankIndex).lanes.at(laneIndex);
             recordedLaneImportStatus_ = QStringLiteral("attached");
@@ -10317,7 +10349,7 @@ void MainWindow::renameSelectedLooperLane()
         jam2::gui::GuiControlAvailability::Modal,
         QStringLiteral("looper.lane-rename-dialog"));
     if (dialog.exec() == QDialog::Accepted &&
-        looperProject_.renameLane(viewedBankIndex_, row, nameEdit->text())) {
+        trackWorkspace_.trackEditor.rename(viewedBankIndex_, row, nameEdit->text())) {
         refreshLooperLanes();
         regeneratePreparedMix();
         syncLooperArrangement();
@@ -11033,22 +11065,23 @@ void MainWindow::updateTrackControls()
     if (loopEnabledCheck_) {
         const QSignalBlocker blocker(loopEnabledCheck_);
         loopEnabledCheck_->setChecked(model.loopEnabled);
+        loopEnabledCheck_->setText(QStringLiteral("Repeat loop range"));
         if (model.loopStartSeconds >= 0.0 && model.loopEndSeconds > model.loopStartSeconds) {
-            loopEnabledCheck_->setText(QStringLiteral("Loop: %1.%2 s to %3.%4 s")
+            loopEnabledCheck_->setToolTip(QStringLiteral("Loop: %1.%2 s to %3.%4 s")
                 .arg(static_cast<int>(model.loopStartSeconds))
                 .arg(static_cast<int>(std::llround(model.loopStartSeconds * 10.0)) % 10)
                 .arg(static_cast<int>(model.loopEndSeconds))
                 .arg(static_cast<int>(std::llround(model.loopEndSeconds * 10.0)) % 10));
         } else if (model.loopStartSeconds >= 0.0) {
-            loopEnabledCheck_->setText(QStringLiteral("Loop from %1.%2 s")
+            loopEnabledCheck_->setToolTip(QStringLiteral("Loop from %1.%2 s")
                 .arg(static_cast<int>(model.loopStartSeconds))
                 .arg(static_cast<int>(std::llround(model.loopStartSeconds * 10.0)) % 10));
         } else if (model.loopEndSeconds >= 0.0) {
-            loopEnabledCheck_->setText(QStringLiteral("Loop to %1.%2 s")
+            loopEnabledCheck_->setToolTip(QStringLiteral("Loop to %1.%2 s")
                 .arg(static_cast<int>(model.loopEndSeconds))
                 .arg(static_cast<int>(std::llround(model.loopEndSeconds * 10.0)) % 10));
         } else {
-            loopEnabledCheck_->setText(QStringLiteral("Loop whole track"));
+            loopEnabledCheck_->setToolTip(QStringLiteral("Repeat the whole timeline until a loop passage is selected"));
         }
     }
     const bool trackCompatible = trackController_.model().sampleRateCompatible;
@@ -11174,7 +11207,8 @@ void MainWindow::startInputCapture(std::uint64_t targetFrame, int countInBars)
             this, QStringLiteral("Jam2 Track Recording"), rateError);
         return;
     }
-    QString output = laneRecordingState_.outputPath.trimmed();
+    QString output = TrackRecordingWorkflow::newTakeOutputPath(laneRecordingState_.outputPath.trimmed());
+    laneRecordingState_.outputPath = output;
     if (isAutoCapturePath(output)) {
 
         output = timestampedCapturePath(
@@ -11275,7 +11309,8 @@ void MainWindow::startInputCaptureAtGroupSchedule(
         publishLocalTrackRecordingState(QStringLiteral("complete"));
         return;
     }
-    QString output = laneRecordingState_.outputPath.trimmed();
+    QString output = TrackRecordingWorkflow::newTakeOutputPath(laneRecordingState_.outputPath.trimmed());
+    laneRecordingState_.outputPath = output;
     if (isAutoCapturePath(output)) {
         output = timestampedCapturePath(
             QStringLiteral("track-input"),
@@ -11352,7 +11387,8 @@ void MainWindow::startLoopbackCapture()
             this, QStringLiteral("Jam2 Loopback Recording"), rateError);
         return;
     }
-    QString output = laneRecordingState_.outputPath.trimmed();
+    QString output = TrackRecordingWorkflow::newTakeOutputPath(laneRecordingState_.outputPath.trimmed());
+    laneRecordingState_.outputPath = output;
     if (isAutoCapturePath(output)) {
         output = timestampedCapturePath(
             QStringLiteral("loopback"),
@@ -11380,10 +11416,17 @@ void MainWindow::startLoopbackCapture()
     options.bpm = pattern.bpm;
     options.beatsPerBar = pattern.beats_per_bar;
     options.tempoPulseUnits = pattern.tempo_pulse_units;
+    if (trackWorkspace_.punchRecordingRange) {
+        options.durationFrames = trackWorkspace_.punchRecordingRange->end;
+    }
     options.silenceThresholdDb = laneRecordingState_.silenceThresholdDb;
     options.tailSilenceMs = laneRecordingState_.tailSilenceMs;
     options.trimLeadingSilence = laneRecordingState_.trimLeading;
     options.trimTrailingSilence = laneRecordingState_.trimTrailing;
+    if (trackWorkspace_.punchRecordingRange) {
+        options.trimLeadingSilence = false;
+        options.trimTrailingSilence = false;
+    }
 
     QString error;
     appendLog(QStringLiteral(
@@ -11815,8 +11858,12 @@ void MainWindow::updateTrackTimeline()
     auto& model = trackController_.model();
     qint64 position = currentAudibleTrackPositionMs();
     if (looperStack_) {
+        trackWorkspace_.trackSeek.update();
+        looperStack_->setLoopEnabled(model.loopEnabled);
+        const auto& pending = trackWorkspace_.trackSeek.pending();
+        looperStack_->setQueuedSeek(viewedBankIndex_==looperProject_.activeBankIndex()?pending.sourceMs:-1, pending.targetBeat);
         looperStack_->setPlaybackMarkers(
-            preparedMixLifecycle_.active().sourcePositionMs(position),
+            viewedBankIndex_==looperProject_.activeBankIndex()?preparedMixLifecycle_.active().sourcePositionMs(position):-1,
             preparedMixLifecycle_.active().sourcePositionMs(model.loopStartSeconds >= 0.0 ? static_cast<qint64>(std::llround(model.loopStartSeconds * 1000.0)) : -1),
             preparedMixLifecycle_.active().sourcePositionMs(model.loopEndSeconds >= 0.0 ? static_cast<qint64>(std::llround(model.loopEndSeconds * 1000.0)) : -1));
     }
@@ -12406,6 +12453,7 @@ void MainWindow::publishLocalTrackBatch(const QString& requestedBatchId)
             };
             TrackReferenceMetadata{lane.referenceKind, lane.referenceSourceSignature,
                 lane.referenceBpm, lane.referenceStale}.writeTo(track);
+            TrackItemMetadata::fromLane(lane).writeTo(track);
             tracks.append(track);
             batchHashes.insert(lane.assetHash);
             trackOfferAssetPaths_.insert(lane.assetHash, looperAssetAbsolutePath(lane));
@@ -12604,6 +12652,7 @@ void MainWindow::handleTrackBatchOffer(
             offerFrame(track, QStringLiteral("loop_end_frame"), -1),
             track.value(QStringLiteral("loop_enabled")).toBool(),
             TrackReferenceMetadata::fromJson(track),
+            TrackItemMetadata::fromJson(track),
         });
         insertedAny = true;
         if (!validatedTrackAssetHashes_.contains(hash)) {
@@ -13249,6 +13298,11 @@ void MainWindow::applyPendingTrackContributions()
             }
         }
         auto& lanes = stagedProject.banks()[contribution.bankIndex].lanes;
+        if(contribution.item.kind!=TrackItemKind::Track && !contribution.item.trackId.isEmpty()) {
+            const bool found=std::any_of(lanes.cbegin(),lanes.cend(),[&](const auto& lane){return lane.id==contribution.item.trackId;});
+            if(!found){LooperLane root;root.id=contribution.item.trackId;root.name=contribution.name;
+                if(!stagedProject.appendLane(contribution.bankIndex,root))continue;}
+        }
         int targetIndex = -1;
         for (int index = 0; index < lanes.size(); ++index) {
             if (lanes.at(index).id == contribution.targetLaneId) {
@@ -13268,7 +13322,9 @@ void MainWindow::applyPendingTrackContributions()
         bool applied = false;
         int matchingHashIndex = -1;
         for (int index = 0; index < lanes.size(); ++index) {
-            if (lanes.at(index).assetHash == contribution.assetHash) {
+            if (lanes.at(index).assetHash == contribution.assetHash &&
+                (lanes.at(index).id==contribution.targetLaneId ||
+                 (contribution.item.kind==TrackItemKind::Track && lanes.at(index).itemKind==TrackItemKind::Track))) {
                 matchingHashIndex = index;
                 break;
             }
@@ -13286,6 +13342,7 @@ void MainWindow::applyPendingTrackContributions()
             }
             if (lane.referenceKind.isEmpty() && !contribution.reference.kind.isEmpty()) {
                 contribution.reference.applyTo(lane);
+                contribution.item.applyTo(lane);
                 arrangementChanged = true;
             }
             if (lane.localOnly) {
@@ -13312,6 +13369,7 @@ void MainWindow::applyPendingTrackContributions()
             lane.localOnly = false;
             lane.originKind = QStringLiteral("peer");
             contribution.reference.applyTo(lane);
+            contribution.item.applyTo(lane);
             if (!contribution.name.trimmed().isEmpty() &&
                 (lane.name.trimmed().isEmpty() || isDefaultEmptyTrackName(lane.name))) {
                 lane.name = contribution.name;
@@ -13337,6 +13395,7 @@ void MainWindow::applyPendingTrackContributions()
             lane.localOnly = false;
             lane.originKind = QStringLiteral("peer");
             contribution.reference.applyTo(lane);
+            contribution.item.applyTo(lane);
             lane.startFrame = contribution.startFrame;
             lane.stopFrame = contribution.stopFrame;
             lane.loopStartFrame = contribution.loopStartFrame;
@@ -15287,6 +15346,7 @@ bool MainWindow::loadSongJson(const QJsonObject& object, SongLoadOrigin origin)
     // relocateManagedPaths must update the incoming model, otherwise assigning
     // loadedLooper afterward restores paths into the directory just moved.
     looperProject_ = std::move(loadedLooper);
+    if(origin==SongLoadOrigin::Project){trackWorkspace_.trackEditor.clearHistory();trackWorkspace_.trackSeek.reset();trackWorkspace_.punchRecordingRange.reset();if(looperStack_)looperStack_->setPunchEnabled(false);}
     if (!jamStorage_.isSaved() &&
         chordModel_.title() != jamStorage_.displayName()) {
         const QString oldRoot = jamStorage_.rootFolder();
@@ -15842,6 +15902,9 @@ void MainWindow::newSong()
     projectPersistence_.initializeWorkspace(jamStorage_.rootFolder());
     stopTrackMetronome();
     trackController_ = SharedTrackController{};
+    trackWorkspace_.trackEditor.clearHistory();
+    trackWorkspace_.punchRecordingRange.reset();
+    if(looperStack_)looperStack_->setPunchEnabled(false);
     looperProject_ = LooperProject{};
     looperProject_.ensureInitialEmptyLanes();
     applyNewJamDefaults();
@@ -16089,6 +16152,7 @@ void MainWindow::relocateManagedPaths(const QString& oldRoot, const QString& new
     for (LooperBank& bank : looperProject_.banks()) {
         for (LooperLane& lane : bank.lanes) lane.assetPath = relocated(lane.assetPath);
     }
+    trackWorkspace_.trackEditor.relocateAssetPaths(relocated);
     trackController_.model().filePath = relocated(trackController_.model().filePath);
     preparedMixLifecycle_.relocatePaths(relocated);
     if (!trackRecordingWorkflow_.lastCapturePath().isEmpty()) {
@@ -16160,6 +16224,7 @@ void MainWindow::discardObsoleteReferenceWavs(const QSet<QString>& paths)
     for (const QString& path : paths) {
         looperWaveformCache_.remove(path);
         if (!looperAssetPathIsReferenced(path) &&
+            !trackWorkspace_.trackEditor.referencesAssetPath(path,projectPersistence_.projectFolder()) &&
             !projectPersistence_.discardTransientWav(path) &&
             projectPersistence_.ownsTransientWav(path)) {
             pendingObsoleteReferencePaths_.insert(path);

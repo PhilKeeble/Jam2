@@ -1,0 +1,141 @@
+#pragma once
+#include "TrackWidgets.hpp"
+#include "TrackEditController.hpp"
+#include <QSet>
+#include <QToolButton>
+
+// The established virtual controls and lane presentation feed remain usable by
+// automation; the visible workspace groups source items into tracks and takes.
+class TrackTimelineWidget final : public LooperLaneStackWidget
+{
+public:
+    explicit TrackTimelineWidget(QWidget* parent = nullptr);
+    void bindEditor(TrackEditController& editor)
+    {
+        editor_ = &editor;
+    }
+    std::function<void()> onEdited;
+    std::function<void(qint64)> onSeek;
+    std::function<void(TrackFrameRange)> onLoopRange;
+    std::function<void()> onClearLoop;
+    std::function<void(bool)> onPunchChanged;
+    std::function<void(int)> onRecordAgain;
+    std::function<void(int, int, qint64)> onClipMoved;
+    void setLanes(QVector<LaneView>, int, int, int, int, qint64, double, int, bool);
+    void setPlaybackMarkers(qint64, qint64, qint64);
+    void setGridPosition(qint64, bool, double, int, int);
+    void setLiveRecordingEndFrame(qint64);
+    void setRemoteRecordingStates(QMap<QString, QString>, bool);
+    void setInteractionsProtected(bool);
+    void setWavTransferProgress(const QString&, qint64, qint64);
+    void setTimelineZoomLevel(int, int);
+    void setQueuedSeek(qint64 positionMs, quint64 targetBeat = 0);
+    void setFollowPlayhead(bool);
+    bool followPlayhead() const
+    {
+        return follow_;
+    }
+    void setPunchEnabled(bool);
+    void setLoopEnabled(bool enabled)
+    {
+        loopEnabled_ = enabled;
+        update();
+    }
+    bool punchEnabled() const
+    {
+        return punch_;
+    }
+    TrackFrameRange loopRange() const
+    {
+        return loop_.valid() ? loop_ : TrackFrameRange{0, extent()};
+    }
+    TrackFrameRange selectedRange() const
+    {
+        return selection_;
+    }
+    QRect clipGeometry(int item) const;
+    QRect rulerGeometry() const;
+    QRect loopGeometry() const;
+    QRect takeGeometry(int item) const;
+    bool invokeGuiVirtualControl(const QString&, const QString&, const QVariant&, QString&) override;
+    void requestRemoveTrack(int item);
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void dragEnterEvent(QDragEnterEvent*) override;
+    void dragMoveEvent(QDragMoveEvent*) override;
+    void dropEvent(QDropEvent*) override;
+
+private:
+    enum class Tool
+    {
+        Select,
+        Split,
+        Range,
+        Comp
+    };
+    enum class Drag
+    {
+        None,
+        Move,
+        Left,
+        Right,
+        FadeIn,
+        FadeOut,
+        LoopLeft,
+        LoopRight,
+        LoopMove,
+        LoopNew,
+        Selection,
+        Comp
+    };
+    struct Row
+    {
+        int root = -1;
+        int take = -1;
+        QRect area;
+    };
+    struct Gesture
+    {
+        Drag kind = Drag::None;
+        int item = -1;
+        int target = -1;
+        QString targetId;
+        QPoint origin;
+        qint64 frame = 0;
+        qint64 extent = 0;
+        TrackFrameRange range;
+        LooperLane original;
+    };
+    TrackEditController* editor_ = nullptr;
+    QWidget* toolbar_ = nullptr;
+    QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
+    QVector<QToolButton*> tools_;
+    QVector<Row> rows_;
+    QSet<QString> expanded_;
+    QMap<QString, QString> remote_;
+    int bank_ = 0, selected_ = -1, armed_ = -1, rate_ = 48000, beats_ = 4, pulses_ = 1;
+    qint64 minimumFrames_ = 1, liveEnd_ = 0, playheadMs_ = -1, queuedMs_ = -1;
+    quint64 queuedBeat_ = 0;
+    double bpm_ = 80;
+    bool snap_ = true, protected_ = false, follow_ = true, punch_ = false, loopEnabled_ = false;
+    Tool tool_ = Tool::Select;
+    TrackFrameRange loop_, selection_;
+    Gesture gesture_;
+    qint64 extent() const;
+    qint64 frameAt(int x, bool snap) const;
+    int xAt(qint64 frame) const;
+    int rowAt(int y) const;
+    int rootFor(int item) const;
+    int findId(const QString&) const;
+    void rebuildRows();
+    void commit(bool changed);
+    void action(const QString&);
+    void menu(int item, const QPoint&);
+    void drawWave(QPainter&, int, const QRect&, bool);
+};

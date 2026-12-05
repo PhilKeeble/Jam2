@@ -101,7 +101,7 @@ QSet<QString> newAssetHashes(
 {
     QSet<QString> hashes;
     for (auto it = branch.cbegin(); it != branch.cend(); ++it) {
-        if (base.contains(it.key())) continue;
+        if (base.contains(it.key()) || it.value().value(QStringLiteral("item_kind")).toInt() != 0) continue;
         const QString hash = it.value().value(QStringLiteral("asset_hash"))
             .toString().toLower();
         if (!hash.isEmpty()) hashes.insert(hash);
@@ -164,7 +164,7 @@ QJsonObject mergeConcurrentLooperMetadata(
                     // the same concurrent contribution. Keep the already-
                     // accepted lane. Do not collapse duplicates which existed
                     // in the base or were added by a later sequential edit.
-                    if (!proposedHash.isEmpty() &&
+                    if (proposedMap.value(key).value(QStringLiteral("item_kind")).toInt() == 0 && !proposedHash.isEmpty() &&
                         currentNewHashes.contains(proposedHash)) {
                         continue;
                     }
@@ -213,8 +213,14 @@ QJsonObject mergeConcurrentLooperMetadata(
             if (!order.contains(it.key())) order.append(it.key());
         }
         QJsonArray mergedLanes;
+        QSet<QString> trackIds;
+        for(auto it=mergedMap.cbegin();it!=mergedMap.cend();++it)if(it.value().value("item_kind").toInt()==0)trackIds.insert(it.value().value("id").toString());
         for (const QString& key : std::as_const(order)) {
-            if (mergedMap.contains(key)) mergedLanes.append(mergedMap.value(key));
+            if (mergedMap.contains(key)) {
+                const auto lane=mergedMap.value(key);
+                if(lane.value("item_kind").toInt()!=0&&!trackIds.contains(lane.value("track_id").toString()))continue;
+                mergedLanes.append(lane);
+            }
         }
         currentBank.insert(QStringLiteral("lanes"), mergedLanes);
         for (const QString& key : {QStringLiteral("id"), QStringLiteral("timing")}) {

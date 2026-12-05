@@ -42,6 +42,8 @@ struct GuiLoopbackOptions {
     QString outputPath;
     int targetSampleRate = 0;
     int durationBars = 0;
+    // Optional exact duration in targetSampleRate frames, used by punch takes.
+    std::uint64_t durationFrames = 0;
     double bpm = 120.0;
     int beatsPerBar = 4;
     int tempoPulseUnits = 1;

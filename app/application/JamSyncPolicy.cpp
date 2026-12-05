@@ -198,7 +198,8 @@ bool jam2JamSyncAllowsControlMessage(
         type == QStringLiteral("looper.recording.group.recover")) {
         return jam2JamSyncAllows(policy, JamSyncRoute::Recording);
     }
-    if (type == QStringLiteral("looper.recording.resync.request") ||
+    if (type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set") ||
+        type == QStringLiteral("looper.recording.resync.request") ||
         type == QStringLiteral("looper.recording.resync.state") ||
         type == QStringLiteral("bank.request") ||
         type == QStringLiteral("bank.prepare") ||

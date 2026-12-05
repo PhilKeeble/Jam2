@@ -59,6 +59,7 @@ QVector<TrackLanePresentation> TrackWorkspaceController::presentedLanes(int bank
         lane.loopEnabled = contribution.loopEnabled;
         lane.originKind = QStringLiteral("peer");
         contribution.reference.applyTo(lane);
+        contribution.item.applyTo(lane);
         pending.append({std::move(lane), true, contribution.contributionId});
     }
     const auto progress = assetTransfer.incomingProgress();

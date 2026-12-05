@@ -376,7 +376,9 @@ GuiLoopbackCaptureResult capture_mac_loopback(const GuiLoopbackOptions& options,
 
         const auto barFrames = recording_frames_for_bars(options.durationBars,
             options.beatsPerBar, options.bpm, sampleRate, options.tempoPulseUnits);
-        LoopbackTakeAccumulator capture(options, sampleRate, barFrames > 0
+        LoopbackTakeAccumulator capture(options, sampleRate, options.durationFrames > 0
+            ? static_cast<std::uint64_t>(std::llround(options.durationFrames * static_cast<double>(sampleRate) / qMax(1, options.targetSampleRate)))
+            : barFrames > 0
             ? barFrames : std::numeric_limits<std::uint64_t>::max());
         std::array<std::int32_t, kTransferFrames> samples{};
         auto nextHealthCheck = std::chrono::steady_clock::now();

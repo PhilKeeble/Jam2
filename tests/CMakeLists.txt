@@ -3024,6 +3024,7 @@ add_dependencies(jam2_tests_gui jam2_arrangement_editor_dialog_tests)
 add_dependencies(jam2_tests_all jam2_send_pacing_tests)
 add_dependencies(jam2_tests_all jam2_receive_budget_tests)
 add_test(NAME jam2_csv_serialization_performance COMMAND $<TARGET_FILE:jam2_cli_boundary_tests> --csv-performance)
+include("${CMAKE_CURRENT_SOURCE_DIR}/TrackRevamp.cmake")
 set_tests_properties(jam2_csv_serialization_performance PROPERTIES LABELS "unit;application;network;performance;delivery" TIMEOUT 30 RUN_SERIAL TRUE)
 if(WIN32)
     set_tests_properties(jam2_csv_serialization_performance PROPERTIES

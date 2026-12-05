@@ -10,6 +10,8 @@
 #include "SharedTrackController.hpp"
 #include "TrackRecordingWorkflow.hpp"
 #include "TrackWorkspaceSupport.hpp"
+#include "TrackEditController.hpp"
+#include "TrackSeekController.hpp"
 #include "ListeningToolsController.hpp"
 
 #include <QJsonObject>
@@ -64,6 +66,7 @@ public:
         qint64 loopEndFrame = -1;
         bool loopEnabled = false;
         TrackReferenceMetadata reference;
+        TrackItemMetadata item;
     };
 
     enum class IncomingAssetWorkflow {
@@ -115,7 +118,10 @@ public:
     SharedTrackController trackController;
     jam2::gui::ListeningToolsController listeningTools;
     LooperProject looperProject;
+    TrackEditController trackEditor{looperProject};
+    std::optional<TrackFrameRange> punchRecordingRange;
     TrackRecordingWorkflow recordingWorkflow;
+    TrackSeekController trackSeek{recordingWorkflow};
     BeatGridModel songModel;
     ProjectPersistenceCoordinator persistence;
     jam2::gui::PreparedMixLifecycle preparedMixLifecycle;

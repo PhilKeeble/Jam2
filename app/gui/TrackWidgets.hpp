@@ -334,6 +334,12 @@ public:
             const QString prefix = QStringLiteral("looper.lane.%1.").arg(lane);
             const QVariantMap state{
                 {QStringLiteral("lane"), lane},
+                {QStringLiteral("item_id"), view.lane.id},
+                {QStringLiteral("item_kind"), static_cast<int>(view.lane.itemKind)},
+                {QStringLiteral("track_id"), view.lane.trackId},
+                {QStringLiteral("take_number"), view.lane.takeNumber},
+                {QStringLiteral("fade_in_frames"), view.lane.fadeInFrames},
+                {QStringLiteral("fade_out_frames"), view.lane.fadeOutFrames},
                 {QStringLiteral("selected"), lane == selectedLane_},
                 {QStringLiteral("armed"), lane == armedLane_},
                 {QStringLiteral("muted"), view.lane.muted},

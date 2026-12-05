@@ -6,6 +6,8 @@
 
 #include <cstdint>
 
+enum class TrackItemKind { Track, Clip, Take };
+
 struct LooperLane {
     QString id;
     QString assetPath;
@@ -28,6 +30,14 @@ struct LooperLane {
     bool referenceStale = false;
     bool localOnly = false;
     QString originKind;
+    // Each WAV remains a normal hash-addressed asset. Clips and retained takes
+    // belong to a stable track ID, so storage and mesh transfer share one path.
+    TrackItemKind itemKind = TrackItemKind::Track;
+    QString trackId;
+    int takeNumber = 0;
+    qint64 fadeInFrames = 0;
+    qint64 fadeOutFrames = 0;
+    bool operator==(const LooperLane&) const = default;
 };
 
 struct LooperLaneRegion {

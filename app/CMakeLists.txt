@@ -138,7 +138,9 @@ add_library(jam2_looper_model STATIC
     gui/ConcurrentLooperMerge.cpp
     gui/ConcurrentLooperMerge.hpp
     gui/LooperProject.cpp
-    gui/LooperProject.hpp)
+    gui/LooperProject.hpp
+    gui/TrackEditController.cpp
+    gui/TrackEditController.hpp)
 target_compile_features(jam2_looper_model PUBLIC cxx_std_20)
 target_include_directories(jam2_looper_model PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/application"
@@ -588,6 +590,10 @@ add_executable(jam2 MACOSX_BUNDLE
     gui/ListeningToolsController.cpp
     gui/MainWindow.hpp
     gui/MainWindowPages.cpp
+    gui/TrackTimelineWidget.cpp
+    gui/TrackTimelineWidget.hpp
+    gui/TrackSeekController.cpp
+    gui/TrackSeekController.hpp
     gui/MainWindowPages.hpp
     gui/ActionTileRow.cpp
     gui/IdeaHeaderRow.cpp

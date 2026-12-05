@@ -24,6 +24,15 @@
 #include <vector>
 
 namespace {
+LooperLane audibleLane(const LooperBank& bank, LooperLane lane) {
+    if (!lane.trackId.isEmpty()) {
+        const auto parent = std::find_if(bank.lanes.cbegin(), bank.lanes.cend(),
+            [&](const auto& value) { return value.id == lane.trackId && value.itemKind == TrackItemKind::Track; });
+        if (parent == bank.lanes.cend()) lane.muted = true;
+        else { lane.gainDb = parent->gainDb; lane.muted = parent->muted; lane.solo = parent->solo; }
+    }
+    return lane;
+}
 void put16(QByteArray& b, quint16 v) { b.append(char(v)); b.append(char(v >> 8)); }
 void put32(QByteArray& b, quint32 v) { b.append(char(v)); b.append(char(v >> 8)); b.append(char(v >> 16)); b.append(char(v >> 24)); }
 QString absoluteAsset(const QString& folder, const QString& path) { return QFileInfo(path).isAbsolute() ? path : QDir(folder).absoluteFilePath(path); }
@@ -143,11 +152,12 @@ bool PreparedMixRenderer::hasRenderableSources(const LooperProject& project, int
     const LooperBank& bank = project.banks().at(bankIndex);
     const bool anySolo = std::any_of(
         bank.lanes.cbegin(), bank.lanes.cend(), [](const LooperLane& lane) {
-            return lane.sampleRateCompatible && lane.solo && !lane.muted;
+            return lane.itemKind == TrackItemKind::Track && lane.sampleRateCompatible && lane.solo && !lane.muted;
         });
     return std::any_of(
-        bank.lanes.cbegin(), bank.lanes.cend(), [anySolo](const LooperLane& lane) {
-            return lane.sampleRateCompatible && !lane.muted &&
+        bank.lanes.cbegin(), bank.lanes.cend(), [anySolo, &bank](const LooperLane& item) {
+            const auto lane = audibleLane(bank, item);
+            return lane.itemKind != TrackItemKind::Take && lane.sampleRateCompatible && !lane.muted &&
                 (!anySolo || lane.solo) && !lane.assetPath.trimmed().isEmpty();
         });
 }
@@ -192,7 +202,7 @@ PreparedMixResult PreparedMixRenderer::render(
     const LooperBank& bank = project.banks().at(result.bankIndex);
     bool anySolo = false;
     for (const LooperLane& lane : bank.lanes) {
-        anySolo = anySolo || (lane.sampleRateCompatible && lane.solo && !lane.muted);
+        anySolo = anySolo || (lane.itemKind == TrackItemKind::Track && lane.sampleRateCompatible && lane.solo && !lane.muted);
     }
 
     const qint64 maxFrames = 5LL * 60LL * qMax(1, sampleRate);
@@ -209,8 +219,9 @@ PreparedMixResult PreparedMixRenderer::render(
     sources.reserve(static_cast<std::size_t>(bank.lanes.size()));
     qint64 length = 0;
 
-    for (const LooperLane& lane : bank.lanes) {
-        if (!lane.sampleRateCompatible || lane.muted || (anySolo && !lane.solo) ||
+    for (const LooperLane& item : bank.lanes) {
+        const auto lane = audibleLane(bank, item);
+        if (lane.itemKind == TrackItemKind::Take || !lane.sampleRateCompatible || lane.muted || (anySolo && !lane.solo) ||
             lane.assetPath.trimmed().isEmpty()) {
             continue;
         }
@@ -367,9 +378,15 @@ PreparedMixResult PreparedMixRenderer::render(
                 continue;
             }
             const qint64 monoIndex = in - source.sourceStart;
+            const qint64 relative = out - source.outputStart;
+            const qint64 remaining = source.outputEnd - 1 - out;
+            const double fadeIn = source.lane.fadeInFrames > 0
+                ? qBound(0.0, static_cast<double>(relative) / source.lane.fadeInFrames, 1.0) : 1.0;
+            const double fadeOut = source.lane.fadeOutFrames > 0
+                ? qBound(0.0, static_cast<double>(remaining) / source.lane.fadeOutFrames, 1.0) : 1.0;
             const std::int64_t summed =
                 static_cast<std::int64_t>(mix[static_cast<std::size_t>(out)]) +
-                static_cast<std::int64_t>(std::llround(mono[static_cast<std::size_t>(monoIndex)] * gain));
+                static_cast<std::int64_t>(std::llround(mono[static_cast<std::size_t>(monoIndex)] * gain * fadeIn * fadeOut));
             mix[static_cast<std::size_t>(out)] = static_cast<qint32>(std::clamp<std::int64_t>(
                 summed,
                 std::numeric_limits<qint32>::min(),

@@ -9,6 +9,7 @@
 #include "GuiTheme.hpp"
 #include "SessionController.hpp"
 #include "TrackWidgets.hpp"
+#include "TrackTimelineWidget.hpp"
 #include "ContentLimits.hpp"
 
 #include "tuning_profile.hpp"
@@ -1272,7 +1273,8 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     recordingContextLayout->addWidget(w.recordingCountdownLabel_);
     w.recordingContextFrame_->hide();
 
-    w.looperStack_ = new LooperLaneStackWidget(page);
+    w.looperStack_ = new TrackTimelineWidget(page);
+    w.looperStack_->bindEditor(w.trackWorkspace_.trackEditor);
     w.trackSpeedSlider_ = new QSlider(Qt::Horizontal, page);
     w.trackSpeedSlider_->setRange(10, 200);
     w.trackSpeedSlider_->setValue(100);
@@ -1564,9 +1566,10 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     auto* loopLabel = new QLabel(QStringLiteral("LOOP"), page);
     loopLabel->setObjectName(QStringLiteral("BankStripLabel"));
     loopRow->addWidget(loopLabel);
-    loopRow->addWidget(w.loopStartButton_);
-    loopRow->addWidget(w.loopEndButton_);
-    loopRow->addWidget(w.clearLoopButton_);
+    w.loopStartButton_->hide();
+    w.loopEndButton_->hide();
+    w.clearLoopButton_->hide();
+    w.loopEnabledCheck_->setText(QStringLiteral("Repeat loop range"));
     loopRow->addWidget(w.loopEnabledCheck_);
     loopRow->addStretch(1);
     loopRow->addWidget(loopOptionsControl);
@@ -1825,8 +1828,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     w.looperStack_->onWavDropped = [&w](int lane, const QString& path) {
         w.importWavIntoLooperLane(lane, path);
     };
-    w.looperStack_->onMute = [&w](int lane) { if (!w.sharedRecordingProtected()) { w.selectedLooperLane_ = lane; w.toggleSelectedLooperLaneMute(); } };
-    w.looperStack_->onSolo = [&w](int lane) { if (!w.sharedRecordingProtected()) { w.selectedLooperLane_ = lane; w.toggleSelectedLooperLaneSolo(); } };
     w.looperStack_->onArm = [&w, revealPanel](int lane) {
         if (w.sharedRecordingProtected()) return;
         w.selectedLooperLane_ = lane;
@@ -1840,15 +1841,151 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         if (w.armSelectedLooperLaneRecording()) revealPanel(w.recordingContextFrame_);
     };
     w.looperStack_->onRename = [&w](int lane) { if (!w.sharedRecordingProtected()) { w.selectedLooperLane_ = lane; w.renameSelectedLooperLane(); } };
-    w.looperStack_->onRemove = [&w](int lane) { if (!w.sharedRecordingProtected()) { w.selectedLooperLane_ = lane; w.removeSelectedLooperLane(); } };
+    w.looperStack_->onRemove = [&w](int lane) { if (!w.sharedRecordingProtected()) w.looperStack_->requestRemoveTrack(lane); };
     w.looperStack_->onRevealWav = [&w](int lane) { w.revealLooperLaneWav(lane); };
-    w.looperStack_->onRemoveWav = [&w](int lane) { if (!w.sharedRecordingProtected()) w.removeLooperLaneWav(lane); };
     w.looperStack_->onAnalyzeWav = [&w](int lane) { w.showJamTasterDialog(lane); };
-    w.looperStack_->onGainChanged = [&w](int lane, double gainDb) { if (!w.sharedRecordingProtected()) w.applyLooperLaneGain(lane, gainDb); };
-    w.looperStack_->onRegionCommitted = [&w](int lane, qint64 startFrame, qint64 sourceStartFrame, qint64 sourceEndFrame) {
-        if (w.sharedRecordingProtected()) return;
-        w.selectedLooperLane_ = lane;
-        w.applySelectedLooperLaneRegion(startFrame, sourceStartFrame, sourceEndFrame);
+    w.looperStack_->onEdited = [&w] {
+        const int armed = w.trackRecordingWorkflow_.armedLane();
+        const auto &oldViews = w.looperStack_->laneViews();
+        const QString armedId = armed >= 0 && armed < oldViews.size() ? oldViews[armed].lane.id : QString{};
+        if (w.selectedLooperLane_ >= 0 && w.selectedLooperLane_ < oldViews.size())
+        {
+            const auto &previous = oldViews[w.selectedLooperLane_].lane;
+            const auto &current = w.looperProject_.banks()[w.viewedBankIndex_].lanes;
+            int selected = -1, parent = -1;
+            for (int i = 0; i < current.size(); ++i)
+            {
+                if (current[i].id == previous.id)
+                    selected = i;
+                if (current[i].id == TrackEditController::ownerId(previous))
+                    parent = i;
+            }
+            w.selectedLooperLane_ = selected >= 0 ? selected : parent;
+        }
+        if (w.trackRecordingWorkflow_.laneArmed() &&
+            w.trackRecordingWorkflow_.armedBank() == w.viewedBankIndex_)
+        {
+            int resolved = -1;
+            const auto &lanes = w.looperProject_.banks()[w.viewedBankIndex_].lanes;
+            for (int i = 0; i < lanes.size(); ++i)
+                if (lanes[i].id == armedId)
+                    resolved = i;
+            if (resolved < 0)
+                w.trackRecordingWorkflow_.disarmLane();
+            else
+                w.trackRecordingWorkflow_.armLane(w.viewedBankIndex_, resolved,
+                                                  w.trackRecordingWorkflow_.captureMode(),
+                                                  w.trackRecordingWorkflow_.includePreparedInTake(),
+                                                  w.trackRecordingWorkflow_.includeMetronomeInTake());
+        }
+        w.refreshLooperLanes();
+        w.regeneratePreparedMix();
+        w.syncLooperArrangement();
+    };
+    w.looperStack_->onRemoveWav = [&w](int item) {
+        if (!w.sharedRecordingProtected() &&
+            w.trackWorkspace_.trackEditor.removeClip(w.viewedBankIndex_, item))
+            w.looperStack_->onEdited();
+    };
+    w.looperStack_->onRegionCommitted = [&w](int item, qint64 start, qint64 first, qint64 last) {
+        if (!w.sharedRecordingProtected() &&
+            w.trackWorkspace_.trackEditor.trim(w.viewedBankIndex_, item, start, first, last))
+            w.looperStack_->onEdited();
+    };
+    w.looperStack_->onGainChanged = [&w](int item, double db) {
+        const auto lane = w.looperProject_.banks()[w.viewedBankIndex_].lanes[item];
+        if (!w.sharedRecordingProtected() &&
+            w.trackWorkspace_.trackEditor.setMix(w.viewedBankIndex_, item, db, lane.muted, lane.solo))
+            w.looperStack_->onEdited();
+    };
+    w.looperStack_->onMute = [&w](int item) {
+        const auto lane = w.looperProject_.banks()[w.viewedBankIndex_].lanes[item];
+        if (!w.sharedRecordingProtected() &&
+            w.trackWorkspace_.trackEditor.setMix(w.viewedBankIndex_, item, lane.gainDb, !lane.muted,
+                                                 lane.solo))
+            w.looperStack_->onEdited();
+    };
+    w.looperStack_->onSolo = [&w](int item) {
+        const auto lane = w.looperProject_.banks()[w.viewedBankIndex_].lanes[item];
+        if (!w.sharedRecordingProtected() &&
+            w.trackWorkspace_.trackEditor.setMix(w.viewedBankIndex_, item, lane.gainDb, lane.muted,
+                                                 !lane.solo))
+            w.looperStack_->onEdited();
+    };
+    w.looperStack_->onLoopRange = [&w](TrackFrameRange range) {
+        if (w.sharedRecordingProtected())
+            return;
+        const int rate = w.activeTrackSampleRate();
+        const double speed = qBound(0.1, w.trackController_.model().speed, 2.0);
+        auto &model = w.trackController_.model();
+        model.loopStartSeconds = range.start / static_cast<double>(qMax(1, rate)) / speed;
+        model.loopEndSeconds = range.end / static_cast<double>(qMax(1, rate)) / speed;
+        if (w.looperStack_->punchEnabled())
+        {
+            w.trackWorkspace_.punchRecordingRange = range;
+            w.trackRecordingWorkflow_.setPunchRecording(range.start, range.end);
+        }
+        w.updateTrackControls();
+        w.updateTrackTimeline();
+        w.loadPreparedMixIntoEngine();
+    };
+    w.looperStack_->onClearLoop = [&w] { w.clearTrackLoop(); };
+    w.looperStack_->onPunchChanged = [&w](bool enabled) {
+        const auto range = w.looperStack_->loopRange();
+        w.trackWorkspace_.punchRecordingRange =
+            enabled ? std::optional<TrackFrameRange>(range) : std::nullopt;
+        w.trackRecordingWorkflow_.setPunchRecording(enabled ? range.start : 0, enabled ? range.end : 0);
+    };
+    w.looperStack_->onRecordAgain = [&w](int root) {
+        if (w.sharedRecordingProtected())
+            return;
+        w.selectedLooperLane_ = root;
+        if (!w.trackRecordingWorkflow_.laneArmedAt(w.viewedBankIndex_, root))
+        {
+            const auto &bank = w.looperProject_.banks()[w.viewedBankIndex_];
+            const auto &track = bank.lanes[root];
+            if (w.looperProject_.activeBankIndex() == w.viewedBankIndex_ &&
+                w.trackRecordingWorkflow_.rearmPreviousLane(bank.id, track.id, w.viewedBankIndex_, root))
+            {
+                w.localRecordingTargetBankId_ = bank.id;
+                w.localRecordingTargetLaneId_ = track.id;
+                w.recordedLaneImportStatus_ = QStringLiteral("armed");
+                w.recordedLaneImportTargetId_ = track.id;
+                w.recordedLaneImportLastHash_.clear();
+                w.publishLocalTrackRecordingState(QStringLiteral("armed"));
+                w.refreshLooperLanes();
+            }
+            else if (!w.armSelectedLooperLaneRecording())
+                return;
+        }
+        w.startArmedLooperLaneRecording();
+    };
+    w.trackWorkspace_.trackSeek.context = [&w] {
+        TrackSeekContext result;
+        result.clock = w.metronomeTransport_.grid().position();
+        result.network = w.jam2_.isNetworkRunning();
+        result.creator = w.sessionController_.isServer();
+        result.shared = w.jamSyncPolicy_.globalPlayback;
+        result.recording = w.sharedRecordingProtected();
+        result.bank = w.looperProject_.activeBankIndex();
+        result.beatsPerBar = w.currentMetronomePattern().beats_per_bar;
+        result.preparedFrames = w.preparedMixLifecycle_.active().frames;
+        result.listeningSpeed = w.preparedMixLifecycle_.active().listeningSpeed;
+        return result;
+    };
+    w.trackWorkspace_.trackSeek.send = [&w](const QJsonObject &message) {
+        w.sendControl(message);
+        return true;
+    };
+    w.trackWorkspace_.trackSeek.log = [&w](const QString &message) { w.appendLog(message); };
+    w.looperStack_->onSeek = [&w](qint64 frame) {
+        if (w.viewedBankIndex_ != w.looperProject_.activeBankIndex())
+        {
+            w.appendLog(QStringLiteral("Select the playing section before seeking its audio."));
+            return;
+        }
+        w.trackWorkspace_.trackSeek.request(frame * 1000 / qMax(1, w.activeTrackSampleRate()));
+        w.updateTrackTimeline();
     };
     w.refreshLooperLanes();
     w.regeneratePreparedMix();

@@ -406,6 +406,24 @@ bool TrackRecordingWorkflow::seekPrepared(
     return submit(command);
 }
 
+bool TrackRecordingWorkflow::setPunchRecording(std::uint64_t start, std::uint64_t end) noexcept
+{
+    if (input_take_active_ || (end != 0 && end <= start)) return false;
+    punch_start_frame_ = end > start ? start : 0;
+    punch_end_frame_ = end > start ? end : 0;
+    return true;
+}
+
+QString TrackRecordingWorkflow::newTakeOutputPath(const QString& requested)
+{
+    if (requested.isEmpty() || !QFileInfo::exists(requested)) return requested;
+    const QFileInfo file(requested);
+    QString stem=file.completeBaseName();const auto suffix=stem.lastIndexOf(QStringLiteral("-take-"));
+    if(suffix>=0&&!QUuid(stem.mid(suffix+6)).isNull())stem.truncate(suffix);
+    return file.dir().absoluteFilePath(stem + QStringLiteral("-take-") +
+        QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".wav"));
+}
+
 bool TrackRecordingWorkflow::setPreparedLoop(
     bool enabled,
     std::uint64_t startFrame,
@@ -424,8 +442,12 @@ bool TrackRecordingWorkflow::restartPrepared(
     const PlaybackGrid::Position& position,
     bool localOnly,
     int countInBars,
-    int beatsPerBar) noexcept
+    int beatsPerBar,
+    PreparedStartPosition startPosition) noexcept
 {
+    const bool useCursor = startPosition == PreparedStartPosition::Cursor && manual_seek_valid_;
+    const auto cursor = useCursor ? manual_seek_source_ : 0ULL;
+    manual_seek_valid_ = false;
     std::uint64_t countdownStart = 0;
     std::uint64_t target = 0;
     std::uint64_t targetMusicalFrame = 0;
@@ -441,6 +463,7 @@ bool TrackRecordingWorkflow::restartPrepared(
     jam2::EngineCommand seek;
     seek.type = jam2::EngineCommandType::PreparedSeek;
     seek.frame = target;
+    seek.frame_end = cursor;
     if (!submit(seek)) {
         return false;
     }
@@ -451,11 +474,13 @@ bool TrackRecordingWorkflow::restartPrepared(
         return false;
     }
     cancelPreparedAttach();
-    return scheduleGlobalTransportStart(
+    const bool scheduled = scheduleGlobalTransportStart(
         countdownStart,
         target,
         targetMusicalFrame,
         localOnly);
+    if (scheduled && useCursor) noteManualPreparedSeek(cursor,target);
+    return scheduled;
 }
 
 bool TrackRecordingWorkflow::restartGlobalTransport(
@@ -476,6 +501,8 @@ bool TrackRecordingWorkflow::restartGlobalTransport(
             targetMusicalFrame)) {
         return false;
     }
+    if (!localOnly) manual_seek_valid_ = false;
+    else if (manual_seek_valid_) manual_seek_engine_ = target;
     return scheduleGlobalTransportStart(
         countdownStart,
         target,
@@ -488,6 +515,7 @@ bool TrackRecordingWorkflow::scheduleBankRestart(
     std::uint64_t musicalFrame,
     bool preparedAvailable) noexcept
 {
+    manual_seek_valid_ = false;
     if (targetFrame == 0) return false;
     jam2::EngineCommand source;
     // Stop leaves the previous Section's samples loaded, so a received shared
@@ -578,6 +606,9 @@ void TrackRecordingWorkflow::noteManualPreparedSeek(
 {
     prepared_source_frame_ = sourceFrame;
     prepared_engine_frame_ = engineFrame;
+    manual_seek_valid_ = true;
+    manual_seek_source_ = static_cast<std::uint64_t>(qMax<qint64>(0,sourceFrame));
+    manual_seek_engine_ = static_cast<std::uint64_t>(qMax<qint64>(0,engineFrame));
 }
 
 void TrackRecordingWorkflow::notePreparedAttachScheduled(
@@ -659,6 +690,12 @@ TrackRecordingWorkflow::preparedAttachPlan(
         return {};
     }
 
+    if (manual_seek_valid_ && targetFrame >= manual_seek_engine_) {
+        const auto frames = static_cast<std::uint64_t>(preparedFrames);
+        const auto source = (manual_seek_source_ % frames + (targetFrame - manual_seek_engine_) % frames) % frames;
+        return {true,targetFrame,source};
+    }
+
     const std::uint64_t elapsed = targetFrame >= songStart
         ? targetFrame - songStart
         : 0ULL;
@@ -701,6 +738,9 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (snapshot.transport_revision > observed_transport_revision_) {
         observed_transport_revision_ = snapshot.transport_revision;
+        if ((snapshot.transport_action == jam2::EngineTransportAction::TrackRestart &&
+             snapshot.transport_target_frame != manual_seek_engine_) ||
+            snapshot.transport_action == jam2::EngineTransportAction::RecordStart) manual_seek_valid_ = false;
         if (snapshot.transport_pending &&
             (snapshot.transport_action == jam2::EngineTransportAction::TrackRestart ||
              snapshot.transport_action == jam2::EngineTransportAction::TrackPlay)) {
@@ -759,7 +799,7 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (transportUpdate.recordingScheduleAdvanced) {
         recording_countdown_start_frame_ = transportUpdate.recordingCountdownStartFrame;
-        recording_start_frame_ = transportUpdate.recordingStartFrame;
+        recording_start_frame_ = transportUpdate.recordingStartFrame + punch_start_frame_;
     }
 }
 
@@ -799,6 +839,11 @@ bool TrackRecordingWorkflow::startTrackTake(
     std::uint64_t targetFrame,
     std::uint64_t durationFrames) noexcept
 {
+    if (punch_end_frame_ > punch_start_frame_) {
+        if (targetFrame > (std::numeric_limits<std::uint64_t>::max)() - punch_end_frame_) return false;
+        targetFrame += punch_start_frame_;
+        durationFrames = punch_end_frame_ - punch_start_frame_;
+    }
     if (durationFrames > 0 &&
         targetFrame > (std::numeric_limits<std::uint64_t>::max)() - durationFrames) {
         return false;
@@ -862,7 +907,7 @@ bool TrackRecordingWorkflow::startTrackTakeAtSchedule(
         return false;
     }
     recording_countdown_start_frame_ = countdownStart;
-    recording_start_frame_ = target;
+    recording_start_frame_ = target + punch_start_frame_;
     return true;
 }
 
@@ -956,7 +1001,7 @@ bool TrackRecordingWorkflow::startInputTake(
     input_take_active_ = true;
     last_capture_path_ = outputPath;
     if (!countInBars) {
-        recording_start_frame_ = targetFrame;
+        recording_start_frame_ = targetFrame + punch_start_frame_;
     }
     return true;
 }
@@ -1030,7 +1075,7 @@ bool TrackRecordingWorkflow::startInputTakeAtSchedule(
     input_take_active_ = true;
     last_capture_path_ = outputPath;
     recording_countdown_start_frame_ = countdownStartFrame;
-    recording_start_frame_ = targetFrame;
+    recording_start_frame_ = targetFrame + punch_start_frame_;
     return true;
 }
 
@@ -1231,6 +1276,14 @@ void TrackRecordingWorkflow::disarmLane() noexcept
     include_metronome_in_take_ = false;
 }
 
+void TrackRecordingWorkflow::rememberLaneConfiguration(const QString& bankId,const QString& laneId) {
+    if(laneArmed())previousLaneConfiguration_=PreviousLaneConfiguration{bankId,laneId,capture_mode_,include_prepared_in_take_,include_metronome_in_take_};
+}
+bool TrackRecordingWorkflow::rearmPreviousLane(const QString& bankId,const QString& laneId,int bank,int lane) {
+    if(input_take_active_||!previousLaneConfiguration_||bank<0||lane<0||previousLaneConfiguration_->bankId!=bankId||previousLaneConfiguration_->laneId!=laneId)return false;
+    const auto& config=*previousLaneConfiguration_;armLane(bank,lane,config.mode,config.includePrepared,config.includeMetronome);return true;
+}
+
 bool TrackRecordingWorkflow::laneArmed() const noexcept
 {
     return armed_bank_ >= 0 && armed_lane_ >= 0;
@@ -1324,6 +1377,9 @@ void TrackRecordingWorkflow::clearJamRecordingState() noexcept
 
 void TrackRecordingWorkflow::clearProjectCapture() noexcept
 {
+    previousLaneConfiguration_.reset();
+    manual_seek_valid_ = false;
+    punch_start_frame_ = punch_end_frame_ = 0;
     last_capture_path_.clear();
     last_capture_sample_rate_ = 0;
     pending_transient_capture_path_.clear();

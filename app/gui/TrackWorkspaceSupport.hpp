@@ -20,6 +20,29 @@ struct TrackReferenceMetadata {
     void applyTo(LooperLane& lane) const;
 };
 
+struct TrackItemMetadata {
+    TrackItemKind kind = TrackItemKind::Track;
+    QString trackId;
+    int takeNumber = 0;
+    qint64 fadeInFrames = 0, fadeOutFrames = 0;
+    static TrackItemMetadata fromLane(const LooperLane& lane) {
+        return {lane.itemKind,lane.trackId,lane.takeNumber,lane.fadeInFrames,lane.fadeOutFrames};
+    }
+    static TrackItemMetadata fromJson(const QJsonObject& object) {
+        const auto frame=[](const QJsonValue& value){return value.isString()?value.toString().toLongLong():value.toInteger();};
+        return {static_cast<TrackItemKind>(object.value("item_kind").toInt()),object.value("track_id").toString(),
+            object.value("take_number").toInt(),frame(object.value("fade_in_frames")),frame(object.value("fade_out_frames"))};
+    }
+    void writeTo(QJsonObject& object) const {
+        if(kind==TrackItemKind::Track&&takeNumber==0&&fadeInFrames==0&&fadeOutFrames==0)return;
+        object.insert("item_kind",static_cast<int>(kind));object.insert("track_id",trackId);object.insert("take_number",takeNumber);
+        object.insert("fade_in_frames",QString::number(fadeInFrames));object.insert("fade_out_frames",QString::number(fadeOutFrames));
+    }
+    void applyTo(LooperLane& lane) const {
+        lane.itemKind=kind;lane.trackId=trackId;lane.takeNumber=takeNumber;lane.fadeInFrames=fadeInFrames;lane.fadeOutFrames=fadeOutFrames;
+    }
+};
+
 // A presentation overlay only: pending bytes never enter the playing project.
 struct PendingTrackLane {
     LooperLane lane;

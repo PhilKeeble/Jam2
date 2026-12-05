@@ -6,9 +6,11 @@
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QRegularExpression>
+#include <QSet>
 #include <QUuid>
 
 #include <cmath>
+#include <algorithm>
 #include <limits>
 
 namespace {
@@ -27,6 +29,13 @@ bool validLaneState(const LooperLane& lane)
     const bool cropUnset = lane.loopStartFrame == -1 && lane.loopEndFrame == -1;
     const bool cropSet = lane.loopStartFrame >= 0 && lane.loopEndFrame > lane.loopStartFrame;
     return lane.id.size() <= kMaxIdCharacters &&
+        lane.trackId.size() <= kMaxIdCharacters &&
+        static_cast<int>(lane.itemKind) >= 0 && static_cast<int>(lane.itemKind) <= 2 &&
+        (lane.itemKind == TrackItemKind::Track ? lane.trackId.isEmpty() : !lane.trackId.isEmpty()) &&
+        lane.takeNumber >= 0 && lane.takeNumber <= 1000000 &&
+        lane.fadeInFrames >= 0 && lane.fadeOutFrames >= 0 &&
+        lane.fadeInFrames <= jam2::application::limits::kMaximumAssetFrames &&
+        lane.fadeOutFrames <= jam2::application::limits::kMaximumAssetFrames &&
         lane.name.size() <= kMaxNameCharacters &&
         lane.assetPath.size() <= kMaxPathCharacters &&
         validAssetHash(lane.assetHash) &&
@@ -258,7 +267,8 @@ int LooperProject::sectionPlaybackBeats(int bankIndex, int minimumBeats, int sam
     const auto timing = resolvedTiming(bankIndex);
     qint64 end = 0;
     for (const auto& lane : banks_.at(bankIndex).lanes)
-        end = qMax(end, jam2::gui::looperLaneTimelineEnd(lane, lane.sourceFrames, sampleRate));
+        if (lane.itemKind != TrackItemKind::Take)
+            end = qMax(end, jam2::gui::looperLaneTimelineEnd(lane, lane.sourceFrames, sampleRate));
     return qMax(qMax(1, minimumBeats), jam2::gui::sectionBeatCountForTimelineEnd(
         end, sampleRate, timing.bpm, timing.tempoPulseUnits, timing.beatsPerBar));
 }
@@ -361,7 +371,10 @@ bool LooperProject::removeLane(int bankIndex, int laneIndex)
     if (bankIndex < 0 || bankIndex >= banks_.size() || laneIndex < 0 || laneIndex >= banks_[bankIndex].lanes.size()) {
         return false;
     }
+    const auto lane=banks_[bankIndex].lanes[laneIndex];
     banks_[bankIndex].lanes.removeAt(laneIndex);
+    if(lane.itemKind==TrackItemKind::Track){auto& lanes=banks_[bankIndex].lanes;
+        lanes.erase(std::remove_if(lanes.begin(),lanes.end(),[&](const auto& child){return child.trackId==lane.id;}),lanes.end());}
     return true;
 }
 
@@ -542,12 +555,20 @@ QJsonObject LooperProject::toJson(bool syncCompatibleOnly) const
     for (const LooperBank& bank : banks_) {
         QJsonArray lanes;
         for (const LooperLane& lane : bank.lanes) {
+            if (syncCompatibleOnly && !lane.trackId.isEmpty()) {
+                const auto root = std::find_if(bank.lanes.cbegin(),bank.lanes.cend(),[&](const auto& value){return value.id==lane.trackId;});
+                if(root==bank.lanes.cend() || !root->sampleRateCompatible || (root->localOnly && root->originKind==QStringLiteral("recorded"))) continue;
+            }
             if (syncCompatibleOnly &&
                 (!lane.sampleRateCompatible ||
                  (lane.localOnly && lane.originKind == QStringLiteral("recorded")))) {
                 continue;
             }
             QJsonObject laneObject{{"id", lane.id}, {"asset_hash", lane.assetHash},
+                {"item_kind", static_cast<int>(lane.itemKind)}, {"track_id", lane.trackId},
+                {"take_number", lane.takeNumber},
+                {"fade_in_frames", QString::number(lane.fadeInFrames)},
+                {"fade_out_frames", QString::number(lane.fadeOutFrames)},
                 {"name", lane.name}, {"sample_rate", lane.sampleRate},
                 {"source_frames", QString::number(lane.sourceFrames)},
                 {"start_frame", QString::number(lane.startFrame)}, {"stop_frame", QString::number(lane.stopFrame)},
@@ -711,6 +732,23 @@ bool LooperProject::loadJson(const QJsonObject& object)
             lane.referenceStale = laneObject.value(QStringLiteral("reference_stale")).toBool();
             lane.localOnly = laneObject.value(QStringLiteral("local_only")).toBool();
             lane.originKind = laneObject.value(QStringLiteral("origin_kind")).toString();
+            const auto kind = laneObject.value("item_kind");
+            const auto take = laneObject.value("take_number");
+            if ((!kind.isUndefined() && (!kind.isDouble() || kind.toDouble() != kind.toInt() || kind.toInt() < 0 || kind.toInt() > 2)) ||
+                (!take.isUndefined() && (!take.isDouble() || take.toDouble() != take.toInt() || take.toInt() < 0 || take.toInt() > 1000000)) ||
+                (!laneObject.value("track_id").isUndefined() && !laneObject.value("track_id").isString()) ||
+                !validJsonFrameValue(laneObject.value("fade_in_frames")) ||
+                !validJsonFrameValue(laneObject.value("fade_out_frames"))) return false;
+            lane.itemKind = static_cast<TrackItemKind>(kind.toInt());
+            lane.trackId = laneObject.value("track_id").toString();
+            lane.takeNumber = take.toInt();
+            lane.fadeInFrames = jsonFrame(laneObject, "fade_in_frames", 0);
+            lane.fadeOutFrames = jsonFrame(laneObject, "fade_out_frames", 0);
+            if (lane.trackId.size() > kMaxIdCharacters ||
+                (lane.itemKind == TrackItemKind::Track ? !lane.trackId.isEmpty() : lane.trackId.isEmpty()) ||
+                lane.fadeInFrames < 0 || lane.fadeOutFrames < 0 ||
+                lane.fadeInFrames > jam2::application::limits::kMaximumAssetFrames ||
+                lane.fadeOutFrames > jam2::application::limits::kMaximumAssetFrames) return false;
             if (lane.id.size() > kMaxIdCharacters || lane.name.size() > kMaxNameCharacters ||
                 lane.assetPath.size() > kMaxPathCharacters || !validAssetHash(lane.assetHash) ||
                 lane.referenceKind.size() > 16 || !validAssetHash(lane.referenceSourceSignature) ||
@@ -732,6 +770,9 @@ bool LooperProject::loadJson(const QJsonObject& object)
             }
             bank.lanes.append(std::move(lane));
         }
+        QSet<QString> itemIds, trackIds;
+        for(const auto& lane:bank.lanes){if(itemIds.contains(lane.id))return false;itemIds.insert(lane.id);if(lane.itemKind==TrackItemKind::Track)trackIds.insert(lane.id);}
+        for(const auto& lane:bank.lanes)if(lane.itemKind!=TrackItemKind::Track&&!trackIds.contains(lane.trackId))return false;
         loaded.append(std::move(bank));
     }
     ArrangementDefinition arrangement;

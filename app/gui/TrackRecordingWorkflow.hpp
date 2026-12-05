@@ -62,6 +62,7 @@ bool sample_rate_matches_engine(
 
 class TrackRecordingWorkflow {
 public:
+    enum class PreparedStartPosition { Beginning, Cursor };
     enum class CaptureMode {
         Input,
         CurrentJam,
@@ -112,6 +113,8 @@ public:
         SnapshotProvider snapshotProvider);
 
     bool seekPrepared(std::uint64_t sourceFrame, std::uint64_t targetFrame) noexcept;
+    bool setPunchRecording(std::uint64_t startFrame, std::uint64_t endFrame) noexcept;
+    static QString newTakeOutputPath(const QString& requested);
     bool setPreparedLoop(
         bool enabled,
         std::uint64_t startFrame = 0,
@@ -120,7 +123,8 @@ public:
         const PlaybackGrid::Position& position,
         bool localOnly = false,
         int countInBars = 0,
-        int beatsPerBar = 4) noexcept;
+        int beatsPerBar = 4,
+        PreparedStartPosition startPosition = PreparedStartPosition::Beginning) noexcept;
     bool restartGlobalTransport(
         const PlaybackGrid::Position& position,
         bool localOnly = false,
@@ -208,6 +212,8 @@ public:
     void disarmLane() noexcept;
     bool laneArmed() const noexcept;
     bool laneArmedAt(int bankIndex, int laneIndex) const noexcept;
+    void rememberLaneConfiguration(const QString& bankId,const QString& laneId);
+    bool rearmPreviousLane(const QString& bankId,const QString& laneId,int bankIndex,int laneIndex);
     int armedBank() const noexcept { return armed_bank_; }
     int armedLane() const noexcept { return armed_lane_; }
     CaptureMode captureMode() const noexcept { return capture_mode_; }
@@ -315,6 +321,8 @@ private:
 
     qint64 prepared_source_frame_ = 0;
     qint64 prepared_engine_frame_ = 0;
+    bool manual_seek_valid_ = false;
+    std::uint64_t manual_seek_source_ = 0, manual_seek_engine_ = 0;
     std::uint64_t prepared_actual_start_frame_ = 0;
     std::uint64_t pending_prepared_attach_target_frame_ = 0;
     bool prepared_playing_ = false;
@@ -333,6 +341,13 @@ private:
     bool stop_metronome_at_recording_start_ = false;
     std::uint64_t recording_countdown_start_frame_ = 0;
     std::uint64_t recording_start_frame_ = 0;
+    std::uint64_t punch_start_frame_ = 0, punch_end_frame_ = 0;
+    struct PreviousLaneConfiguration {
+        QString bankId, laneId;
+        CaptureMode mode = CaptureMode::Input;
+        bool includePrepared = false, includeMetronome = false;
+    };
+    std::optional<PreviousLaneConfiguration> previousLaneConfiguration_;
 
     std::uint32_t input_latency_frames_ = 0;
     std::uint32_t output_latency_frames_ = 0;

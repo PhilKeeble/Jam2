@@ -384,7 +384,46 @@ is preserved and the offered lane is appended. **Share Tracks** retries the
 atomic additive reconciliation explicitly; it never publishes intermediate
 one-track snapshots or replaces a different existing lane.
 
-Lane recording is local. The first version records one clip per lane, stages the recorded WAV, inserts it at timeline frame 0, and lets the user adjust the lane region afterward. The selected lane region can be moved by dragging the clip body and cropped by dragging either edge; numeric frame controls remain available for exact edits.
+The TrackRevamp editor groups several WAV clips under one track's arm, mute,
+solo and gain controls. Drag clip bodies to move them, including onto another
+track; drag their edges to trim. The upper corner handles set linear fades,
+and **Fade durations** in the clip context menu accepts exact milliseconds.
+Source WAVs remain intact. **Remove WAV only** (or Delete) removes the selected
+audio while keeping its track; **Remove track** is a separate confirmation.
+
+The square toolbar has tooltips and these shortcuts: Select (V), Split (S),
+Range (R), Comp (C), Copy/Paste (Ctrl+C / Ctrl+V), Duplicate (Ctrl+D),
+Undo (Ctrl+Z), Redo (Ctrl+Shift+Z or Ctrl+Y), and Follow playhead (F).
+Range copying includes intersecting clips across tracks and preserves gaps.
+Duplicate timeline repeats the whole timeline, including its trailing silence.
+Alt temporarily bypasses beat snapping. Undo keeps 64 edits and refuses to
+overwrite a newer change to an affected clip. Opening a different project
+clears this session's edit history.
+
+Drag the loop strip above the bar ruler to select a passage. Drag its ends to
+resize it, or its middle to move it. Right-click the strip to use the selected
+passage, use the whole timeline, or clear the range. **Repeat loop range**
+enables repetition without discarding the range when switched off. Clicking
+the ruler seeks instantly in local mode. With shared playback enabled in a jam,
+the creator schedules the destination bar at the next bar boundary with at
+least 250 ms lead; insufficient lead uses a later complete bar. The pending
+destination has a dashed playhead. Seeking and editing are protected during
+recording. Source position, target beat/frame, minimum seek lead, history
+depth, and clip/take counts are available in diagnostic snapshots.
+
+**Record again** reuses the selected track's last capture setup and creates a
+new take. Previous takes expand below the track; drag a passage in a take to
+put it in the main comp. A highlight identifies the source passages currently
+used. Existing output files are given a fresh take filename rather than
+overwritten. **Punch recording** uses the loop passage: Perform Input and
+Current Jam capture only that interval while backing playback supplies the
+lead-in. System Loopback captures through the interval's end and retains only
+that passage in the comp, with silence trimming disabled to preserve alignment.
+Punch currently requires playback speed 1.00. Each section retains the existing
+128 source-item limit, including tracks, clips and retained takes.
+
+Grouped clips and inaudible retained takes require control protocol 6. Jam peers
+must use this branch's build together; older renderers cannot interpret takes.
 
 Perform recording waits for the next safe beat of the continuous epoch, performs
 the requested count-in bars, and then starts the prepared backing, recording,

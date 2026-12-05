@@ -29,6 +29,7 @@ enum class Operation : quint16 {
     ListeningApplied = 32,
     Cell = 40, Hit, BeatDivision, MusicDivision, MusicStep, Resize, Song, Render,
     BankRequest = 56, BankPrepare, BankReady, BankCancel, BankSwitch,
+    TrackSeekRequest = 61, TrackSeekSet,
     ShareRequest = 64, ShareOffer, ShareComplete, RecordingState, GroupStart,
     GroupFinish, GroupRecoverRequest, GroupRecover, ResyncRequest, ResyncState,
     AssetRequest = 80, AssetStart, AssetProgress, AssetDone, AssetUnavailable,

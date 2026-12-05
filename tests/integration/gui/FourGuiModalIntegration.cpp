@@ -1623,7 +1623,8 @@ int main(int argc, char* argv[])
         QString::fromLocal8Bit(argv[2]) == QStringLiteral("loopback-sync-auto");
     const bool loopbackSyncManual = argc == 3 &&
         QString::fromLocal8Bit(argv[2]) == QStringLiteral("loopback-sync-manual");
-    const bool loopbackSync = loopbackSyncAuto || loopbackSyncManual;
+    const bool trackRevamp = argc == 3 && QString::fromLocal8Bit(argv[2]) == QStringLiteral("track-revamp");
+    const bool loopbackSync = loopbackSyncAuto || loopbackSyncManual || trackRevamp;
     const bool groovesOnly = argc == 3 && QString::fromLocal8Bit(argv[2]) == QStringLiteral("grooves-only");
     if (argc == 3 && !startupOnly && !loopbackOnly && !loopbackSync && !groovesOnly) {
         std::cerr << "unknown modal test mode\n";
@@ -1756,9 +1757,107 @@ int main(int argc, char* argv[])
     }
 
     if (loopbackOnly || loopbackSync) {
-        if (loopbackSync) {
-            if (!exerciseLoopbackSharing(coordinator, portReservations, ports, loopbackSyncAuto)) return 1;
-        } else {
+        if (loopbackSync)
+        {
+            if (!exerciseLoopbackSharing(coordinator, portReservations, ports,
+                                         loopbackSyncAuto || trackRevamp))
+                return 1;
+            if (trackRevamp)
+            {
+                auto &creator = coordinator.peer(0);
+                if (!invokeAndReceive(creator, "revamp-open", "workspace.open.looper", "click"))
+                    return 1;
+                const auto before = snapshotAll(creator, "revamp-before");
+                QString select, parent;
+                for (auto it = before.controls.cbegin(); it != before.controls.cend(); ++it)
+                {
+                    const auto state = it.value().value("state").toObject();
+                    if (it.key().startsWith("looper.lane.") && it.key().endsWith(".select") &&
+                        state.value("has_wav").toBool() && state.value("item_kind").toInt() == 0)
+                    {
+                        select = it.key();
+                        parent = state.value("item_id").toString();
+                        break;
+                    }
+                }
+                if (select.isEmpty() || !invokeAndReceive(creator, "revamp-select", select, "click") ||
+                    !invokeAndReceive(creator, "revamp-duplicate", "looper.edit.duplicate", "click"))
+                    return 1;
+                const auto duplicated = snapshotAll(creator, "revamp-duplicated");
+                QString child, childSelect;
+                for (auto it = duplicated.controls.cbegin(); it != duplicated.controls.cend(); ++it)
+                {
+                    const auto state = it.value().value("state").toObject();
+                    if (it.key().endsWith(".select") && state.value("item_kind").toInt() == 1 &&
+                        state.value("track_id").toString() == parent)
+                    {
+                        child = state.value("item_id").toString();
+                        childSelect = it.key();
+                        break;
+                    }
+                }
+                if (child.isEmpty())
+                {
+                    fail("Duplicate did not create a grouped clip through the real toolbar");
+                    return 1;
+                }
+                std::array<QJsonObject, FourPeerCoordinator::kPeerCount> states;
+                if (!waitForAll(
+                        coordinator, "grouped clip reaches exactly four peers",
+                        [&](std::size_t, const QJsonObject &state) {
+                    return state.value("content").toObject().value("lane_ids").toArray().contains(child);
+                        },
+                        states))
+                    return 1;
+                if (!invokeAndReceive(creator, "revamp-select-child", childSelect, "click") ||
+                    !invokeAndReceive(creator, "revamp-remove-wav", "looper.edit.delete", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "WAV removal retains track on every peer",
+                        [&](std::size_t, const QJsonObject &state) {
+                    const auto ids = state.value("content").toObject().value("lane_ids").toArray();
+                    return !ids.contains(child) && ids.contains(parent);
+                        },
+                        states))
+                    return 1;
+                if (!invokeAndReceive(creator, "revamp-undo", "looper.edit.undo", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "undo restores grouped clip on every peer",
+                        [&](std::size_t, const QJsonObject &state) {
+                    return state.value("content").toObject().value("lane_ids").toArray().contains(child);
+                        },
+                        states))
+                    return 1;
+                auto &recorder = coordinator.peer(1);
+                const auto prior = runtimeSnapshot(recorder, "revamp-prior-take");
+                if (!prior)
+                    return 1;
+                const auto oldPath =
+                    prior->value("content").toObject().value("loopback_capture_path").toString();
+                if (!invokeAndReceive(recorder, "revamp-recorder-open", "workspace.open.looper", "click") ||
+                    !invokeAndReceive(recorder, "revamp-record-again", "looper.edit.record", "click"))
+                    return 1;
+                if (!waitForAll(
+                        coordinator, "record again retains both takes on four peers",
+                        [](std::size_t, const QJsonObject &state) {
+                    const auto content = state.value("content").toObject();
+                    return content.value("retained_take_count").toInt() >= 2 &&
+                           !content.value("loopback_recording_running").toBool();
+                        },
+                        states))
+                    return 1;
+                const auto newPath =
+                    states[1].value("content").toObject().value("loopback_capture_path").toString();
+                if (newPath == oldPath || !QFileInfo::exists(oldPath))
+                {
+                    fail("Record again overwrote or deleted the earlier WAV");
+                    return 1;
+                }
+            }
+        }
+        else
+        {
             for (std::size_t index = 0; index < FourPeerCoordinator::kPeerCount; ++index) {
                 if (!exerciseLoopbackLaneWorkflow(coordinator.peer(index),
                         QStringLiteral("loopback-peer-%1-").arg(index + 1))) return 1;

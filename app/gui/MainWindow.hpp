@@ -75,6 +75,7 @@ class QTableWidget;
 class QToolButton;
 class QVBoxLayout;
 class LooperLaneStackWidget;
+class TrackTimelineWidget;
 class LevelMeterWidget;
 class JamTasterService;
 class JamTasterDialog;
@@ -651,7 +652,7 @@ private:
     QPushButton* recoverRecordingGroupButton_ = nullptr;
     QLabel* trackSharingStatusLabel_ = nullptr;
     QWidget* recordingGlobalControls_ = nullptr;
-    LooperLaneStackWidget* looperStack_ = nullptr;
+    TrackTimelineWidget* looperStack_ = nullptr;
     QLineEdit* songTitleEdit_ = nullptr;
     QCheckBox* captureManualStopCheck_ = nullptr;
     QSpinBox* captureDurationSpin_ = nullptr;

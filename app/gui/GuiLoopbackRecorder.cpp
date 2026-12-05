@@ -715,7 +715,9 @@ void GuiLoopbackRecorder::run(GuiLoopbackOptions options, FinishedCallback finis
             options.bpm,
             sampleRate,
             options.tempoPulseUnits);
-        const std::uint64_t targetRecordedFrames = barFrames > 0
+        const std::uint64_t targetRecordedFrames = options.durationFrames > 0
+            ? static_cast<std::uint64_t>(std::llround(options.durationFrames * static_cast<double>(sampleRate) / qMax(1, options.targetSampleRate)))
+            : barFrames > 0
             ? barFrames
             : (std::numeric_limits<std::uint64_t>::max)();
 

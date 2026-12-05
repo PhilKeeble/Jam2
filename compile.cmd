@@ -67,7 +67,10 @@ echo Supported options: --tests recovery, --tests secondary-input, --tests deliv
 exit /b 2
 
 :arguments_ready
-if /I "%JAM2_TEST_SUITE%"=="recovery" (
+if /I "%JAM2_TEST_SUITE%"=="track-revamp" (
+    set "JAM2_TEST_TARGET=jam2_tests_track_revamp"
+    set "JAM2_TEST_LABEL=track-revamp"
+) else if /I "%JAM2_TEST_SUITE%"=="recovery" (
     set "JAM2_TEST_TARGET=jam2_tests_recovery"
     set "JAM2_TEST_LABEL=route-recovery"
 ) else if /I "%JAM2_TEST_SUITE%"=="secondary-input" (

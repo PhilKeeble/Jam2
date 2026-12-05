@@ -1,0 +1,664 @@
+#include "TrackEditController.hpp"
+#include "TrackTimelineWidget.hpp"
+#include "TrackSeekController.hpp"
+#include "PreparedMixRenderer.hpp"
+#include "ControlWire.hpp"
+#include "ControlMessageValidation.hpp"
+#include "ConcurrentLooperMerge.hpp"
+#include <QApplication>
+#include <QFile>
+#include <QJsonArray>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QTemporaryDir>
+#include <QInputDialog>
+#include <QTimer>
+#include <QMenu>
+#include <QDir>
+#include <QFileInfo>
+#include <QtEndian>
+#include <array>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+namespace
+{
+QString artifactFolder;
+void require(bool value, const char* message)
+{
+    if (!value)
+        throw std::runtime_error(message);
+}
+LooperLane source(QString id = "guitar", char hash = 'a', qint64 length = 48000)
+{
+    LooperLane lane;
+    lane.id = id;
+    lane.name = id;
+    lane.assetHash = QString(64, QLatin1Char(hash));
+    lane.assetPath = id + ".wav";
+    lane.sampleRate = 48000;
+    lane.sourceFrames = length;
+    return lane;
+}
+LooperProject project()
+{
+    LooperProject p;
+    require(p.appendLane(0, source()), "append guitar");
+    auto empty = LooperLane{};
+    empty.id = "bass";
+    empty.name = "Bass";
+    require(p.appendLane(0, empty), "append bass");
+    return p;
+}
+int archived(const LooperProject& p, char hash)
+{
+    const auto& lanes = p.banks()[0].lanes;
+    for (int i = 0; i < lanes.size(); ++i)
+        if (lanes[i].itemKind == TrackItemKind::Take && lanes[i].assetHash == QString(64, QLatin1Char(hash)))
+            return i;
+    return -1;
+}
+void modelEdits()
+{
+    auto p = project();
+    TrackEditController editor(p);
+    const auto original = p.toJson();
+    require(!editor.split(0, 0, 0) && !editor.split(0, 0, 48000), "invalid split rejected");
+    require(editor.split(0, 0, 24000), "split succeeds");
+    require(p.banks()[0].lanes.size() == 3 && p.banks()[0].lanes[2].trackId == "guitar" &&
+                p.banks()[0].lanes[2].loopStartFrame == 24000,
+            "split retains placement and original source offset");
+    require(editor.undo() && p.toJson() == original, "undo split is exact");
+    require(editor.redo(), "redo split");
+    p.banks()[0].lanes[1].name = "Peer renamed bass";
+    require(editor.undo() && p.banks()[0].lanes[1].name == "Peer renamed bass",
+            "undo preserves unrelated newer edit");
+    require(editor.redo(), "redo across unrelated edit");
+    p.banks()[0].lanes[0].name = "Peer changed guitar";
+    const auto conflict = p.toJson();
+    require(!editor.undo() && p.toJson() == conflict && !editor.error().isEmpty(),
+            "conflicting undo is atomic");
+
+    p = project();
+    editor.clearHistory();
+    require(editor.split(0, 0, 24000), "split for move");
+    require(editor.move(0, 2, 1, 12000), "move child clip across tracks");
+    require(p.banks()[0].lanes[2].trackId == "bass" && p.banks()[0].lanes[2].startFrame == 12000 &&
+                p.banks()[0].lanes[2].loopStartFrame == 24000,
+            "cross-track move preserves source range");
+    require(editor.move(0, 0, 1, 0) && p.banks()[0].lanes[0].assetHash.isEmpty(),
+            "moving root audio preserves empty source track");
+    require(editor.undo(), "undo cross-track move");
+    const auto beforeTrim = p.toJson();
+    require(!editor.trim(0, 0, 0, 0, 100000) && p.toJson() == beforeTrim, "invalid trim rolls back");
+    require(editor.setFades(0, 0, 100, 200), "set fades");
+    LooperProject restored;
+    require(restored.loadJson(p.toJson()) && restored.toJson() == p.toJson(),
+            "clip grouping and fades round trip");
+    require(editor.removeClip(0, 0) && p.banks()[0].lanes[0].id == "guitar" &&
+                p.banks()[0].lanes[0].assetHash.isEmpty(),
+            "WAV removal preserves track identity");
+    require(editor.undo() && !p.banks()[0].lanes[0].assetHash.isEmpty(), "undo WAV removal");
+    require(editor.referencesAssetPath("guitar.wav", QDir::currentPath()),
+            "undo retains source file reference");
+    p.banks()[0].lanes[0].assetPath = "saved/guitar.wav";
+    require(editor.undo(), "saving a hash-identical source does not invalidate undo");
+    require(p.banks()[0].lanes[0].assetPath == "saved/guitar.wav",
+            "undo keeps current materialized source path");
+    auto malformed = p.toJson();
+    auto banks = malformed["banks"].toArray();
+    auto bank = banks[0].toObject();
+    auto lanes = bank["lanes"].toArray();
+    auto lane = lanes[0].toObject();
+    lane["fade_in_frames"] = "-4";
+    lanes[0] = lane;
+    bank["lanes"] = lanes;
+    banks[0] = bank;
+    malformed["banks"] = banks;
+    require(!restored.loadJson(malformed), "negative fades rejected when loading");
+
+    p = project();
+    editor.clearHistory();
+    require(editor.copy(0, 0) && editor.paste(0, 1, 48000), "copy and paste to other track");
+    require(p.banks()[0].lanes[2].startFrame == 48000 && p.banks()[0].lanes[2].trackId == "bass",
+            "paste placement and track");
+    require(editor.copy(0, 0, TrackFrameRange{12000, 60000}) && editor.paste(0, 0, 96000),
+            "copy passage across tracks");
+    require(p.banks()[0].lanes[3].startFrame == 96000 && p.banks()[0].lanes[4].startFrame == 132000,
+            "passage copy preserves relative offsets and gaps");
+    const int count = p.banks()[0].lanes.size();
+    require(editor.duplicateTimeline(0, 192000) && p.banks()[0].lanes.size() == count * 2 - 1,
+            "duplicate timeline retains one root per track and duplicates audio only");
+    require(editor.undo(), "undo timeline duplication");
+    require(editor.removeTrack(0, 0), "remove track");
+    for (const auto& value : p.banks()[0].lanes)
+        require(TrackEditController::ownerId(value) != "guitar", "remove track includes its children");
+    require(editor.undo(), "restore removed track and clips");
+    p = project();
+    editor.clearHistory();
+    require(editor.addTrack(0, LooperLane{}) && p.banks()[0].lanes.last().name == "Empty Track 1",
+            "new tracks retain model-owned default names");
+    require(editor.undo() && p.banks()[0].lanes.size() == 2, "undo adds no orphan track");
+    require(editor.replaceAsset(0, 0, source("replacement", 'b')) && p.banks()[0].lanes[0].id == "guitar",
+            "WAV replacement preserves track identity");
+    require(editor.undo() && p.banks()[0].lanes[0].assetHash == QString(64, 'a'), "undo WAV replacement");
+    require(editor.rename(0, 0, "Lead guitar") && editor.undo() && p.banks()[0].lanes[0].name == "guitar",
+            "rename participates in edit history");
+}
+void recordingAndComp()
+{
+    LooperProject p;
+    LooperLane root;
+    root.id = "guitar";
+    root.name = "Guitar";
+    require(p.appendLane(0, root), "empty recording target");
+    TrackEditController editor(p);
+    require(editor.attachRecording(0, 0, source("take1", 'a')), "first take attaches");
+    require(p.banks()[0].lanes.size() == 1, "first take uses existing lane");
+    require(editor.attachRecording(0, 0, source("take2", 'b')), "record again");
+    require(archived(p, 'a') >= 0 && archived(p, 'b') >= 0, "both takes remain available");
+    const auto beforeComp = p.toJson();
+    require(editor.comp(0, archived(p, 'a'), {12000, 24000}), "comp passage from older take");
+    qint64 total = 0;
+    for (const auto& l : p.banks()[0].lanes)
+        if (l.itemKind != TrackItemKind::Take && !l.assetHash.isEmpty())
+            total += TrackEditController::endFrame(l) - l.startFrame;
+    require(total == 48000, "comp replaces passage without doubling timeline audio");
+    require(editor.undo() && p.toJson() == beforeComp, "undo comp restores prior take");
+    require(editor.attachRecording(0, 0, source("punch", 'c', 12000), TrackFrameRange{12000, 24000}),
+            "punch attaches at selected timeline location");
+    bool found = false;
+    for (const auto& l : p.banks()[0].lanes)
+        if (l.itemKind == TrackItemKind::Clip && l.assetHash == QString(64, 'c'))
+        {
+            found = true;
+            require(l.startFrame == 12000 && l.loopStartFrame == 0 && l.loopEndFrame == 12000,
+                    "punch source starts at captured sample zero");
+        }
+    require(found, "punch clip exists");
+    auto huge = source("oversized", 'd');
+    huge.startFrame = 999999999999LL;
+    const auto valid = p.toJson();
+    require(!editor.move(0, 0, 0, huge.startFrame) && p.toJson() == valid,
+            "oversized placement is rejected atomically");
+    LooperProject roundtrip;
+    require(roundtrip.loadJson(p.toJson(true)), "shared take metadata decodes");
+
+    // Two peers can split the same WAV into different clips. Hash-based import
+    // de-duplication must not collapse either deliberately created region.
+    auto base = project(), left = base, right = base;
+    TrackEditController le(left), re(right);
+    require(le.split(0, 0, 12000) && re.split(0, 0, 24000), "concurrent splits");
+    const auto merged = mergeConcurrentLooperMetadata(
+        {{"looper", base.toJson(true)}}, {{"looper", left.toJson(true)}}, {{"looper", right.toJson(true)}});
+    require(merged["looper"].toObject()["banks"].toArray()[0].toObject()["lanes"].toArray().size() == 4,
+            "concurrent same-WAV clips remain distinct");
+}
+void mouse(QWidget& widget, QEvent::Type type, QPoint point, Qt::MouseButton button = Qt::LeftButton)
+{
+    QMouseEvent event(type, QPointF(point), QPointF(widget.mapToGlobal(point)), button,
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &event);
+    QApplication::processEvents();
+}
+void click(QWidget& widget, QPoint point)
+{
+    mouse(widget, QEvent::MouseButtonPress, point);
+    mouse(widget, QEvent::MouseButtonRelease, point);
+}
+void key(QWidget& widget, int value, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    QKeyEvent event(QEvent::KeyPress, value, modifiers);
+    QApplication::sendEvent(&widget, &event);
+}
+QToolButton* button(TrackTimelineWidget& widget, const QString& id)
+{
+    for (auto* b : widget.findChildren<QToolButton*>())
+        if (jam2::gui::guiControlId(*b) == "looper.edit." + id)
+            return b;
+    throw std::runtime_error("missing toolbar button");
+}
+void widgetActions()
+{
+    auto p = project();
+    TrackEditController editor(p);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor);
+    widget.resize(1100, 500);
+    auto refresh = [&]
+    {
+        QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& l : p.banks()[0].lanes)
+        {
+            LooperLaneStackWidget::LaneView v;
+            v.lane = l;
+            v.assetPath = l.assetPath;
+            v.sourceFrames = l.sourceFrames;
+            v.peaks.assign(100, .3f);
+            views.append(v);
+        }
+        widget.setLanes(views, 0, 0, -1, 48000, 96000, 120, 1, false);
+    };
+    widget.onEdited = refresh;
+    refresh();
+    widget.show();
+    QApplication::processEvents();
+    widget.setPlaybackMarkers(0, -1, -1);
+    qint64 seek = -1;
+    widget.onSeek = [&](qint64 f) { seek = f; };
+    click(widget, widget.rulerGeometry().center());
+    require(seek > 45000 && seek < 50000, "real ruler seeks");
+    TrackFrameRange loop;
+    widget.onLoopRange = [&](TrackFrameRange r) { loop = r; };
+    const auto lr = widget.loopGeometry();
+    mouse(widget, QEvent::MouseButtonPress, {lr.left() + lr.width() / 4, lr.center().y()});
+    mouse(widget, QEvent::MouseMove, {lr.left() + lr.width() * 3 / 4, lr.center().y()});
+    mouse(widget, QEvent::MouseButtonRelease, {lr.left() + lr.width() * 3 / 4, lr.center().y()});
+    require(loop.start > 22000 && loop.start < 26000 && loop.end > 70000 && loop.end < 74000,
+            "real loop strip creates range");
+    button(widget, "split")->click();
+    const auto cg = widget.clipGeometry(0);
+    click(widget, cg.center());
+    require(p.banks()[0].lanes.size() == 3, "real scissors splits waveform");
+    button(widget, "undo")->click();
+    require(p.banks()[0].lanes.size() == 2, "real undo control");
+    button(widget, "redo")->click();
+    require(p.banks()[0].lanes.size() == 3, "real redo control");
+    button(widget, "delete")->click();
+    require(p.banks()[0].lanes.size() == 3 && p.banks()[0].lanes[0].assetHash.isEmpty(),
+            "real delete WAV action retains lane");
+    button(widget, "undo")->click();
+    button(widget, "follow")->click();
+    require(!widget.followPlayhead(), "follow toggle state");
+    int recorded = -1;
+    widget.onRecordAgain = [&](int root) { recorded = root; };
+    button(widget, "record")->click();
+    require(recorded == 0, "record-again control targets selected track");
+    bool punch = false;
+    widget.onPunchChanged = [&](bool value) { punch = value; };
+    button(widget, "punch")->click();
+    require(punch && widget.punchEnabled(), "punch control typed state");
+    widget.setInteractionsProtected(true);
+    const auto locked = p.toJson();
+    key(widget, Qt::Key_Delete);
+    click(widget, widget.rulerGeometry().center());
+    require(p.toJson() == locked && !button(widget, "split")->isEnabled(),
+            "recording protects actual controls");
+    button(widget, "follow")->click();
+    require(widget.followPlayhead(), "follow remains usable while recording");
+    widget.setInteractionsProtected(false);
+    button(widget, "select")->click();
+    const auto beforeDrag = p.toJson();
+    const auto rect = widget.clipGeometry(0);
+    mouse(widget, QEvent::MouseButtonPress, rect.center());
+    mouse(widget, QEvent::MouseMove, rect.center() + QPoint(30, 0));
+    key(widget, Qt::Key_Escape);
+    mouse(widget, QEvent::MouseButtonRelease, rect.center() + QPoint(30, 0));
+    require(p.toJson() == beforeDrag, "escape cancels a live clip drag");
+    require(editor.attachRecording(0, 0, source("second", 'b')), "prepare take view");
+    refresh();
+    click(widget, {155, 106 + 43});
+    QApplication::processEvents();
+    const int take = archived(p, 'a');
+    const auto takeRect = widget.takeGeometry(take);
+    require(takeRect.isValid(), "take expander reveals alternate waveform");
+    const auto before = p.toJson();
+    mouse(widget, QEvent::MouseButtonPress, takeRect.topLeft() + QPoint(20, 20));
+    mouse(widget, QEvent::MouseMove, takeRect.topLeft() + QPoint(120, 20));
+    mouse(widget, QEvent::MouseButtonRelease, takeRect.topLeft() + QPoint(120, 20));
+    require(p.toJson() != before, "dragging real take waveform comps the selected passage");
+    if (!artifactFolder.isEmpty())
+    {
+        require(QDir().mkpath(artifactFolder), "create native view artifact folder");
+        require(widget.grab().save(QDir(artifactFolder).filePath("track-editor.png")),
+                "capture native production track view");
+    }
+    // The real numeric fade modal has a cancellation boundary, not just a
+    // helper call. Closing its menu via Escape leaves the model unchanged.
+    const auto modalBefore = p.toJson();
+    QTimer::singleShot(0,
+                       []
+                       {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+            menu->close();
+    });
+    mouse(widget, QEvent::MouseButtonPress, widget.clipGeometry(0).center(), Qt::RightButton);
+    require(p.toJson() == modalBefore, "cancelled native context menu preserves state");
+    bool fadeDialogSeen = false;
+    QTimer::singleShot(0,
+                       [&]
+                       {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+        {
+            menu->setActiveAction(menu->actions()[3]);
+            QTimer::singleShot(0,
+                               [&]
+                               {
+                if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
+                {
+                    fadeDialogSeen = true;
+                    dialog->reject();
+                }
+            });
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(menu, &enter);
+        }
+    });
+    mouse(widget, QEvent::MouseButtonPress, widget.clipGeometry(0).center(), Qt::RightButton);
+    require(fadeDialogSeen && p.toJson() == modalBefore,
+            "real fade-duration dialog cancellation preserves model");
+    const auto dragged = widget.clipGeometry(0).center();
+    mouse(widget, QEvent::MouseButtonPress, dragged);
+    mouse(widget, QEvent::MouseMove, dragged + QPoint(20, 0));
+    p.banks()[0].lanes[0].assetHash = QString(64, 'd');
+    refresh();
+    const auto remote = p.toJson();
+    mouse(widget, QEvent::MouseButtonRelease, dragged + QPoint(20, 0));
+    require(p.toJson() == remote, "incoming source replacement cancels stale drag");
+    int dropped = -1;
+    widget.onWavDropped = [&](int row, const QString&) { dropped = row; };
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile("C:/fixture.wav")});
+    const auto target = widget.clipGeometry(1).center();
+    QDragEnterEvent enter(target, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &enter);
+    QDropEvent drop(QPointF(target), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &drop);
+    require(dropped == 1, "WAV drop targets actual grouped track row");
+    auto pendingViews = widget.laneViews();
+    LooperLaneStackWidget::LaneView pending;
+    pending.lane = source("pending", 'e');
+    pending.sourceFrames = 48000;
+    pending.transfer.availability = TrackWavAvailability::Receiving;
+    pendingViews.append(pending);
+    const int pendingItem = pendingViews.size() - 1;
+    widget.setLanes(pendingViews, pendingItem, 0, -1, 48000, 96000, 120, 1, false);
+    recorded = -1;
+    int armed = -1;
+    widget.onArm = [&](int item) { armed = item; };
+    const auto pendingBefore = p.toJson();
+    button(widget, "record")->click();
+    key(widget, Qt::Key_Delete);
+    const auto pendingRect = widget.clipGeometry(pendingItem);
+    click(widget, {20, pendingRect.top() + 16});
+    require(recorded == -1 && armed == -1 && p.toJson() == pendingBefore,
+            "pending WAV presentation cannot arm or edit an unrelated applied lane");
+}
+void punchSchedule()
+{
+    std::vector<jam2::EngineCommand> commands;
+    jam2::EngineSnapshot snapshot;
+    snapshot.sample_rate = 48000;
+    TrackRecordingWorkflow workflow(
+        [&](const auto& c)
+        {
+        commands.push_back(c);
+        return true;
+        },
+        [&] { return snapshot; });
+    require(workflow.setPunchRecording(48000, 96000), "configure punch");
+    QString error;
+    require(workflow.startInputTakeAtSchedule("take.wav", true, 48000, 10000, 20000, 20000, 0, false, false,
+                                              error),
+            "punch take schedules");
+    bool start = false, stop = false, backing = false;
+    for (const auto& c : commands)
+    {
+        if (c.type == jam2::EngineCommandType::StartTrackTake)
+            start = c.frame == 68000;
+        if (c.type == jam2::EngineCommandType::StopTrackTake)
+            stop = c.frame == 116000;
+        if (c.type == jam2::EngineCommandType::PreparedPlay)
+            backing = c.frame == 20000;
+    }
+    require(start && stop && backing, "punch starts/stops at exact range while backing starts for pre-roll");
+    require(!workflow.setPunchRecording(0, 0), "active take cannot change punch schedule");
+    QTemporaryDir dir;
+    require(dir.isValid(), "take path temp directory");
+    const auto original = dir.filePath("custom.wav");
+    QFile prior(original);
+    require(prior.open(QIODevice::WriteOnly) && prior.write("previous") == 8, "write previous custom take");
+    prior.close();
+    const auto next = TrackRecordingWorkflow::newTakeOutputPath(original);
+    require(next != original && !QFileInfo::exists(next) && QFileInfo::exists(original),
+            "record again never overwrites an existing custom output");
+    TrackRecordingWorkflow repeat([](const auto&) { return true; }, [] { return jam2::EngineSnapshot{}; });
+    repeat.armLane(0, 0, TrackRecordingWorkflow::CaptureMode::Loopback, true, false);
+    repeat.rememberLaneConfiguration("A", "guitar");
+    repeat.disarmLane();
+    require(!repeat.rearmPreviousLane("A", "bass", 0, 1) && repeat.rearmPreviousLane("A", "guitar", 0, 0) &&
+                repeat.captureMode() == TrackRecordingWorkflow::CaptureMode::Loopback &&
+                repeat.includePreparedInTake(),
+            "record again restores explicit capture configuration only for the matching stable track");
+    std::vector<jam2::EngineCommand> playbackCommands;
+    TrackRecordingWorkflow playback(
+        [&](const auto& c)
+        {
+        playbackCommands.push_back(c);
+        return true;
+        },
+        [&] { return snapshot; });
+    PlaybackGrid::Position position;
+    position.engineAnchored = true;
+    position.running = true;
+    position.sampleRate = 48000;
+    position.secondsPerBeat = .5;
+    position.absoluteBeat = 4;
+    position.rawCurrentFrame = 100000;
+    position.currentFrame = 100000;
+    playback.noteManualPreparedSeek(24000, position.rawCurrentFrame);
+    require(playback.restartPrepared(position, true, 0, 4,
+                                     TrackRecordingWorkflow::PreparedStartPosition::Cursor) &&
+                playbackCommands[0].frame_end == 24000,
+            "local play starts at the chosen cursor");
+    const auto plan = playback.preparedAttachPlan(position, 480000);
+    require(plan.alignToTransport && plan.sourceFrame >= 24000,
+            "rebuilt backing preserves manually chosen source position");
+}
+struct Peer
+{
+    TrackSeekContext context;
+    std::vector<jam2::EngineCommand> commands;
+    TrackRecordingWorkflow workflow;
+    TrackSeekController seek;
+    Peer()
+        : workflow(
+              [this](const auto& c)
+              {
+        commands.push_back(c);
+        return true;
+              },
+              [] { return jam2::EngineSnapshot{}; }),
+    seek(workflow)
+    {
+        context.clock.engineAnchored = true;
+        context.clock.running = true;
+        context.clock.sampleRate = 48000;
+        context.clock.secondsPerBeat = .5;
+        context.clock.absoluteBeat = 5;
+        context.clock.rawCurrentFrame = 125000;
+        context.clock.currentFrame = 125000;
+        context.preparedFrames = 48000 * 20;
+        context.network = true;
+        context.shared = true;
+        seek.context = [this] { return context; };
+    }
+};
+void fourPeerSeek()
+{
+    std::array<std::unique_ptr<Peer>, 4> peers;
+    for (auto& p : peers)
+        p = std::make_unique<Peer>();
+    peers[0]->context.creator = true;
+    QJsonObject request, commit;
+    peers[1]->seek.send = [&](const auto& m)
+    {
+        request = m;
+        return true;
+    };
+    peers[0]->seek.send = [&](const auto& m)
+    {
+        commit = m;
+        return true;
+    };
+    require(peers[1]->seek.request(6500) && peers[1]->commands.empty(),
+            "follower requests shared seek without local jump");
+    QString error;
+    require(jam2::application::validateControlMessage(request, error), "seek request validates");
+    require(peers[0]->seek.receive(request) && !commit.isEmpty(), "coordinator schedules shared seek");
+    using jam2::application::ControlMessageSource;
+    require(!jam2::application::evaluateControlMessage(commit, ControlMessageSource::AuthenticatedPeer)
+                    .accepted &&
+                jam2::application::evaluateControlMessage(commit, ControlMessageSource::Coordinator).accepted,
+            "only the coordinator may commit a shared seek");
+    namespace wire = jam2::application::control_wire;
+    wire::Codec encoder;
+    wire::Codec::Encoded encoded;
+    require(encoder.encode(commit, encoded, error), "compact seek commit encodes");
+    const QByteArray key(32, 'k');
+    const auto authenticated = wire::authenticate(encoded.operation, 1, encoded.payload, key);
+    require(authenticated.size() < 100, "seek remains a small fixed-field control record");
+    for (int i = 3; i >= 1; --i)
+    {
+        wire::Operation op{};
+        quint8 flags = 0;
+        QByteArray payload;
+        require(wire::verify(authenticated.sliced(4), 1, key, op, flags, payload, error),
+                "authenticated seek record");
+        wire::Codec decoder;
+        wire::Codec::Decoded decoded;
+        require(decoder.decode(op, payload, decoded, error), "decode seek");
+        require(jam2::application::validateControlMessage(decoded.message, error), "decoded seek validates");
+        // Different delivery delays and local render offsets still resolve to
+        // the same musical boundary on exactly four production controllers.
+        peers[i]->context.clock.rawCurrentFrame += i * 1000;
+        peers[i]->context.clock.renderOffsetFrames = i * 80;
+        require(peers[i]->seek.receive(decoded.message), "each peer schedules delayed commit");
+        require(!peers[i]->seek.receive(decoded.message), "duplicate commit does not reschedule");
+    }
+    const auto targetBeat = peers[0]->seek.pending().targetBeat;
+    for (auto& p : peers)
+    {
+        require(p->commands.size() == 1 && p->commands[0].type == jam2::EngineCommandType::PreparedSeek,
+                "one real engine seek per peer");
+        require(p->commands[0].frame_end == 48000 * 6, "jam destination quantized to selected bar");
+        require(p->seek.pending().targetBeat == targetBeat,
+                "same absolute musical boundary on all four peers");
+        require(!p->seek.request(2000), "pending work bounded to one seek");
+        p->context.clock.rawCurrentFrame = p->seek.pending().targetFrame;
+        p->seek.update();
+        require(p->seek.pending().id.isEmpty(), "pending state clears at boundary");
+    }
+    auto tampered = authenticated;
+    tampered[tampered.size() - 1] ^= 1;
+    wire::Operation op{};
+    quint8 flags = 0;
+    QByteArray payload;
+    require(!wire::verify(tampered.sliced(4), 1, key, op, flags, payload, error), "tampered seek rejected");
+    Peer late;
+    late.context.clock.absoluteBeat = targetBeat;
+    late.context.clock.rawCurrentFrame = targetBeat * 24000;
+    require(!late.seek.receive(commit) && late.commands.empty(),
+            "late commit does not independently reschedule a peer");
+    Peer local;
+    local.context.network = false;
+    require(local.seek.request(6500) && local.commands.back().frame == local.context.clock.rawCurrentFrame &&
+                local.commands.back().frame_end == 312000,
+            "local seek is immediate and exact");
+    local.context.recording = true;
+    require(!local.seek.request(1000), "seek rejected during recording");
+    Peer tooClose;
+    tooClose.context.creator = true;
+    tooClose.context.clock.absoluteBeat = 7;
+    tooClose.context.clock.rawCurrentFrame = 191500;
+    tooClose.seek.send = [](const auto&) { return true; };
+    require(tooClose.seek.request(4000) && tooClose.seek.pending().targetBeat == 12,
+            "insufficient network lead uses later complete bar");
+}
+void renderedFades()
+{
+    QTemporaryDir dir;
+    require(dir.isValid(), "render temp directory");
+    const auto path = dir.filePath("source.wav");
+    QByteArray data;
+    const auto put16 = [&](quint16 value)
+    {
+        data.append(char(value));
+        data.append(char(value >> 8));
+    };
+    const auto put32 = [&](quint32 value)
+    {
+        put16(static_cast<quint16>(value));
+        put16(static_cast<quint16>(value >> 16));
+    };
+    data.append("RIFF", 4);
+    put32(36 + 2000);
+    data.append("WAVEfmt ", 8);
+    put32(16);
+    put16(1);
+    put16(1);
+    put32(48000);
+    put32(96000);
+    put16(2);
+    put16(16);
+    data.append("data", 4);
+    put32(2000);
+    for (int i = 0; i < 1000; ++i)
+        put16(8000);
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly) && file.write(data) == data.size(), "write render fixture");
+    file.close();
+    auto lane = source("guitar", 'a', 1000);
+    lane.assetPath = path;
+    lane.fadeInFrames = 100;
+    lane.fadeOutFrames = 100;
+    LooperProject p;
+    require(p.appendLane(0, lane), "append fade source");
+    auto take = lane;
+    take.id = "retained";
+    take.itemKind = TrackItemKind::Take;
+    take.trackId = lane.id;
+    take.startFrame = 5000;
+    require(p.appendLane(0, take), "append retained take");
+    SharedTrackModel model;
+    const auto output = PreparedMixRenderer::render(p, dir.path(), 48000, dir.filePath("mix.wav"), model);
+    require(output.error.isEmpty() && output.frames == 1000,
+            "retained take is excluded from audio and mix duration");
+    QFile rendered(output.path);
+    require(rendered.open(QIODevice::ReadOnly) && rendered.seek(44), "read rendered fade");
+    const auto samples = rendered.readAll();
+    const auto sample = [&](int i) { return qFromLittleEndian<qint16>(samples.constData() + i * 2); };
+    require(sample(0) == 0 && sample(999) == 0 && sample(50) > 0 && sample(50) < sample(200),
+            "rendered fade envelope affects actual PCM samples");
+    const auto duration = p.sectionPlaybackFrames(0, 4, 48000);
+    require(duration == 144000, "retained take does not extend section duration");
+}
+} // namespace
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    if (argc > 1 && !QString::fromLocal8Bit(argv[1]).startsWith("--"))
+        artifactFolder = QString::fromLocal8Bit(argv[1]);
+    try
+    {
+        if (argc > 1 && QString::fromLocal8Bit(argv[1]) == "--four-peer-seek")
+        {
+            fourPeerSeek();
+            std::cout << "Exactly-four-peer queued seek checks passed\n";
+            return 0;
+        }
+        modelEdits();
+        recordingAndComp();
+        widgetActions();
+        punchSchedule();
+        renderedFades();
+        std::cout << "Track revamp native checks passed\n";
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
