@@ -1929,7 +1929,7 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         w.trackRecordingWorkflow_.setPunchRecording(enabled ? range.start : 0, enabled ? range.end : 0);
     };
     w.looperStack_->onRecord = [&w] {
-        if (!w.trackRecordingWorkflow_.laneArmed() && !w.armSelectedLooperLaneRecording())
+        if (!w.trackRecordingWorkflow_.laneArmed() && !w.trackRecordingWorkflow_.inputTakeActive())
             return;
         w.startArmedLaneRecordingButton_->click();
     };

@@ -84,7 +84,7 @@ QIcon editIcon(const QString& action)
     p.setRenderHint(QPainter::Antialiasing);
     p.translate(4, 4);
     p.scale(2, 2);
-    p.setPen(QPen(theme::text, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setPen(QPen(theme::text, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     if (action == "undo" || action == "redo")
     {
         if (action == "redo")
@@ -120,11 +120,13 @@ QIcon editIcon(const QString& action)
     }
     else if (action == "comp")
     {
-        for (int y : {4, 10, 16})
-            p.drawLine(2, y, 18, y);
-        p.fillRect(QRect(7, 2, 6, 4), theme::accent);
-        p.fillRect(QRect(2, 8, 5, 4), theme::accent);
-        p.fillRect(QRect(13, 14, 5, 4), theme::accent);
+        // A passage selected from a take and promoted into the main clip.
+        p.drawRoundedRect(QRectF(2, 2, 16, 4), 1, 1);
+        p.drawRoundedRect(QRectF(2, 14, 16, 4), 1, 1);
+        p.fillRect(QRectF(9, 14, 7, 4), theme::accent);
+        p.drawLine(12, 12, 12, 8);
+        p.drawLine(9, 10, 12, 7);
+        p.drawLine(15, 10, 12, 7);
     }
     else if (action == "copy")
     {
@@ -144,42 +146,60 @@ QIcon editIcon(const QString& action)
     }
     else if (action == "timeline")
     {
-        p.drawRect(QRectF(1, 5, 6, 10));
-        p.drawRect(QRectF(12, 5, 6, 10));
-        p.drawLine(7, 10, 12, 10);
-        p.drawLine(9, 7, 12, 10);
-        p.drawLine(9, 13, 12, 10);
+        p.drawRoundedRect(QRectF(1, 3, 7, 14), 1, 1);
+        p.drawRoundedRect(QRectF(12, 3, 7, 14), 1, 1);
+        p.drawLine(3, 7, 6, 7);
+        p.drawLine(3, 11, 6, 11);
+        p.drawLine(14, 7, 17, 7);
+        p.drawLine(14, 11, 17, 11);
+        p.drawLine(7, 19, 13, 19);
+        p.drawLine(11, 17, 13, 19);
+        p.drawLine(11, 21, 13, 19);
     }
     else if (action == "delete")
     {
-        p.drawRect(QRectF(2, 3, 16, 14));
-        p.drawLine(7, 7, 13, 13);
-        p.drawLine(13, 7, 7, 13);
+        p.drawLine(3, 5, 17, 5);
+        p.drawLine(7, 2, 13, 2);
+        p.drawLine(7, 2, 6, 5);
+        p.drawLine(13, 2, 14, 5);
+        p.drawRoundedRect(QRectF(5, 5, 10, 14), 1, 1);
+        p.drawLine(8, 8, 8, 16);
+        p.drawLine(12, 8, 12, 16);
     }
     else if (action == "record-stop")
     {
         p.setBrush(theme::record);
         p.drawRoundedRect(QRectF(3, 3, 14, 14), 2, 2);
     }
-    else if (action == "new-take" || action == "replace-take" || action == "overdub")
+    else if (action == "new-take")
     {
-        p.drawRoundedRect(QRectF(2, 3, 16, 14), 2, 2);
-        if (action == "replace-take")
-        {
-            p.drawArc(QRectF(5, 6, 10, 8), 30 * 16, 280 * 16);
-            p.drawLine(14, 5, 16, 9);
-            p.drawLine(16, 9, 12, 9);
-        }
-        else
-        {
-            p.drawLine(5, 10, 15, 10);
-            p.drawLine(10, 5, 10, 15);
-            if (action == "overdub")
-            {
-                p.drawLine(3, 19, 19, 19);
-                p.drawLine(1, 1, 17, 1);
-            }
-        }
+        p.drawRoundedRect(QRectF(2, 2, 12, 10), 1, 1);
+        p.drawRoundedRect(QRectF(5, 6, 12, 10), 1, 1);
+        p.setPen(Qt::NoPen);
+        p.setBrush(theme::text);
+        p.drawRoundedRect(QRectF(11, 11, 10, 10), 2, 2);
+        p.setPen(QPen(theme::panelBg, 1.5, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(12, 16, 20, 16);
+        p.drawLine(16, 12, 16, 20);
+    }
+    else if (action == "replace-take")
+    {
+        p.drawArc(QRectF(2, 2, 16, 16), 25 * 16, 280 * 16);
+        p.drawLine(18, 1, 18, 7);
+        p.drawLine(18, 7, 12, 7);
+        p.drawLine(7, 10, 13, 10);
+        p.drawLine(7, 13, 13, 13);
+    }
+    else if (action == "overdub")
+    {
+        p.drawLine(1, 10, 3, 10);
+        p.drawLine(3, 10, 5, 5);
+        p.drawLine(5, 5, 8, 16);
+        p.drawLine(8, 16, 11, 3);
+        p.drawLine(11, 3, 13, 10);
+        p.drawLine(13, 10, 16, 10);
+        p.drawLine(12, 17, 20, 17);
+        p.drawLine(16, 13, 16, 21);
     }
     else if (action == "record-settings")
     {
@@ -192,15 +212,20 @@ QIcon editIcon(const QString& action)
     }
     else if (action == "snap")
     {
-        p.setPen(QPen(theme::text, 1.2));
-        for (int n : {3, 10, 17})
-        {
-            p.drawLine(n, 2, n, 18);
-            p.drawLine(2, n, 18, n);
-        }
-        p.setPen(QPen(theme::accent, 2));
-        p.drawLine(10, 5, 10, 15);
-        p.drawLine(5, 10, 15, 10);
+        // Conventional magnet: the grid is the snap target, not an extra tool.
+        QPainterPath magnet;
+        magnet.moveTo(3, 3);
+        magnet.lineTo(3, 11);
+        magnet.cubicTo(3, 21, 17, 21, 17, 11);
+        magnet.lineTo(17, 3);
+        magnet.lineTo(12, 3);
+        magnet.lineTo(12, 11);
+        magnet.cubicTo(12, 14, 8, 14, 8, 11);
+        magnet.lineTo(8, 3);
+        magnet.closeSubpath();
+        p.drawPath(magnet);
+        p.drawLine(3, 7, 8, 7);
+        p.drawLine(12, 7, 17, 7);
     }
     else if (action == "fit")
     {
@@ -298,21 +323,23 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     group(QStringLiteral("HISTORY"));
     undo_ = add("Undo", QStringLiteral("Undo \u00b7 Ctrl+Z"), "undo");
     redo_ = add("Redo", QStringLiteral("Redo \u00b7 Ctrl+Shift+Z"), "redo");
-    group(QStringLiteral("RECORDING ACTIONS"));
-    punchButton_ =
-        add("Punch",
-            QStringLiteral(
-                "Punch recording \u00b7 replace only the loop passage; preserve other audio and takes"),
-            "punch", true);
-    recordButton_ =
-        add("Record", QStringLiteral("Record / Stop recording; playback keeps running"), "record");
-    recordButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    recordButton_->setFixedWidth(116);
-    recordButton_->setStyleSheet(QStringLiteral(
-        "QToolButton{background:#38202b;color:#fff1f5;border:2px solid #e64c7e;border-radius:6px;font:bold "
-        "13px "
-        "'Bahnschrift';padding:2px;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
-        "733046;}QToolButton:disabled{color:#81767b;border-color:#4a3841;background:#201b20;}"));
+    group(QStringLiteral("EDIT TOOLS"));
+    tools_.append(add(
+        "Select", QStringLiteral("Select / move \u00b7 V \u00b7 drag edges to trim, upper corners to fade"),
+        "select", true));
+    tools_.append(
+        add("Split", QStringLiteral("Split \u00b7 S \u00b7 click a clip to split it"), "split", true));
+    tools_.append(add(
+        "Comp",
+        QStringLiteral("Comp selection \u00b7 C \u00b7 drag a passage on a take to use it in the main clip"),
+        "comp", true));
+    group(QStringLiteral("CLIPS"));
+    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
+    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
+    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
+    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
+    add("Remove WAV",
+        QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
     group(QStringLiteral("RECORDING SETTINGS"));
     auto* modes = new QButtonGroup(this);
     modes->setExclusive(true);
@@ -341,23 +368,21 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         "record-settings");
     recordingSummary_ = toolbarGroups_.back()->findChild<QLabel*>();
     recordingSummary_->setText(QStringLiteral("SETTINGS \u00b7 NEW TAKE"));
-    group(QStringLiteral("EDIT TOOLS"));
-    tools_.append(add(
-        "Select", QStringLiteral("Select / move \u00b7 V \u00b7 drag edges to trim, upper corners to fade"),
-        "select", true));
-    tools_.append(
-        add("Split", QStringLiteral("Split \u00b7 S \u00b7 click a clip to split it"), "split", true));
-    tools_.append(add(
-        "Comp",
-        QStringLiteral("Comp selection \u00b7 C \u00b7 drag a passage on a take to use it in the main clip"),
-        "comp", true));
-    group(QStringLiteral("CLIPS"));
-    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
-    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
-    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
-    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
-    add("Remove WAV",
-        QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
+    group(QStringLiteral("RECORDING ACTIONS"));
+    punchButton_ =
+        add("Punch",
+            QStringLiteral(
+                "Punch recording \u00b7 replace only the loop passage; preserve other audio and takes"),
+            "punch", true);
+    recordButton_ =
+        add("Record", QStringLiteral("Record / Stop recording; playback keeps running"), "record");
+    recordButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    recordButton_->setFixedWidth(116);
+    recordButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{background:#38202b;color:#fff1f5;border:2px solid #e64c7e;border-radius:6px;font:bold "
+        "13px "
+        "'Bahnschrift';padding:2px;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
+        "733046;}QToolButton:disabled{color:#81767b;border-color:#4a3841;background:#201b20;}"));
     group(QStringLiteral("TIMELINE"));
     followButton_ = add("Follow", QStringLiteral("Follow playhead during playback \u00b7 F"), "follow", true);
     followButton_->setChecked(true);
@@ -393,6 +418,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     zoomOutButton_->setEnabled(false);
     layoutToolbar();
     tools_[0]->setChecked(true);
+    recordButton_->setEnabled(false);
 }
 
 QVector<jam2::gui::GuiVirtualControl> TrackTimelineWidget::guiVirtualControls() const
@@ -490,6 +516,7 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
     bank_ = bank;
     selected_ = selected;
     armed_ = armed;
+    recordButton_->setEnabled(recordActionAvailable());
     rate_ = qMax(1, rate);
     minimumFrames_ = qMax<qint64>(1, frames);
     bpm_ = qMax(1.0, bpm);
@@ -885,7 +912,7 @@ void TrackTimelineWidget::setInteractionsProtected(bool protect)
         if (button == followButton_)
             enabled = true;
         else if (button == recordButton_)
-            enabled = !protect || recordingActive_;
+            enabled = recordActionAvailable();
         else if (button == fitButton_ || button == zoomOutButton_)
             enabled = timelineZoomLevel() > 0;
         else if (button == zoomInButton_)
@@ -947,10 +974,16 @@ void TrackTimelineWidget::setRecordMode(TrackRecordMode mode)
         recordModes_[i]->setChecked(i == static_cast<int>(mode));
     }
 }
+bool TrackTimelineWidget::recordActionAvailable() const
+{
+    return recordingActive_ || (!protected_ && armed_ >= 0 && armed_ < laneViews().size() &&
+                                laneViews()[armed_].lane.itemKind == TrackItemKind::Track &&
+                                !laneViews()[armed_].transfer.pending());
+}
 void TrackTimelineWidget::setRecordingStatus(bool active, const QString& summary)
 {
     recordingActive_ = active;
-    recordButton_->setEnabled(active || !protected_);
+    recordButton_->setEnabled(recordActionAvailable());
     recordButton_->setText(active ? QStringLiteral("Stop") : QStringLiteral("Record"));
     recordButton_->setToolTip(active ? QStringLiteral("Stop recording; playback keeps running")
                                      : QStringLiteral("Start recording on the armed track"));
@@ -1799,8 +1832,7 @@ void TrackTimelineWidget::action(const QString& name)
     }
     if (name == "record")
     {
-        const int target = armed_ >= 0 ? armed_ : selected_;
-        if (target < 0 || target >= laneViews().size() || laneViews()[target].transfer.pending())
+        if (!recordActionAvailable())
             return;
         if (onRecord)
             onRecord();

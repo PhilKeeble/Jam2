@@ -240,6 +240,7 @@ private:
     int findId(const QString&) const;
     void rebuildRows();
     void layoutToolbar();
+    bool recordActionAvailable() const;
     void syncGainControls();
     void cancelGainEdits();
     void commitGain(const QString& id);

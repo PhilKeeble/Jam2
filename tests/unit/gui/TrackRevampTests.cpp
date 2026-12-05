@@ -741,6 +741,16 @@ void widgetPresentation()
             require(qMax(ink.width(), ink.height()) >= 28,
                     "icon artwork itself fills the button rather than retaining tiny padded glyphs");
         }
+        QPoint previous(-1, -1);
+        for (const auto* id : {"undo", "select", "copy", "new-take", "record", "follow"})
+        {
+            const auto* group = button(widget, id)->parentWidget();
+            const auto position = group->mapTo(&widget, QPoint());
+            require(position.y() > previous.y() ||
+                        (position.y() == previous.y() && position.x() > previous.x()),
+                    "toolbar order is history, edit, clips, settings, actions, then timeline at every width");
+            previous = position;
+        }
         require(gain->isVisible() && gain->width() >= 140, "volume stays visible at narrower widths");
         if (width == 640)
             require(widget.rulerGeometry().top() > wideRuler,
@@ -881,7 +891,8 @@ void widgetActions()
     int recorded = -1;
     widget.onRecord = [&] { recorded = 0; };
     button(widget, "record")->click();
-    require(recorded == 0, "record-again control targets selected track");
+    require(recorded == -1 && !button(widget, "record")->isEnabled(),
+            "selected track does not implicitly arm or start a recording");
     bool punch = false;
     widget.onPunchChanged = [&](bool value) { punch = value; };
     button(widget, "punch")->click();
@@ -1075,6 +1086,22 @@ void recordingControls()
             "input selection survives routine lane refresh");
     int records = 0;
     widget.onRecord = [&] { ++records; };
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, -1, 48000, 96000, 120, 4, false);
+    widget.setRecordingStatus(false, "NEW TAKE");
+    widget.setInteractionsProtected(false);
+    require(!button(widget, "record")->isEnabled(), "selected track alone never enables Record");
+    button(widget, "record")->click();
+    require(records == 0, "disabled Record cannot implicitly arm the selected track");
+    widget.onArm = [&](int item) {
+        widget.setLanes({{lane, {}, 0, {}}}, 0, 0, item, 48000, 96000, 120, 4, false);
+    };
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Arm).center());
+    require(button(widget, "record")->isEnabled(), "real track Arm control enables Record");
+    auto receiving = widget.laneViews();
+    receiving[0].transfer.availability = TrackWavAvailability::Receiving;
+    widget.setLanes(receiving, 0, 0, 0, 48000, 96000, 120, 4, false);
+    require(!button(widget, "record")->isEnabled(), "pending armed WAV cannot start recording");
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
     button(widget, "record")->click();
     require(records == 1, "record invokes one recording action");
     widget.setRecordingStatus(true, "OVERDUB / PASS 2");
@@ -1082,6 +1109,8 @@ void recordingControls()
     require(!input->isEnabled() && !button(widget, "replace-take")->isEnabled() &&
                 button(widget, "record")->isEnabled(),
             "active capture locks setup but keeps stop-recording usable");
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, -1, 48000, 96000, 120, 4, false);
+    require(button(widget, "record")->isEnabled(), "Stop stays available even if the armed view disappears");
     auto* stopRecording = button(widget, "record");
     mouse(*stopRecording, QEvent::MouseButtonPress, stopRecording->rect().center());
     require(stopRecording->isDown(), "real mouse press holds stop recording button");
@@ -1096,7 +1125,12 @@ void recordingControls()
     require(records == 2, "stop recording invokes same action while edits protected");
     widget.setRecordingStatus(false, "NEW TAKE");
     widget.setInteractionsProtected(false);
-    require(input->isEnabled(), "finalization restores source controls");
+    require(input->isEnabled() && !button(widget, "record")->isEnabled(),
+            "finalization restores source controls and requires an armed track for the next Record");
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
+    require(button(widget, "record")->isEnabled(), "kept or restored arm enables quick retakes");
+    widget.setInteractionsProtected(true);
+    require(!button(widget, "record")->isEnabled(), "remote recording protection overrides an armed track");
 }
 void punchSchedule()
 {
