@@ -501,9 +501,7 @@ int main(int argc, char* argv[])
                 QStringLiteral("looper.lane.add-empty"), QStringLiteral("click")) ||
         !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-open"),
                 recordingDialogLane + QStringLiteral(".select"), QStringLiteral("click")) ||
-        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click") ||
-        !invoke(recordingDialogProcess, "recording-inputs", "looper.recording.configure-inputs",
-                "click-async") ||
+        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click-async") ||
         !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-latency"),
                 QStringLiteral("looper.recording.latency-adjustment"), QStringLiteral("set-value"),
                 changedRecordingLatency) ||
@@ -518,9 +516,7 @@ int main(int argc, char* argv[])
         }, states, 20s)) return 1;
     if (!invoke(recordingDialogProcess, QStringLiteral("recording-dialog-apply-open"),
                 recordingDialogLane + QStringLiteral(".select"), QStringLiteral("click")) ||
-        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click") ||
-        !invoke(recordingDialogProcess, "recording-inputs", "looper.recording.configure-inputs",
-                "click-async") ||
+        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click-async") ||
         !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-apply-latency"),
                 QStringLiteral("looper.recording.latency-adjustment"), QStringLiteral("set-value"),
                 changedRecordingLatency) ||
@@ -540,9 +536,7 @@ int main(int argc, char* argv[])
                 recordingDialogLane + QStringLiteral(".arm"), QStringLiteral("click")) ||
         !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-restore-open"),
                 recordingDialogLane + QStringLiteral(".select"), QStringLiteral("click")) ||
-        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click") ||
-        !invoke(recordingDialogProcess, "recording-inputs", "looper.recording.configure-inputs",
-                "click-async") ||
+        !invoke(recordingDialogProcess, "recording-settings", "looper.edit.record-settings", "click-async") ||
         !invoke(recordingDialogProcess, QStringLiteral("recording-dialog-restore-latency"),
                 QStringLiteral("looper.recording.latency-adjustment"), QStringLiteral("set-value"),
                 originalRecordingLatency[recordingDialogPeer]) ||
@@ -869,9 +863,7 @@ int main(int argc, char* argv[])
 
     if (!invoke(sharedRecorder, QStringLiteral("shared-recording-arm-open"),
                 sharedRecordingLane + QStringLiteral(".select"), QStringLiteral("click")) ||
-        !invoke(sharedRecorder, "shared-recording-settings", "looper.edit.record-settings", "click") ||
-        !invoke(sharedRecorder, "shared-recording-inputs", "looper.recording.configure-inputs",
-                "click-async") ||
+        !invoke(sharedRecorder, "shared-recording-settings", "looper.edit.record-settings", "click-async") ||
         !invoke(sharedRecorder, QStringLiteral("shared-recording-input-mode"),
                 QStringLiteral("looper.recording-dialog.mode"), QStringLiteral("set-index"), 0) ||
         !invoke(sharedRecorder, QStringLiteral("shared-recording-arm"),

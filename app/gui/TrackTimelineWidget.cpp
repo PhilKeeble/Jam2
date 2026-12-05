@@ -1,4 +1,5 @@
 #include "TrackTimelineWidget.hpp"
+#include <QSpinBox>
 #include "GuiPresentation.hpp"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -201,6 +202,53 @@ QIcon editIcon(const QString& action)
         p.drawLine(12, 17, 20, 17);
         p.drawLine(16, 13, 16, 21);
     }
+    else if (action == "recording.count-in")
+    {
+        p.drawEllipse(QRectF(2, 2, 16, 16));
+        p.drawLine(10, 5, 10, 10);
+        p.drawLine(10, 10, 14, 12);
+        p.drawLine(7, 0, 13, 0);
+    }
+    else if (action == "recording.count-in-metronome" || action == "recording.keep-metronome")
+    {
+        QPainterPath body;
+        body.moveTo(5, 18);
+        body.lineTo(8, 2);
+        body.lineTo(12, 2);
+        body.lineTo(15, 18);
+        body.closeSubpath();
+        p.drawPath(body);
+        p.drawLine(10, 14, 16, 4);
+        p.drawLine(7, 14, 13, 14);
+        p.setBrush(action == "recording.keep-metronome" ? theme::record : theme::accent);
+        p.drawEllipse(QPointF(2, 4), 2, 2);
+    }
+    else if (action == "recording.manual-stop")
+    {
+        QPainterPath infinity;
+        infinity.moveTo(10, 10);
+        infinity.cubicTo(1, -3, -3, 23, 10, 10);
+        infinity.cubicTo(23, -3, 23, 23, 10, 10);
+        p.drawPath(infinity);
+    }
+    else if (action == "export")
+    {
+        p.drawLine(3, 12, 3, 18);
+        p.drawLine(3, 18, 17, 18);
+        p.drawLine(17, 18, 17, 12);
+        p.drawLine(10, 2, 10, 13);
+        p.drawLine(6, 6, 10, 2);
+        p.drawLine(10, 2, 14, 6);
+    }
+    else if (action == "share-now")
+    {
+        p.drawArc(QRectF(2, 3, 16, 14), 25 * 16, 135 * 16);
+        p.drawArc(QRectF(2, 3, 16, 14), 205 * 16, 135 * 16);
+        p.drawLine(18, 2, 18, 7);
+        p.drawLine(18, 7, 13, 7);
+        p.drawLine(2, 18, 2, 13);
+        p.drawLine(2, 13, 7, 13);
+    }
     else if (action == "record-settings")
     {
         for (int y : {4, 10, 16})
@@ -306,17 +354,18 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         button->setAccessibleName(tip);
         button->setFixedSize(48, 48);
         button->setCheckable(check);
-        button->setStyleSheet(
-            QStringLiteral("QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;}"
-                           "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
-                           "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
-                           "QToolButton:focus{border-color:#e8a44a;}"
-                           "QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
+        button->setStyleSheet(QStringLiteral(
+            "QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;padding:0;}"
+            "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
+            "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
+            "QToolButton:focus{border-color:#e8a44a;}"
+            "QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
         jam2::gui::registerGuiControl(*button, QStringLiteral("looper.edit.") + id,
                                       QStringLiteral("looper.clip-edit"),
                                       jam2::gui::GuiControlAvailability::StateGated);
         groupLayout->addWidget(button);
-        if (id != "snap" && id != "new-take" && id != "replace-take" && id != "overdub")
+        if (id != "snap" && id != "new-take" && id != "replace-take" && id != "overdub" &&
+            !id.startsWith("recording."))
             connect(button, &QToolButton::clicked, this, [this, id] { action(id); });
         return button;
     };
@@ -364,8 +413,56 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         });
     }
     recordModes_[0]->setChecked(true);
-    add("Recording settings", QStringLiteral("Recording settings: count-in, click, fixed length and inputs"),
-        "record-settings");
+    const auto recordingToggle = [&](const QString& name, const QString& tip, const QString& id, bool checked)
+    {
+        auto* button = add(name, tip, QStringLiteral("recording.") + id, true);
+        button->setChecked(checked);
+        jam2::gui::registerGuiControl(*button, QStringLiteral("looper.recording.") + id,
+                                      QStringLiteral("looper.recording-settings"),
+                                      jam2::gui::GuiControlAvailability::StateGated);
+        recordingSettingsButtons_.append(button);
+        return button;
+    };
+    const auto barsControl = [&](const QString& id, const QString& tip, int max, int value)
+    {
+        auto* spin = new QSpinBox(toolbarGroups_.back());
+        spin->setRange(1, max);
+        spin->setValue(value);
+        spin->setSuffix(QStringLiteral(" bar"));
+        spin->setFixedSize(80, 36);
+        spin->setStyleSheet(QStringLiteral(
+            "QSpinBox{background:#121b1d;color:#e9e6dc;border:1px solid #354247;border-radius:5px;"
+            "padding-left:5px;font:12px 'Bahnschrift';}"
+            "QSpinBox:focus{border-color:#66d4cf;}"
+            "QSpinBox:disabled{background:#0b1011;color:#657174;border-color:#253033;}"));
+        spin->setToolTip(tip);
+        spin->setAccessibleName(tip);
+        applyMutedEditorStyle(spin);
+        jam2::gui::registerGuiControl(*spin, QStringLiteral("looper.recording.") + id,
+                                      QStringLiteral("looper.recording-settings"),
+                                      jam2::gui::GuiControlAvailability::StateGated);
+        groupLayout->addWidget(spin);
+        return spin;
+    };
+    recordingControls_.countIn = recordingToggle("Count-in", "Count-in before recording", "count-in", true);
+    recordingControls_.countInBars = barsControl("count-in-bars", "Count-in length in bars", 8, 1);
+    recordingControls_.countInClick =
+        recordingToggle("Count-in click", "Metronome during count-in", "count-in-metronome", true);
+    recordingControls_.recordingClick =
+        recordingToggle("Recording click", "Keep metronome on while recording", "keep-metronome", false);
+    recordingControls_.untilStopped = recordingToggle(
+        "Until stopped", "Record until stopped; switch off to use the fixed bar length", "manual-stop", true);
+    recordingControls_.durationBars = barsControl("duration", "Fixed recording length in bars", 128, 8);
+    auto* settings = add("Recording inputs", QStringLiteral("Open recording inputs and advanced settings"),
+                         "record-settings");
+    jam2::gui::registerGuiControl(
+        *settings, QStringLiteral("looper.edit.record-settings"), QStringLiteral("looper.recording-dialog"),
+        jam2::gui::GuiControlAvailability::Modal, QStringLiteral("looper.recording-input"));
+    recordingSettingsButtons_ += recordModes_;
+    recordingSettingsButtons_.append(settings);
+    for (auto* toggle : {recordingControls_.countIn, recordingControls_.untilStopped})
+        connect(toggle, &QToolButton::toggled, this, [this] { syncRecordingControls(); });
+    syncRecordingControls();
     recordingSummary_ = toolbarGroups_.back()->findChild<QLabel*>();
     recordingSummary_->setText(QStringLiteral("SETTINGS \u00b7 NEW TAKE"));
     group(QStringLiteral("RECORDING ACTIONS"));
@@ -381,8 +478,19 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     recordButton_->setStyleSheet(QStringLiteral(
         "QToolButton{background:#38202b;color:#fff1f5;border:2px solid #e64c7e;border-radius:6px;font:bold "
         "13px "
-        "'Bahnschrift';padding:2px;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
+        "'Bahnschrift';padding:0;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
         "733046;}QToolButton:disabled{color:#81767b;border-color:#4a3841;background:#201b20;}"));
+    group(QStringLiteral("SHARE / EXPORT"));
+    auto* exportButton = add("Export", QStringLiteral("Export track audio"), "export");
+    jam2::gui::registerGuiControl(*exportButton, QStringLiteral("looper.export"),
+                                  QStringLiteral("looper.export"), jam2::gui::GuiControlAvailability::Modal,
+                                  QStringLiteral("looper.export-dialog"));
+    shareButton_ =
+        add("Force Sync", QStringLiteral("Force sync tracks and WAVs with the connected jam"), "share-now");
+    jam2::gui::registerGuiControl(*shareButton_, QStringLiteral("looper.share-now"),
+                                  QStringLiteral("looper.wav-sharing"),
+                                  jam2::gui::GuiControlAvailability::StateGated);
+    shareButton_->setEnabled(false);
     group(QStringLiteral("TIMELINE"));
     followButton_ = add("Follow", QStringLiteral("Follow playhead during playback \u00b7 F"), "follow", true);
     followButton_->setChecked(true);
@@ -599,7 +707,18 @@ void TrackTimelineWidget::layoutToolbar()
             y += rowHeight + 10;
             rowHeight = 0;
         }
-        if (group == toolbarGroups_.back())
+        if (group == toolbarGroups_[toolbarGroups_.size() - 2])
+        {
+            const int clusterWidth = size.width() + 16 + toolbarGroups_.back()->sizeHint().width();
+            if (x > 8 && x + clusterWidth > available - 8)
+            {
+                x = 8;
+                y += rowHeight + 10;
+                rowHeight = 0;
+            }
+            x = qMax(x, available - clusterWidth - 8);
+        }
+        else if (group == toolbarGroups_.back())
             x = qMax(x, available - size.width() - 8);
         group->setGeometry(x, y, size.width(), size.height());
         x += size.width() + 16;
@@ -908,8 +1027,12 @@ void TrackTimelineWidget::setInteractionsProtected(bool protect)
     // cancels its mouse press when a recording snapshot arrives mid-click.
     for (auto* button : toolbar_->findChildren<QToolButton*>())
     {
+        if (recordingSettingsButtons_.contains(button))
+            continue;
         bool enabled = !protect;
-        if (button == followButton_)
+        if (button == shareButton_)
+            enabled = !protect && sharingAvailable_;
+        else if (button == followButton_)
             enabled = true;
         else if (button == recordButton_)
             enabled = recordActionAvailable();
@@ -930,6 +1053,7 @@ void TrackTimelineWidget::setInteractionsProtected(bool protect)
     }
     syncGainControls();
     syncInputControls();
+    syncRecordingControls();
     update();
 }
 void TrackTimelineWidget::setWavTransferProgress(const QString& hash, qint64 r, qint64 t)
@@ -973,6 +1097,26 @@ void TrackTimelineWidget::setRecordMode(TrackRecordMode mode)
         const QSignalBlocker blocker(recordModes_[i]);
         recordModes_[i]->setChecked(i == static_cast<int>(mode));
     }
+}
+void TrackTimelineWidget::setSharingStatus(bool available, const QString& summary)
+{
+    sharingAvailable_ = available;
+    shareButton_->setEnabled(available && !protected_);
+    shareButton_->setToolTip(QStringLiteral("Force sync tracks and WAVs with the jam\n%1").arg(summary));
+}
+void TrackTimelineWidget::setRecordingSettingsLocked(bool locked)
+{
+    recordingSettingsLocked_ = locked;
+    syncRecordingControls();
+}
+void TrackTimelineWidget::syncRecordingControls()
+{
+    const bool enabled = !protected_ && !recordingSettingsLocked_;
+    for (auto* button : recordingSettingsButtons_)
+        button->setEnabled(enabled && (button != recordingControls_.countInClick ||
+                                       recordingControls_.countIn->isChecked()));
+    recordingControls_.countInBars->setEnabled(enabled && recordingControls_.countIn->isChecked());
+    recordingControls_.durationBars->setEnabled(enabled && !recordingControls_.untilStopped->isChecked());
 }
 bool TrackTimelineWidget::recordActionAvailable() const
 {
@@ -1842,6 +1986,18 @@ void TrackTimelineWidget::action(const QString& name)
     {
         if (onRecordingSettings)
             onRecordingSettings();
+        return;
+    }
+    if (name == "export")
+    {
+        if (onExport)
+            onExport();
+        return;
+    }
+    if (name == "share-now")
+    {
+        if (sharingAvailable_ && onForceSync)
+            onForceSync();
         return;
     }
     if (name == "timeline")

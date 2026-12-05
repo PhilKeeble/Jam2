@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QScrollArea>
 class QComboBox;
+class QSpinBox;
 
 // The established virtual controls and lane presentation feed remain usable by
 // automation; the visible workspace groups source items into tracks and takes.
@@ -27,6 +28,23 @@ public:
     std::function<void(bool)> onPunchChanged;
     std::function<void()> onRecord;
     std::function<void()> onRecordingSettings;
+    std::function<void()> onExport;
+    std::function<void()> onForceSync;
+    struct RecordingToolbarControls
+    {
+        QToolButton* countIn = nullptr;
+        QToolButton* countInClick = nullptr;
+        QToolButton* recordingClick = nullptr;
+        QToolButton* untilStopped = nullptr;
+        QSpinBox* countInBars = nullptr;
+        QSpinBox* durationBars = nullptr;
+    };
+    const RecordingToolbarControls& recordingControls() const
+    {
+        return recordingControls_;
+    }
+    void setRecordingSettingsLocked(bool locked);
+    void setSharingStatus(bool available, const QString& summary);
     std::function<void(TrackRecordMode)> onRecordModeChanged;
     std::function<void(int, TrackRecordingInput)> onInputChanged;
     void setRecordingInputs(QVector<TrackInputChoice> choices, QMap<QString, TrackRecordingInput> inputs);
@@ -197,6 +215,11 @@ private:
     QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
     QToolButton* recordButton_ = nullptr;
     QVector<QToolButton*> recordModes_;
+    RecordingToolbarControls recordingControls_;
+    QVector<QToolButton*> recordingSettingsButtons_;
+    bool recordingSettingsLocked_ = false;
+    QToolButton* shareButton_ = nullptr;
+    bool sharingAvailable_ = false;
     QLabel* recordingSummary_ = nullptr;
     TrackRecordMode recordMode_ = TrackRecordMode::NewTake;
     bool recordingActive_ = false;
@@ -241,6 +264,7 @@ private:
     void rebuildRows();
     void layoutToolbar();
     bool recordActionAvailable() const;
+    void syncRecordingControls();
     void syncGainControls();
     void cancelGainEdits();
     void commitGain(const QString& id);

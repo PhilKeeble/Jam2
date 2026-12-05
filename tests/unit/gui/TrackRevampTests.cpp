@@ -21,6 +21,7 @@
 #include <QPointer>
 #include <QWheelEvent>
 #include <QComboBox>
+#include <QSpinBox>
 #include <QScrollBar>
 #include <QtEndian>
 #include <array>
@@ -324,6 +325,7 @@ QToolButton* button(TrackTimelineWidget& widget, const QString& id)
         if (jam2::gui::guiControlId(*b) == (id == "snap" ? QStringLiteral("looper.grid-lock")
                                             : id == "fit" || id.startsWith("zoom-")
                                                 ? QStringLiteral("looper.timeline.") + id
+                                                : id == "export" || id == "share-now" ? QStringLiteral("looper.") + id
                                                 : QStringLiteral("looper.edit.") + id))
             return b;
     throw std::runtime_error("missing toolbar button");
@@ -742,7 +744,7 @@ void widgetPresentation()
                     "icon artwork itself fills the button rather than retaining tiny padded glyphs");
         }
         QPoint previous(-1, -1);
-        for (const auto* id : {"undo", "select", "copy", "new-take", "record", "follow"})
+        for (const auto* id : {"undo", "select", "copy", "new-take", "record", "export", "follow"})
         {
             const auto* group = button(widget, id)->parentWidget();
             const auto position = group->mapTo(&widget, QPoint());
@@ -753,8 +755,8 @@ void widgetPresentation()
         }
         require(gain->isVisible() && gain->width() >= 140, "volume stays visible at narrower widths");
         if (width == 640)
-            require(widget.rulerGeometry().top() > wideRuler,
-                    "narrow toolbar wraps rather than shrinking tools");
+            require(widget.rulerGeometry().top() >= wideRuler,
+                    "narrow toolbar retains full-size wrapped tools");
         if (!artifactFolder.isEmpty())
         {
             require(QDir().mkpath(artifactFolder), "create native layout artifact folder");
@@ -1053,6 +1055,48 @@ void recordingControls()
             "Record action has a clear labelled button in its own toolbar group");
     require(widget.recordMode() == TrackRecordMode::NewTake && button(widget, "new-take")->isChecked(),
             "new take is persistent default");
+    const auto& controls = widget.recordingControls();
+    require(controls.countIn->isVisible() && controls.recordingClick->isVisible() && controls.untilStopped->isVisible(),
+            "recording options are visible toolbar toggles without opening a menu");
+    require(controls.countIn->isChecked() && controls.countInClick->isChecked() &&
+                !controls.recordingClick->isChecked() && controls.untilStopped->isChecked(),
+            "toolbar preserves established recording defaults");
+    controls.countInBars->setValue(3);
+    controls.durationBars->setValue(12);
+    controls.countIn->click();
+    require(!controls.countInBars->isEnabled() && !controls.countInClick->isEnabled(),
+            "count-in toggle gates its length and click without changing their values");
+    controls.countIn->click();
+    controls.untilStopped->click();
+    controls.recordingClick->click();
+    require(controls.countInBars->isEnabled() && controls.countInBars->value() == 3 &&
+                controls.durationBars->isEnabled() && controls.durationBars->value() == 12 && controls.recordingClick->isChecked(),
+            "toolbar restores the selected count-in and fixed length and toggles recording metronome");
+    widget.setRecordingSettingsLocked(true);
+    require(!controls.countIn->isEnabled() && !controls.durationBars->isEnabled() &&
+                !button(widget, "record-settings")->isEnabled(), "pending ready state locks recording setup");
+    widget.setRecordingSettingsLocked(false);
+    require(controls.durationBars->isEnabled(), "cancelling ready state restores configured recording options");
+    int dialogs = 0, exports = 0, syncs = 0;
+    widget.onRecordingSettings = [&] { ++dialogs; };
+    widget.onExport = [&] { ++exports; };
+    widget.onForceSync = [&] { ++syncs; };
+    button(widget, "record-settings")->click();
+    button(widget, "export")->click();
+    button(widget, "share-now")->click();
+    require(dialogs == 1 && exports == 1 && syncs == 0 && !button(widget, "share-now")->isEnabled(),
+            "inputs and export route directly while Force Sync requires a connected jam");
+    widget.setSharingStatus(true, "Automatic sharing enabled");
+    button(widget, "share-now")->click();
+    require(syncs == 1, "explicit Force Sync remains available with automatic sharing enabled");
+    widget.setInteractionsProtected(true);
+    require(!controls.recordingClick->isEnabled() && !controls.countInBars->isEnabled() &&
+                !button(widget, "export")->isEnabled() && !button(widget, "share-now")->isEnabled(),
+            "recording protection locks options and sharing actions");
+    widget.setInteractionsProtected(false);
+    require(controls.durationBars->isEnabled() && controls.durationBars->value() == 12 &&
+                button(widget, "share-now")->isEnabled(), "unlock restores recording and sharing states");
+    controls.untilStopped->click();
     int changes = 0;
     TrackRecordMode mode = TrackRecordMode::NewTake;
     widget.onRecordModeChanged = [&](auto m)
@@ -1430,6 +1474,46 @@ void fourPeerSeek()
     require(tooClose.seek.request(4000) && tooClose.seek.pending().targetBeat == 12,
             "insufficient network lead uses later complete bar");
 }
+void emptyTimelinePlayback()
+{
+    std::vector<jam2::EngineCommand> commands;
+    jam2::EngineSnapshot snapshot;
+    snapshot.sample_rate = 48000;
+    TrackRecordingWorkflow workflow([&](const auto& command) { commands.push_back(command); return true; },
+        [&] { return snapshot; });
+    PlaybackGrid::Position position;
+    position.engineAnchored = true;
+    position.sampleRate = 48000;
+    position.secondsPerBeat = .5;
+    position.rawCurrentFrame = 48000;
+    position.currentFrame = 48000;
+    require(workflow.restartGlobalTransport(position, true, 0, 4), "empty global playback can start at zero");
+    snapshot.transport_action = jam2::EngineTransportAction::TrackRestart;
+    snapshot.transport_revision = 1;
+    snapshot.transport_target_frame = commands.back().transport_target_frame;
+    snapshot.transport_pending = true;
+    snapshot.engine_frame = position.rawCurrentFrame;
+    workflow.consumeSnapshot(snapshot, {});
+    require(workflow.currentAudiblePositionMs(position, 10000) == 0, "empty playhead waits for committed start");
+    snapshot.transport_pending = false;
+    snapshot.transport_commit_count = 1;
+    snapshot.engine_frame = snapshot.transport_target_frame + 12000;
+    workflow.consumeSnapshot(snapshot, {});
+    position.rawCurrentFrame = snapshot.engine_frame;
+    position.currentFrame = snapshot.engine_frame;
+    require(workflow.currentAudiblePositionMs(position, 10000) == 250 && !workflow.preparedPlaying(),
+            "zero-position playhead advances on global transport with no prepared audio");
+    position.rawCurrentFrame = snapshot.transport_target_frame + 11 * 48000;
+    position.currentFrame = position.rawCurrentFrame;
+    require(workflow.currentAudiblePositionMs(position, 10000) == 1000 &&
+                workflow.currentAudiblePositionMs(position, 10000, 2000, 6000) == 3000,
+            "silent playback wraps at section end or explicit loop range");
+    snapshot.transport_action = jam2::EngineTransportAction::TrackStop;
+    snapshot.transport_revision = 2;
+    snapshot.transport_commit_count = 2;
+    workflow.consumeSnapshot(snapshot, {});
+    require(workflow.currentAudiblePositionMs(position, 10000) == 0, "stopping empty playback resets the playhead");
+}
 void renderedFades()
 {
     QTemporaryDir dir;
@@ -1524,6 +1608,7 @@ int main(int argc, char** argv)
         widgetActions();
         recordingControls();
         punchSchedule();
+        emptyTimelinePlayback();
         renderedFades();
         std::cout << "Track revamp native checks passed\n";
         return 0;

@@ -37,6 +37,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QToolButton>
 #include <QJsonObject>
 #include <QList>
 #include <QMap>
@@ -653,11 +654,9 @@ private:
     QLabel* recordingContextDetail_ = nullptr;
     QLabel* recordingPeerStatesLabel_ = nullptr;
     QPushButton* recoverRecordingGroupButton_ = nullptr;
-    QLabel* trackSharingStatusLabel_ = nullptr;
-    QWidget* recordingGlobalControls_ = nullptr;
     TrackTimelineWidget* looperStack_ = nullptr;
     QLineEdit* songTitleEdit_ = nullptr;
-    QCheckBox* captureManualStopCheck_ = nullptr;
+    QToolButton* captureManualStopCheck_ = nullptr;
     QSpinBox* captureDurationSpin_ = nullptr;
     QDoubleSpinBox* trackSpeedSpin_ = nullptr;
     QPushButton* listeningToolsToggle_ = nullptr;
@@ -729,7 +728,6 @@ private:
     QSpinBox* focusFrequencySpin_ = nullptr;
     QPushButton* stopCaptureButton_ = nullptr;
     QPushButton* loadWavButton_ = nullptr;
-    QPushButton* shareTracksButton_ = nullptr;
     QPushButton* startArmedLaneRecordingButton_ = nullptr;
     std::array<QPushButton*, 12> looperBankButtons_{};
     QVector<QPushButton*> bankViewButtons_;
@@ -738,9 +736,9 @@ private:
     QVector<QPushButton*> sectionTrimButtons_;
     QPushButton* arrangementButton_ = nullptr;
     QPushButton* launchBankButton_ = nullptr;
-    QCheckBox* captureCountInCheck_ = nullptr;
-    QCheckBox* captureCountInMetronomeCheck_ = nullptr;
-    QCheckBox* captureKeepMetronomeCheck_ = nullptr;
+    QToolButton* captureCountInCheck_ = nullptr;
+    QToolButton* captureCountInMetronomeCheck_ = nullptr;
+    QToolButton* captureKeepMetronomeCheck_ = nullptr;
     QSpinBox* captureCountInBarsSpin_ = nullptr;
     QPlainTextEdit* logEdit_ = nullptr;
     std::unique_ptr<QFile> guiLogFile_;

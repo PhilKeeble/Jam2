@@ -258,8 +258,7 @@ void openModal(AutomationProcess& process, const QString& id, const QString& con
 {
     if (control.endsWith(QStringLiteral(".arm"))) {
         (void)invokeAndReceive(process, id + "-select", control.chopped(3) + "select", "click");
-        (void)invokeAndReceive(process, id + "-settings", "looper.edit.record-settings", "click");
-        (void)invokeAndReceive(process, id, "looper.recording.configure-inputs", "click-async");
+        (void)invokeAndReceive(process, id, "looper.edit.record-settings", "click-async");
         return;
     }
     (void)invokeAndReceive(process, id, control, QStringLiteral("click-async"));
@@ -312,7 +311,7 @@ void requireTrackToolsUnobscured(AutomationProcess& process, const QString& pref
     bool listeningOpen, bool sharingOpen)
 {
     const Snapshot snapshot = snapshotAll(process, prefix);
-    for (const char* id : {"looper.listening-tools", "looper.sharing-tools"}) {
+    for (const char* id : {"looper.listening-tools"}) {
         requireUnobscured(controlState(snapshot, QString::fromLatin1(id)), prefix + id);
     }
     if (listeningOpen) {
@@ -320,7 +319,8 @@ void requireTrackToolsUnobscured(AutomationProcess& process, const QString& pref
             requireUnobscured(controlState(snapshot, QString::fromLatin1(id)), prefix + id);
         }
     }
-    if (sharingOpen) {
+    (void)sharingOpen;
+    {
         for (const char* id : {"looper.share-now", "looper.export"}) {
             requireUnobscured(controlState(snapshot, QString::fromLatin1(id)), prefix + id);
         }
@@ -1299,7 +1299,7 @@ bool exerciseLoopbackSharing(
     FourPeerCoordinator& coordinator,
     LoopbackPortReservations& reservations,
     const std::array<quint16, FourPeerCoordinator::kPeerCount>& ports,
-    bool automatic)
+    bool automatic, bool toolbarChecks = false)
 {
     for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer) {
         const QString prefix = QStringLiteral("loopback-sync-%1-").arg(peer + 1);
@@ -1349,6 +1349,50 @@ bool exerciseLoopbackSharing(
                 return state.value("jam").toObject().value("policy").toObject()
                     .value("auto_share_wavs").toBool() == automatic;
             }, states, 30s)) return false;
+
+    if (toolbarChecks) {
+        for (std::size_t index = 0; index < FourPeerCoordinator::kPeerCount; ++index) {
+            auto& peer = coordinator.peer(index);
+            const auto prefix = QStringLiteral("toolbar-%1-").arg(index);
+            if (!invokeAndReceive(peer, prefix + "open", "workspace.open.looper", "click")) return false;
+            const auto view = snapshotAll(peer, prefix + "initial");
+            if (view.controls.contains(QStringLiteral("looper.sharing-tools")) ||
+                !controlState(view, QStringLiteral("looper.share-now")).value("enabled").toBool() ||
+                controlState(view, QStringLiteral("looper.edit.record")).value("enabled").toBool()) {
+                fail("toolbar must replace Sharing, allow Force Sync, and require an armed track for Record");
+                return false;
+            }
+            for (const auto* id : {"looper.export", "looper.share-now", "looper.recording.count-in",
+                     "looper.recording.count-in-metronome", "looper.recording.keep-metronome",
+                     "looper.recording.manual-stop", "looper.recording.duration"}) {
+                requireUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
+            }
+            if (!invokeAndReceive(peer, prefix + "no-count-in", "looper.recording.count-in", "set-checked", false)) return false;
+            const auto noCount = snapshotAll(peer, prefix + "no-count-state");
+            if (controlState(noCount, QStringLiteral("looper.recording.count-in-bars")).value("enabled").toBool() ||
+                controlState(noCount, QStringLiteral("looper.recording.count-in-metronome")).value("enabled").toBool()) return false;
+            if (!invokeAndReceive(peer, prefix + "count-in", "looper.recording.count-in", "set-checked", true)) return false;
+        }
+        auto& creator = coordinator.peer(0);
+        openModal(creator, "toolbar-export", QStringLiteral("looper.export"));
+        const auto exportDialog = snapshotAll(creator, "toolbar-export-modal");
+        requireControls(exportDialog, "Toolbar Export", {"looper.export-dialog.scope", "looper.export-dialog.cancel"});
+        closeModal(creator, "toolbar-export-cancel", QStringLiteral("looper.export-dialog.cancel"));
+        if (!invokeAndReceive(creator, "empty-play-from-zero", "performance.track-toggle", "click")) return false;
+        if (!waitForAll(coordinator, "empty timeline playhead advances from zero on all four peers",
+                [](std::size_t, const QJsonObject& state) {
+                    const auto performance = state.value("performance").toObject();
+                    return performance.value("global_transport_playing").toBool() &&
+                        !performance.value("prepared_source_playing").toBool() &&
+                        state.value("content").toObject().value("track_playhead_ms").toInteger() >= 200;
+                }, states, 15s)) return false;
+        if (!invokeAndReceive(creator, "empty-play-stop", "performance.track-toggle", "click")) return false;
+        if (!waitForAll(coordinator, "empty timeline stops and resets on all four peers",
+                [](std::size_t, const QJsonObject& state) {
+                    return !state.value("performance").toObject().value("global_transport_playing").toBool() &&
+                        state.value("content").toObject().value("track_playhead_ms").toInteger() == 0;
+                }, states, 15s)) return false;
+    }
 
     // Use a joiner for automatic sharing and the creator for manual sharing.
     const std::size_t source = automatic ? 1 : 0;
@@ -1770,13 +1814,22 @@ int main(int argc, char* argv[])
         if (loopbackSync)
         {
             if (!exerciseLoopbackSharing(coordinator, portReservations, ports,
-                                         loopbackSyncAuto || trackRevamp))
+                                         loopbackSyncAuto || trackRevamp, trackRevamp))
                 return 1;
             if (trackRevamp)
             {
+                std::array<QJsonObject, FourPeerCoordinator::kPeerCount> states;
                 auto &creator = coordinator.peer(0);
                 if (!invokeAndReceive(creator, "revamp-open", "workspace.open.looper", "click"))
                     return 1;
+                if (!invokeAndReceive(creator, "revamp-force-sync", "looper.share-now", "click")) return 1;
+                if (!waitForAll(coordinator, "forced sync completes with automatic sharing enabled",
+                        [](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("pending_track_contributions").toArray().isEmpty() &&
+                                content.value("outgoing_track_batches").toArray().isEmpty() &&
+                                content.value("file_tasks_active").toInt() == 0;
+                        }, states, 30s)) return 1;
                 const auto before = snapshotAll(creator, "revamp-before");
                 QString select, parent;
                 for (auto it = before.controls.cbegin(); it != before.controls.cend(); ++it)
@@ -1811,7 +1864,6 @@ int main(int argc, char* argv[])
                     fail("Duplicate did not create a grouped clip through the real toolbar");
                     return 1;
                 }
-                std::array<QJsonObject, FourPeerCoordinator::kPeerCount> states;
                 if (!waitForAll(
                         coordinator, "grouped clip reaches exactly four peers",
                         [&](std::size_t, const QJsonObject &state) {
@@ -2943,42 +2995,29 @@ int main(int argc, char* argv[])
 
         (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("open-sharing-page"),
             QStringLiteral("workspace.open.looper"), QStringLiteral("click"));
-        const QString sharingToggle = QStringLiteral("looper.sharing-tools");
         const QString shareNow = QStringLiteral("looper.share-now");
         const QString exportAudio = QStringLiteral("looper.export");
         const QString listeningToggle = QStringLiteral("looper.listening-tools");
         const QString speedValue = QStringLiteral("looper.speed.value");
-        const Snapshot initialSharing = snapshotAll(
-            peer, peerPrefix + QStringLiteral("initial-sharing"));
+        const Snapshot initialSharing = snapshotAll(peer, peerPrefix + QStringLiteral("initial-sharing"));
         resizeWindow(peer, peerPrefix + QStringLiteral("small-track-window"), 1280, 720);
         const bool initialShareEnabled = enabled(initialSharing, shareNow);
-        const auto checkSharing = [&](const QString& phase, bool open, bool listeningOpen) {
+        const auto checkSharing = [&](const QString& phase, bool listeningOpen) {
             const Snapshot sharing = snapshotAll(peer, peerPrefix + phase);
-            const QJsonObject toggle = controlState(sharing, sharingToggle);
-            if (!sharing.controls.contains(sharingToggle) ||
-                !toggle.value(QStringLiteral("checkable")).toBool() ||
-                !visible(sharing, sharingToggle) || checked(sharing, sharingToggle) != open ||
-                !toggle.value(QStringLiteral("text")).toString().startsWith(
-                    open ? QChar(0x25be) : QChar(0x25b8)) ||
-                !sharing.controls.contains(shareNow) || !sharing.controls.contains(exportAudio) ||
-                visible(sharing, shareNow) != open || visible(sharing, exportAudio) != open ||
-                enabled(sharing, shareNow) != initialShareEnabled ||
-                !enabled(sharing, exportAudio) || visible(sharing, speedValue) != listeningOpen) {
-                fail(QStringLiteral("Sharing expansion state or independent listening tools mismatch: %1")
-                    .arg(phase));
+            if (sharing.controls.contains(QStringLiteral("looper.sharing-tools")) ||
+                !visible(sharing, shareNow) || !visible(sharing, exportAudio) ||
+                enabled(sharing, shareNow) != initialShareEnabled || !enabled(sharing, exportAudio) ||
+                visible(sharing, speedValue) != listeningOpen) {
+                fail(QStringLiteral("Toolbar sharing or independent listening tools mismatch: %1").arg(phase));
             }
-            requireTrackToolsUnobscured(peer, peerPrefix + phase + QStringLiteral("-layout"),
-                listeningOpen, open);
+            requireTrackToolsUnobscured(peer, peerPrefix + phase + QStringLiteral("-layout"), listeningOpen, true);
         };
-        checkSharing(QStringLiteral("sharing-default-collapsed"), false, false);
-        (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("expand-sharing"),
-            sharingToggle, QStringLiteral("click"));
-        checkSharing(QStringLiteral("sharing-expanded"), true, false);
+        checkSharing(QStringLiteral("sharing-toolbar-default"), false);
         (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("leave-sharing-page"),
             QStringLiteral("workspace.close"), QStringLiteral("click"));
         (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("return-sharing-page"),
             QStringLiteral("workspace.open.looper"), QStringLiteral("click"));
-        checkSharing(QStringLiteral("sharing-still-expanded"), true, false);
+        checkSharing(QStringLiteral("sharing-toolbar-returned"), false);
 
         openModal(
             peer,
@@ -3005,20 +3044,13 @@ int main(int argc, char* argv[])
             peerPrefix + QStringLiteral("cancel-export"),
             QStringLiteral("looper.export-dialog.cancel"));
 
-        checkSharing(QStringLiteral("sharing-after-export-cancel"), true, false);
+        checkSharing(QStringLiteral("sharing-after-export-cancel"), false);
         (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("expand-listening"),
             listeningToggle, QStringLiteral("click"));
-        (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("collapse-sharing"),
-            sharingToggle, QStringLiteral("click"));
-        checkSharing(QStringLiteral("sharing-collapsed-listening-open"), false, true);
-        (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("reexpand-sharing"),
-            sharingToggle, QStringLiteral("click"));
-        checkSharing(QStringLiteral("sharing-reexpanded-listening-open"), true, true);
-        (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("restore-sharing"),
-            sharingToggle, QStringLiteral("click"));
+        checkSharing(QStringLiteral("sharing-listening-open"), true);
         (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("restore-listening"),
             listeningToggle, QStringLiteral("click"));
-        checkSharing(QStringLiteral("sharing-restored-collapsed"), false, false);
+        checkSharing(QStringLiteral("sharing-listening-restored"), false);
         resizeWindow(peer, peerPrefix + QStringLiteral("restore-sharing-window"),
             initialSharing.window.value(QStringLiteral("width")).toInt(),
             initialSharing.window.value(QStringLiteral("height")).toInt());
@@ -3549,7 +3581,7 @@ int main(int argc, char* argv[])
                 }
             }
         }
-        for (const char* id : {"looper.listening-tools", "looper.sharing-tools"}) {
+        for (const char* id : {"looper.listening-tools"}) {
             (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("armed-expand-") + id,
                 QString::fromLatin1(id), QStringLiteral("click"));
         }
@@ -3559,10 +3591,11 @@ int main(int argc, char* argv[])
             QStringLiteral("looper.lane.0.arm"), QStringLiteral("click"));
         const Snapshot disarmed = snapshotAll(peer, peerPrefix + QStringLiteral("disarmed-layout"));
         if (visible(disarmed, QStringLiteral("looper.recording.start-stop")) ||
-            visible(disarmed, QStringLiteral("looper.recording.manual-stop"))) {
-            fail(QStringLiteral("Disarming did not hide the recording panel"));
+            !visible(disarmed, QStringLiteral("looper.recording.manual-stop")) ||
+            enabled(disarmed, QStringLiteral("looper.edit.record"))) {
+            fail(QStringLiteral("Disarming must retain visible recording options and disable Record"));
         }
-        for (const char* id : {"looper.listening-tools", "looper.sharing-tools"}) {
+        for (const char* id : {"looper.listening-tools"}) {
             (void)invokeAndReceive(peer, peerPrefix + QStringLiteral("armed-collapse-") + id,
                 QString::fromLatin1(id), QStringLiteral("click"));
         }

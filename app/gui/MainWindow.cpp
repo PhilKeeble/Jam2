@@ -6022,22 +6022,12 @@ void MainWindow::updateJamSyncPresentation()
             ? QStringLiteral("\u25cf  JAM SYNC")
             : QStringLiteral("\u25cb  JAM SYNC"));
     }
-    if (trackSharingStatusLabel_) {
-        const QString laneState = jamSyncPolicy_.trackLanes
-            ? QStringLiteral("SYNCED") : QStringLiteral("LOCAL");
-        const QString wavState = automaticWavSharingEnabled()
-            ? QStringLiteral("AUTOMATIC")
-            : jamSyncPolicy_.autoShareWavs
-                ? QStringLiteral("PAUSED") : QStringLiteral("MANUAL");
-        trackSharingStatusLabel_->setText(
+    if (looperStack_) {
+        const QString laneState = jamSyncPolicy_.trackLanes ? QStringLiteral("SYNCED") : QStringLiteral("LOCAL");
+        const QString wavState = automaticWavSharingEnabled() ? QStringLiteral("AUTOMATIC") :
+            jamSyncPolicy_.autoShareWavs ? QStringLiteral("PAUSED") : QStringLiteral("MANUAL");
+        looperStack_->setSharingStatus(jam2_.isNetworkRunning() && sessionController_.snapshot().remotePeerCount > 0,
             QStringLiteral("LANES: %1  \u00b7  WAVS: %2").arg(laneState, wavState));
-    }
-    if (shareTracksButton_) {
-        const bool protectedState = sharedRecordingProtected();
-        shareTracksButton_->setEnabled(!protectedState && !automaticWavSharingEnabled());
-        shareTracksButton_->setToolTip(automaticWavSharingEnabled()
-            ? QStringLiteral("WAVs are already shared automatically with the jam")
-            : QStringLiteral("Manually share the current tracks with the jam"));
     }
     updateSectionTrimControls();
 }
@@ -10195,10 +10185,8 @@ void MainWindow::updateSharedRecordingPresentation()
                 QStringLiteral("ARMED  ●  WAITING FOR BEAT  ›  COUNT-IN  ›  RECORDING"));
         }
     }
-    if (recordingGlobalControls_) {
-
-        recordingGlobalControls_->setEnabled(
-            !protectedState && localTrackRecordingPhase_ != QStringLiteral("ready"));
+    if (looperStack_) {
+        looperStack_->setRecordingSettingsLocked(localTrackRecordingPhase_ == QStringLiteral("ready"));
     }
     if (startArmedLaneRecordingButton_) {
         startArmedLaneRecordingButton_->hide();
@@ -10238,13 +10226,6 @@ void MainWindow::updateSharedRecordingPresentation()
         launchBankButton_->setEnabled(
             !protectedState &&
             viewedBankIndex_ != looperProject_.activeBankIndex());
-    }
-    if (shareTracksButton_) {
-        const bool automaticSharing = automaticWavSharingEnabled();
-        shareTracksButton_->setEnabled(!protectedState && !automaticSharing);
-        shareTracksButton_->setToolTip(automaticSharing
-            ? QStringLiteral("WAVs are already shared automatically with the jam")
-            : QStringLiteral("Manually share the current tracks with the jam"));
     }
     const bool customFocus = isCustomFocusPreset(trackController_.model().focusPreset);
     if (focusFrequencySlider_) {
@@ -12027,7 +12008,8 @@ qint64 MainWindow::currentAudibleTrackPositionMs() const
     return trackRecordingWorkflow_.currentAudiblePositionMs(
         metronomeTransport_.grid().position(),
         qMax<qint64>(trackController_.model().durationMs,
-            qRound64(bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()) * 1000.0 /
+            qRound64(qMax(bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()),
+                looperStack_ ? looperStack_->timelineFrames() : 0LL) * 1000.0 /
                 activeTrackSampleRate() / qBound(0.1, preparedMixLifecycle_.active().listeningSpeed, 2.0))),
         qRound64(qMax(0.0, trackController_.model().loopStartSeconds) * 1000),
         qRound64(qMax(0.0, trackController_.model().loopEndSeconds) * 1000));

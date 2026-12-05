@@ -1328,39 +1328,13 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         jam2::gui::GuiControlAvailability::StateGated, "looper.focus-frequency");
     registerTrack(*w.focusFrequencySpin_, "focus.value", "looper.focus-filter",
         jam2::gui::GuiControlAvailability::StateGated, "looper.focus-frequency");
-    w.captureManualStopCheck_ = new QCheckBox(QStringLiteral("Record until stopped"), page);
-    w.captureManualStopCheck_->setChecked(true);
-    w.captureCountInCheck_ = new QCheckBox(QStringLiteral("Count-in"), page);
-    w.captureCountInCheck_->setChecked(true);
-    w.captureCountInMetronomeCheck_ = new QCheckBox(QStringLiteral("Metronome during count-in"), page);
-    w.captureCountInMetronomeCheck_->setChecked(true);
-    w.captureKeepMetronomeCheck_ = new QCheckBox(QStringLiteral("Keep metronome on while recording"), page);
-    w.captureKeepMetronomeCheck_->setChecked(false);
-    registerTrack(*w.captureManualStopCheck_, "recording.manual-stop", "looper.recording-settings");
-    registerTrack(*w.captureCountInCheck_, "recording.count-in", "looper.recording-settings");
-    registerTrack(
-        *w.captureCountInMetronomeCheck_, "recording.count-in-metronome",
-        "looper.recording-settings");
-    registerTrack(
-        *w.captureKeepMetronomeCheck_, "recording.keep-metronome",
-        "looper.recording-settings");
-    w.captureCountInBarsSpin_ = new QSpinBox(page);
-    w.captureCountInBarsSpin_->setRange(1, 8);
-    w.captureCountInBarsSpin_->setValue(1);
-    w.captureCountInBarsSpin_->setSuffix(QStringLiteral(" bars"));
-    w.captureCountInBarsSpin_->setMinimumWidth(120);
-    applyMutedEditorStyle(w.captureCountInBarsSpin_);
-    registerTrack(
-        *w.captureCountInBarsSpin_, "recording.count-in-bars", "looper.recording-settings");
-    w.captureDurationSpin_ = new QSpinBox(page);
-    w.captureDurationSpin_->setRange(1, 128);
-    w.captureDurationSpin_->setValue(8);
-    w.captureDurationSpin_->setSuffix(QStringLiteral(" bars"));
-    w.captureDurationSpin_->setEnabled(false);
-    w.captureDurationSpin_->setMinimumWidth(120);
-    applyMutedEditorStyle(w.captureDurationSpin_);
-    registerTrack(
-        *w.captureDurationSpin_, "recording.duration", "looper.recording-settings");
+    const auto& recordingControls = w.looperStack_->recordingControls();
+    w.captureManualStopCheck_ = recordingControls.untilStopped;
+    w.captureCountInCheck_ = recordingControls.countIn;
+    w.captureCountInMetronomeCheck_ = recordingControls.countInClick;
+    w.captureKeepMetronomeCheck_ = recordingControls.recordingClick;
+    w.captureCountInBarsSpin_ = recordingControls.countInBars;
+    w.captureDurationSpin_ = recordingControls.durationBars;
     w.loopStartButton_ = new QPushButton(QStringLiteral("Loop Start"), page);
     w.loopEndButton_ = new QPushButton(QStringLiteral("Loop End"), page);
     w.clearLoopButton_ = new QPushButton(QStringLiteral("Clear Loop"), page);
@@ -1371,12 +1345,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     registerTrack(*w.clearLoopButton_, "loop.clear", "looper.loop-region",
         jam2::gui::GuiControlAvailability::StateGated, "looper.loop-region");
     w.loadWavButton_ = nullptr;
-    w.shareTracksButton_ = new QPushButton(QStringLiteral("Share with Jam Now"), page);
-    registerTrack(*w.shareTracksButton_, "share-now", "looper.wav-sharing");
-    w.shareTracksButton_->setEnabled(!w.automaticWavSharingEnabled());
-    w.shareTracksButton_->setToolTip(w.automaticWavSharingEnabled()
-        ? QStringLiteral("WAVs are already shared automatically with the jam")
-        : QStringLiteral("Manually share the current tracks with the jam"));
     w.startArmedLaneRecordingButton_ = new QPushButton(QStringLiteral("Start Recording"), page);
     registerTrack(
         *w.startArmedLaneRecordingButton_, "recording.start-stop", "looper.recording-lifecycle");
@@ -1422,54 +1390,18 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     form->addRow(QStringLiteral("Focus frequency"), focusControl);
 
     w.startArmedLaneRecordingButton_->hide();
-    auto* recordingSettingsMenu = new QMenu(w.looperStack_);
-    w.recordingGlobalControls_ = new QWidget(recordingSettingsMenu);
-    auto* recordingControlsLayout = new QFormLayout(w.recordingGlobalControls_);
-    recordingControlsLayout->setContentsMargins(12, 10, 12, 10);
-    recordingControlsLayout->setSpacing(8);
-    const auto row = [&](QWidget* first, QWidget* second) {
-        auto* box = new QWidget(w.recordingGlobalControls_);
-        auto* line = new QHBoxLayout(box);
-        line->setContentsMargins(0, 0, 0, 0);
-        line->addWidget(first);
-        line->addWidget(second);
-        return box;
-    };
-    recordingControlsLayout->addRow(QStringLiteral("Count-in"),
-                                    row(w.captureCountInCheck_, w.captureCountInBarsSpin_));
-    recordingControlsLayout->addRow(QStringLiteral("Recording click"),
-                                    row(w.captureCountInMetronomeCheck_, w.captureKeepMetronomeCheck_));
-    recordingControlsLayout->addRow(QStringLiteral("Length"),
-                                    row(w.captureManualStopCheck_, w.captureDurationSpin_));
-    auto* configureInputs =
-        new QPushButton(QStringLiteral("Inputs / advanced settings\u2026"), w.recordingGlobalControls_);
-    registerTrack(*configureInputs, "recording.configure-inputs", "looper.recording-dialog",
-                  jam2::gui::GuiControlAvailability::Modal, "looper.recording-input");
-    recordingControlsLayout->addRow(configureInputs);
-    jam2::gui::excludeFromGuiControlInventory(*recordingSettingsMenu->menuAction(),
-                                              QStringLiteral("Recording settings popup container"));
-    auto* recordingSettingsAction = new QWidgetAction(recordingSettingsMenu);
-    jam2::gui::excludeFromGuiControlInventory(
-        *recordingSettingsAction, QStringLiteral("Contains registered recording settings controls"));
-    recordingSettingsAction->setDefaultWidget(w.recordingGlobalControls_);
-    recordingSettingsMenu->addAction(recordingSettingsAction);
-    w.looperStack_->onRecordingSettings = [recordingSettingsMenu, &w] {
-        QPoint anchor = w.looperStack_->mapToGlobal(QPoint(8, 56));
-        for (auto* tool : w.looperStack_->findChildren<QToolButton*>())
-            if (jam2::gui::guiControlId(*tool) == QStringLiteral("looper.edit.record-settings"))
-                anchor = tool->mapToGlobal(QPoint(0, tool->height() + 4));
-        recordingSettingsMenu->popup(anchor);
-    };
-    QObject::connect(configureInputs, &QPushButton::clicked, &w, [recordingSettingsMenu, &w] {
-        recordingSettingsMenu->close();
-        const int root = w.trackRecordingWorkflow_.laneArmed() ? w.trackRecordingWorkflow_.armedLane()
-                                                               : w.selectedLooperLane_;
+    w.looperStack_->onRecordingSettings = [&w] {
+        const int root = w.trackRecordingWorkflow_.laneArmed() &&
+                w.trackRecordingWorkflow_.armedBank() == w.viewedBankIndex_
+            ? w.trackRecordingWorkflow_.armedLane() : w.selectedLooperLane_;
         if (root < 0 || root >= w.looperProject_.banks()[w.viewedBankIndex_].lanes.size())
             return;
         const auto& bank = w.looperProject_.banks()[w.viewedBankIndex_];
         const auto& lane = bank.lanes[root];
         w.showLaneRecordingDialog(bank.id, TrackEditController::ownerId(lane), lane.name);
-    });
+    };
+    w.looperStack_->onExport = [&w] { w.exportLooperAudio(); };
+    w.looperStack_->onForceSync = [&w] { w.shareLocalTracks(true); };
     w.looperStack_->onRecordModeChanged = [&w](TrackRecordMode mode) {
         w.trackWorkspace_.recordingMode = mode;
         w.updateSharedRecordingPresentation();
@@ -1617,45 +1549,7 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
             if (open) revealPanel(toolsGroup);
         });
 
-    auto* sharingGroup = new QWidget(toolsGroup);
-    sharingGroup->setObjectName(QStringLiteral("TrackSharingCard"));
-    sharingGroup->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-    auto* sharingGroupLayout = new QVBoxLayout(sharingGroup);
-    sharingGroupLayout->setContentsMargins(0, 0, 0, 0);
-    sharingGroupLayout->setSpacing(0);
-    auto* sharingToggle = new QPushButton(sharingGroup);
-    registerTrack(*sharingToggle, "sharing-tools", "looper.sharing-tools");
-    sharingToggle->setCheckable(true);
-    sharingToggle->setStyleSheet(listeningToggle->styleSheet());
-    sharingToggle->setText(QStringLiteral("\u25b8  SHARING"));
-    auto* sharingContent = new QWidget(sharingGroup);
-    auto* sharingLayout = new QHBoxLayout(sharingContent);
-    sharingContent->hide();
-    sharingGroupLayout->addWidget(sharingToggle);
-    sharingGroupLayout->addWidget(sharingContent);
-    QObject::connect(sharingToggle, &QPushButton::toggled, sharingGroup,
-        [toolsGroup, sharingToggle, sharingContent, revealPanel](bool open) {
-            sharingContent->setVisible(open);
-            sharingToggle->setText(QStringLiteral("%1  SHARING")
-                .arg(open ? QStringLiteral("\u25be") : QStringLiteral("\u25b8")));
-            if (open) revealPanel(toolsGroup);
-        });
-    w.trackSharingStatusLabel_ = new QLabel(
-        QStringLiteral("LANES: SYNCED  ·  WAVS: AUTOMATIC"), sharingContent);
-    w.trackSharingStatusLabel_->setObjectName(QStringLiteral("TrackSharingStatus"));
-    sharingLayout->addWidget(w.trackSharingStatusLabel_, 1);
-    sharingLayout->addWidget(w.shareTracksButton_);
-    auto* exportButton = new QPushButton(QStringLiteral("Export..."), page);
-    registerTrack(
-        *exportButton, "export", "looper.export",
-        jam2::gui::GuiControlAvailability::Modal,
-        "looper.export-dialog");
-    QObject::connect(exportButton, &QPushButton::clicked, &w, [&w] {
-        w.exportLooperAudio();
-    });
-    sharingLayout->addWidget(exportButton);
     toolsLayout->addWidget(listeningGroup);
-    toolsLayout->addWidget(sharingGroup);
 
     auto* laneScroll = new QScrollArea(page);
     laneScroll->setWidgetResizable(true);
@@ -1792,12 +1686,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         w.looperProject_.setGridLockEnabled(checked);
         w.refreshLooperLanes();
     };
-    QObject::connect(w.captureManualStopCheck_, &QCheckBox::toggled, &w, [&w](bool checked) {
-        (void)checked;
-        updateCaptureDurationControl(w.captureManualStopCheck_, w.captureDurationSpin_);
-    });
-
-    QObject::connect(w.shareTracksButton_, &QPushButton::clicked, &w, [&w] { w.shareLocalTracks(true); });
     QObject::connect(w.startArmedLaneRecordingButton_, &QPushButton::clicked, &w, [&w] {
         if (w.trackRecordingWorkflow_.inputTakeActive() || w.loopbackRecorder_.isRunning()) {
             if (w.loopbackRecorder_.isRunning()) {

@@ -675,6 +675,14 @@ qint64 TrackRecordingWorkflow::currentAudiblePositionMs(
         if (playing && end > start && ms >= end) ms = start + (ms - start) % (end - start);
         return ms;
     }
+    if (global_transport_playing_ && !prepared_playing_) {
+        // The transport owns time even in an empty section or a silent tail.
+        auto ms = currentTransportPositionMs(enginePosition, durationMs);
+        const auto end = loopEndMs > loopStartMs ? loopEndMs : durationMs;
+        const auto start = loopEndMs > loopStartMs ? loopStartMs : 0;
+        if (end > start && ms >= end) ms = start + (ms - start) % (end - start);
+        return ms;
+    }
     qint64 sourceFrame = prepared_source_frame_;
     if (prepared_playing_ && enginePosition.engineAnchored &&
         static_cast<qint64>(enginePosition.rawCurrentFrame) >= prepared_engine_frame_) {
