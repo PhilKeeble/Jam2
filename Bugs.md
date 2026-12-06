@@ -28,50 +28,20 @@ in the 3 pooper jam, jacks wifi network caused me and james to have higher laten
 
 ## Bugs - Windows
 
-James had a crash when switching between ethernet and wifi during a jam - fixed
 
 
-There was a ghost peer after the crash that stayed on the mixer - unsure if fixed
-```
-There is also a separate reconnect problem: the old James identity remained as a failed “ghost” peer, repeatedly probed until the session ended. Only one peer contributed audio, so there’s no evidence of his bass being mixed twice. The restart also encountered an initial stale-control-receipt rejection before reconnecting.
-
-My discussion priorities would be socket recovery and cleanup during interface changes, then stale-peer cleanup. For the bass specifically, matching your remembered bad moments to the timeline—and whether James heard the same distortion locally—would distinguish the clearly demonstrated network damage from the remaining capture/signal-path possibilities.
-```
-
-James had periods where the bass sounded bit crushed, but i cant identify why in the logs 
-
-james couldnmt import a wav from moises - should be fixed
-
-removing audio interface caused crash - fixed
-
-Jack COmputer Crash - unsure if fixed, couldnt replicate
-- be in jam
-- pull headphones so that focusrite usb disconnected
-- tried to close original jam but didnt fully
-- opened a second jam and tried to join
-- then close dialogue of first jam
-- computer crash with STOP CODE. MEMORY_MANAGEMENT (0x1A)
-
-
-Crash on arrangement when clicking repeats number - fixed
 
 ## Bugs - MacOS
 
-When open it sometimes hangs
 
-NEED TO ADD SECONDARY INPUT OPTIONS
 
 # TEST
 
-
+save defaults on join jam doesnt save name to general
 
 # DAW mode
-daw functionality on the track view for splitting tracks and doing multiple takes on a track and splicing them together in a useful workflow?? 
-
-make a new daw mode for complex editing local only, can take comps, fade, punch in, quick and not waiting on syncs etc 
-keep current mode as loop and listen
-look into track seeking workflows whilst syncing, same as loop workflows
-make the loop start and end markers lock to bar so its cleaner perhaps 
+takes can lead to a double bounce of the track - fixed maybe 
+loop bar not syncing - fixed
 
 
 ### Sound references
