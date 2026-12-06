@@ -659,6 +659,13 @@ struct Engine::Impl {
             }
             audio::set_recording_metronome_override(*control, command.recording_metronome);
             return true;
+        case EngineCommandType::SetRecordingMetronomeClick: {
+            const auto flags = control->recording_metronome_flags.load(std::memory_order_relaxed);
+            control->recording_metronome_flags.store(
+                (flags & ~4U) | ((flags & 1U) && command.enabled ? 4U : 0U),
+                std::memory_order_release);
+            return true;
+        }
         case EngineCommandType::SetMetronomeTransportGated:
             control->metronome_transport_gated.store(
                 command.enabled, std::memory_order_relaxed);

@@ -1129,6 +1129,19 @@ void recordingControls()
     require(!controls.recordingClick->isEnabled() && !controls.countInBars->isEnabled() &&
                 !button(widget, "export")->isEnabled() && !button(widget, "share-now")->isEnabled(),
             "recording protection locks options and sharing actions");
+    widget.setRecordingStatus(true, "RECORDING");
+    require(controls.recordingClick->isEnabled() && !controls.countIn->isEnabled(),
+            "the recording click remains usable while local recording protects setup controls");
+    const bool clickBefore = controls.recordingClick->isChecked();
+    controls.recordingClick->click();
+    widget.setInteractionsProtected(true);
+    widget.setRecordingStatus(true, "RECORDING");
+    require(controls.recordingClick->isEnabled() && controls.recordingClick->isChecked() != clickBefore,
+            "the actual recording click toggle changes and stays enabled across recording snapshots");
+    controls.recordingClick->click();
+    widget.setRecordingStatus(false, "READY");
+    require(!controls.recordingClick->isEnabled(),
+            "remote recording protection still locks a listener's idle recording setup");
     widget.setInteractionsProtected(false);
     require(controls.durationBars->isEnabled() && controls.durationBars->value() == 12 &&
                 button(widget, "share-now")->isEnabled(), "unlock restores recording and sharing states");

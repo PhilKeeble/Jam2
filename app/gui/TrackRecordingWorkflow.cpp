@@ -447,6 +447,18 @@ bool TrackRecordingWorkflow::beginRecordingMetronome(std::uint64_t countdownStar
     recording_metronome_release_pending_ = false;
     return true;
 }
+bool TrackRecordingWorkflow::setRecordingMetronomeEnabled(bool enabled) noexcept
+{
+    if (recording_metronome_requested_ && !recording_metronome_release_pending_) {
+        jam2::EngineCommand command;
+        command.type = jam2::EngineCommandType::SetRecordingMetronomeClick;
+        command.enabled = enabled;
+        if (!submit(command)) return false;
+    }
+    if (recording_plan_.metronome) recording_plan_.metronome->recording = enabled;
+    return true;
+}
+
 bool TrackRecordingWorkflow::endRecordingMetronome() noexcept
 {
     if (!recording_metronome_requested_) return true;

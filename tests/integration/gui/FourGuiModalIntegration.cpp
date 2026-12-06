@@ -2098,6 +2098,22 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                for (const bool enabled : {true, false}) {
+                    const auto framesBeforeToggle = states[1].value("content").toObject().value("track_record_frames").toInteger();
+                    if (!invokeAndReceive(recorder, enabled ? "live-recording-click-on" : "live-recording-click-off",
+                            "looper.recording.keep-metronome", "click")) return 1;
+                    if (!waitForAll(coordinator, enabled ? "recording click enabled live" : "recording click disabled live",
+                            [=](std::size_t peer, const QJsonObject& state) {
+                                if (peer != 1) return true;
+                                const auto content = state.value("content").toObject();
+                                return state.value("performance").toObject().value("metronome_enabled").toBool() &&
+                                    content.value("recording_metronome_override").toBool() &&
+                                    content.value("recording_metronome_enabled").toBool() == enabled &&
+                                    content.value("effective_metronome_enabled").toBool() == enabled &&
+                                    content.value("track_live_recording_active").toBool() &&
+                                    content.value("track_record_frames").toInteger() > framesBeforeToggle;
+                            }, states, 15s)) return 1;
+                }
                 if (!invokeAndReceive(recorder, "overdub-stop-capture", "looper.edit.record", "click"))
                     return 1;
                 if (!waitForAll(

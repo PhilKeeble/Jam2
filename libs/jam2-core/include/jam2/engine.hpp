@@ -153,6 +153,7 @@ enum class EngineCommandType : std::uint8_t {
     StopTrackTake,
     CancelTrackTake,
     SetRecordingMetronome,
+    SetRecordingMetronomeClick,
 };
 
 inline constexpr std::size_t kEngineCommandTextBytes = 1024;

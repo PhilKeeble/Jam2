@@ -1499,6 +1499,18 @@ void testHeadlessUsesSharedPipeline()
                 return state.recording_metronome.enabled && state.recording_metronome.recording_start_frame == 0;
         return false;
     }), "invalid recording click schedule is rejected without changing the existing override");
+    click = {}; click.type = jam2::EngineCommandType::SetRecordingMetronomeClick; click.enabled = false;
+    expect(engine.submit(click) && waitClick([](const auto& state) {
+        return state.recording_metronome.enabled && !state.recording_metronome.recording &&
+            !state.effective_metronome_enabled && !state.metronome_enabled &&
+            state.recording_metronome.countdown_start_frame == 0 &&
+            state.recording_metronome.recording_start_frame == 0 && state.recording_metronome.stop_frame == 0;
+    }), "live recording click off preserves the active override schedule and global preference");
+    click.enabled = true;
+    expect(engine.submit(click) && waitClick([](const auto& state) {
+        return state.recording_metronome.enabled && state.recording_metronome.recording &&
+            state.effective_metronome_enabled && !state.metronome_enabled;
+    }), "live recording click on takes effect without clearing the recording override");
     click = {}; click.type = jam2::EngineCommandType::SetMetronomeEnabled; click.enabled = true;
     expect(engine.submit(click) && waitClick([](const auto& state) { return state.metronome_enabled; }),
         "global preference can change independently during recording");
@@ -1511,6 +1523,10 @@ void testHeadlessUsesSharedPipeline()
     expect(engine.submit(click) && waitClick([](const auto& state) {
         return !state.recording_metronome.enabled && state.metronome_enabled && state.effective_metronome_enabled;
     }), "clearing the real engine override restores the latest global preference");
+    click = {}; click.type = jam2::EngineCommandType::SetRecordingMetronomeClick; click.enabled = true;
+    expect(engine.submit(click) && waitClick([](const auto& state) {
+        return !state.recording_metronome.enabled && !state.recording_metronome.recording && state.metronome_enabled;
+    }), "a late live-toggle command cannot reactivate a completed recording override");
     const jam2::NetworkCaptureAttachment attachment = engine.attachNetworkCapture();
     const auto attachDeadline = std::chrono::steady_clock::now() +
         std::chrono::seconds(30);

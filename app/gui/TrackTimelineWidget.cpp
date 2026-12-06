@@ -1395,8 +1395,9 @@ void TrackTimelineWidget::syncRecordingControls()
 {
     const bool enabled = !protected_ && !recordingSettingsLocked_;
     for (auto* button : recordingSettingsButtons_)
-        button->setEnabled(enabled && (button != recordingControls_.countInClick ||
-                                       recordingControls_.countIn->isChecked()));
+        button->setEnabled((button == recordingControls_.recordingClick && recordingActive_) ||
+                           (enabled && (button != recordingControls_.countInClick ||
+                                        recordingControls_.countIn->isChecked())));
     recordingControls_.countInBars->setEnabled(enabled && recordingControls_.countIn->isChecked());
     recordingControls_.durationBars->setEnabled(enabled && !recordingControls_.untilStopped->isChecked());
 }
@@ -1409,6 +1410,7 @@ bool TrackTimelineWidget::recordActionAvailable() const
 void TrackTimelineWidget::setRecordingStatus(bool active, const QString& summary)
 {
     recordingActive_ = active;
+    syncRecordingControls();
     recordButton_->setEnabled(recordActionAvailable());
     recordButton_->setText(active ? QStringLiteral("Stop") : QStringLiteral("Record"));
     recordButton_->setToolTip(active ? QStringLiteral("Stop recording; playback keeps running")

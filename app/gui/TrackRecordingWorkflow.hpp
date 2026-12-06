@@ -124,6 +124,7 @@ public:
     bool configureRecording(TrackRecordingPlan plan, int overdubLevelPpm = 720000) noexcept;
     bool beginRecordingMetronome(std::uint64_t countdownStart, std::uint64_t start, std::uint64_t stop = 0) noexcept;
     bool endRecordingMetronome() noexcept;
+    bool setRecordingMetronomeEnabled(bool enabled) noexcept;
     bool recordingMetronomeRequested() const noexcept { return recording_metronome_requested_; }
     const TrackRecordingPlan& recordingPlan() const noexcept { return recording_plan_; }
     bool setPunchRecording(std::uint64_t startFrame, std::uint64_t endFrame) noexcept;

@@ -784,8 +784,23 @@ void testRecordingMetronomeOverrides()
             "workflow submits a typed local-only override without changing global metronome controls");
     require(!workflow.beginRecordingMetronome(300, 200) && !workflow.beginRecordingMetronome(100, 200, 150),
             "invalid override boundaries are rejected before submission");
+    require(workflow.setRecordingMetronomeEnabled(true) &&
+                fake.commands.back().type == jam2::EngineCommandType::SetRecordingMetronomeClick &&
+                fake.commands.back().enabled && workflow.recordingPlan().metronome->recording &&
+                workflow.recordingPlan().metronome->countIn && workflow.recordingMetronomeRequested(),
+            "a live click toggle changes only the recording click and preserves count-in and override ownership");
+    fake.rejectAt = static_cast<int>(fake.commands.size());
+    require(!workflow.setRecordingMetronomeEnabled(false) && workflow.recordingPlan().metronome->recording,
+            "a rejected live toggle retains the previous recording preference");
+    fake.clearCommands();
+    require(workflow.setRecordingMetronomeEnabled(false) && !fake.commands.back().enabled &&
+                !workflow.recordingPlan().metronome->recording,
+            "the recording click can be switched off again without ending recording");
     require(workflow.endRecordingMetronome() && !fake.commands.back().recording_metronome.enabled &&
                 !workflow.recordingMetronomeRequested(), "recording cancellation restores the underlying global setting");
+    fake.clearCommands();
+    require(workflow.setRecordingMetronomeEnabled(true) && fake.commands.empty(),
+            "changing the next recording preference while idle does not alter the global playback click");
     fake.clearCommands(); fake.rejectAt = 0;
     require(!workflow.beginRecordingMetronome(100, 200) && !workflow.recordingMetronomeRequested(),
             "queue rejection does not leave a recording metronome override owned by the workflow");

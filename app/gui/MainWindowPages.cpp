@@ -41,6 +41,7 @@
 #include <QStackedWidget>
 #include <QSizePolicy>
 #include <QSlider>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -1333,6 +1334,13 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     w.captureCountInCheck_ = recordingControls.countIn;
     w.captureCountInMetronomeCheck_ = recordingControls.countInClick;
     w.captureKeepMetronomeCheck_ = recordingControls.recordingClick;
+    QObject::connect(w.captureKeepMetronomeCheck_, &QToolButton::toggled, &w, [&w](bool enabled) {
+        if (!w.trackRecordingWorkflow_.setRecordingMetronomeEnabled(enabled)) {
+            const QSignalBlocker blocker(w.captureKeepMetronomeCheck_);
+            w.captureKeepMetronomeCheck_->setChecked(!enabled);
+            w.appendLog(QStringLiteral("engine queue unavailable while updating recording metronome"));
+        }
+    });
     w.captureCountInBarsSpin_ = recordingControls.countInBars;
     w.captureDurationSpin_ = recordingControls.durationBars;
     w.loopStartButton_ = new QPushButton(QStringLiteral("Loop Start"), page);
