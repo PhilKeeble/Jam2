@@ -2098,6 +2098,14 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer) {
+                    const auto recordingView = snapshotAll(coordinator.peer(peer), QStringLiteral("recording-click-controls-%1").arg(peer));
+                    if (controlState(recordingView, "performance.metronome-toggle").value("enabled").toBool() != (peer != 1) ||
+                        (peer == 1 && !controlState(recordingView, "looper.recording.keep-metronome").value("enabled").toBool())) {
+                        fail("Only the recorder's global metronome control must be disabled; its recording click remains usable");
+                        return 1;
+                    }
+                }
                 for (const bool enabled : {true, false}) {
                     const auto framesBeforeToggle = states[1].value("content").toObject().value("track_record_frames").toInteger();
                     if (!invokeAndReceive(recorder, enabled ? "live-recording-click-on" : "live-recording-click-off",
@@ -2136,6 +2144,11 @@ int main(int argc, char* argv[])
                     return 1;
                 const int priorLayers =
                     states[1].value("content").toObject().value("overdub_layer_count").toInt();
+                if (!controlState(snapshotAll(recorder, "global-click-restored-after-record-stop"),
+                        "performance.metronome-toggle").value("enabled").toBool()) {
+                    fail("Record Stop must restore the global metronome control while playback continues");
+                    return 1;
+                }
                 if (!invokeAndReceive(recorder, "recording-global-click-off", "performance.metronome-toggle", "click") ||
                     !invokeAndReceive(recorder, "recording-click-on", "looper.recording.keep-metronome", "set-checked", true)) return 1;
                 if (!waitForAll(coordinator, "participant playback click disabled before an audible recording click",
@@ -2180,6 +2193,11 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                if (!controlState(snapshotAll(recorder, "global-click-restored-after-playback-stop"),
+                        "performance.metronome-toggle").value("enabled").toBool()) {
+                    fail("Global Stop must restore the recorder's global metronome control");
+                    return 1;
+                }
                 const int layers = states[1].value("content").toObject().value("overdub_layer_count").toInt();
                 if (!invokeAndReceive(recorder, "undo-last-live-layer", "looper.edit.undo", "click"))
                     return 1;

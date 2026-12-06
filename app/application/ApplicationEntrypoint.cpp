@@ -319,6 +319,9 @@ void applyCustomTheme(QApplication& app)
         QPushButton#MetronomeToggle[active="true"] {
             color: #160e07; background: #e8a44a; border-color: #ffd68e;
         }
+        QPushButton#MetronomeToggle:disabled {
+            color: #758184; background: #101719; border-color: #354247;
+        }
         QPushButton#TempoButton {
             color: #f0ede4; font-family: Georgia; font-size: 12pt; padding: 2px 8px;
         }

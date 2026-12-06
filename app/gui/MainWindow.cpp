@@ -10079,6 +10079,13 @@ void MainWindow::updateSharedRecordingPresentation()
     const bool localActive = trackRecordingWorkflow_.inputTakeActive() ||
         loopbackRecorder_.isRunning() || loopbackRecordingStartFrame_ > 0;
 
+    if (performanceMetronomeToggle_) {
+        performanceMetronomeToggle_->setEnabled(!localActive);
+        performanceMetronomeToggle_->setToolTip(localActive
+            ? QStringLiteral("Use the Recording click toggle in the toolbar while your recording is active")
+            : QStringLiteral("Choose whether the click is heard while global playback is running"));
+    }
+
     if (recordingContextFrame_)
         recordingContextFrame_->setVisible(protectedState || !peerTrackRecordingStates_.isEmpty());
     if (recordingContextDetail_)
