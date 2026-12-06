@@ -510,12 +510,10 @@ bool TrackRecordingWorkflow::restartPrepared(
     bool localOnly,
     int countInBars,
     int beatsPerBar,
-    PreparedStartPosition startPosition,
-    std::optional<std::uint64_t> loopStartFrame) noexcept
+    PreparedStartPosition startPosition) noexcept
 {
-    const bool useCursor = loopStartFrame.has_value() ||
-        (startPosition == PreparedStartPosition::Cursor && manual_seek_valid_);
-    const auto cursor = loopStartFrame.value_or(useCursor ? manual_seek_source_ : 0ULL);
+    const bool useCursor = startPosition == PreparedStartPosition::Cursor && manual_seek_valid_;
+    const auto cursor = useCursor ? manual_seek_source_ : 0ULL;
     manual_seek_valid_ = false;
     std::uint64_t countdownStart = 0;
     std::uint64_t target = 0;
@@ -557,8 +555,7 @@ bool TrackRecordingWorkflow::restartGlobalTransport(
     const PlaybackGrid::Position& position,
     bool localOnly,
     int countInBars,
-    int beatsPerBar,
-    std::optional<std::uint64_t> loopStartFrame) noexcept
+    int beatsPerBar) noexcept
 {
     std::uint64_t countdownStart = 0;
     std::uint64_t target = 0;
@@ -572,8 +569,7 @@ bool TrackRecordingWorkflow::restartGlobalTransport(
             targetMusicalFrame)) {
         return false;
     }
-    if (loopStartFrame) noteManualPreparedSeek(*loopStartFrame, target);
-    else if (manual_seek_valid_) manual_seek_engine_ = target;
+    if (manual_seek_valid_) manual_seek_engine_ = target;
     return scheduleGlobalTransportStart(
         countdownStart,
         target,

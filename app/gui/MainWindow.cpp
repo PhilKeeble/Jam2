@@ -3856,12 +3856,9 @@ void MainWindow::restartPreparedTrackQuantized()
         performanceCountInCheck_->isChecked() ? 1 : 0;
     const int activeBank = looperProject_.activeBankIndex();
     const int beatsPerBar = bankMetronomePattern(activeBank).beats_per_bar;
-    const auto loopStart = trackController_.selectedLoopStartFrame(activeTrackSampleRate(),
-        qRound64(bankExactOutputFrames(activeBank, activeTrackSampleRate()) /
-                 qBound(0.1, trackController_.model().speed, 2.0)));
     if (!trackRecordingWorkflow_.restartPrepared(
             position, false, countInBars, beatsPerBar,
-            TrackRecordingWorkflow::PreparedStartPosition::Cursor, loopStart)) {
+            TrackRecordingWorkflow::PreparedStartPosition::Cursor)) {
         appendLog(QStringLiteral("engine command queue unavailable: prepared track restart"));
     }
 }
@@ -11892,9 +11889,6 @@ void MainWindow::playTrack()
         PreparedMixRenderer::hasRenderableSources(looperProject_, activeBank);
     const PlaybackGrid::Position playPosition =
         metronomeTransport_.grid().position();
-    const auto loopStart = trackController_.selectedLoopStartFrame(activeTrackSampleRate(),
-        qRound64(bankExactOutputFrames(activeBank, activeTrackSampleRate()) /
-                 qBound(0.1, trackController_.model().speed, 2.0)));
     const auto logScheduledPlay = [this, &playPosition, countInBars](
             QStringView source) {
         appendLog(QStringLiteral(
@@ -11914,7 +11908,7 @@ void MainWindow::playTrack()
                 playPosition,
                 false,
                 countInBars,
-                beatsPerBar, loopStart)) {
+                beatsPerBar)) {
             trackController_.requestPlayback(false);
             updateTrackPlaybackPresentation();
             appendLog(QStringLiteral(
@@ -11939,7 +11933,7 @@ void MainWindow::playTrack()
                 playPosition,
                 false,
                 countInBars,
-                beatsPerBar, loopStart)) {
+                beatsPerBar)) {
             preparedMixLifecycle_.setPlayWhenReady(false);
             trackController_.requestPlayback(false);
             updateTrackPlaybackPresentation();

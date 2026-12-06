@@ -2318,34 +2318,6 @@ int main(int argc, char* argv[])
                 if(!waitForAll(coordinator,"parked playback stops on all peers",[](std::size_t,const QJsonObject& state) {
                     return !state.value("performance").toObject().value("global_transport_playing").toBool();
                 },states,15s)) return 1;
-                for (const auto [ms, control] : {std::pair{6000, "looper.loop.start"}, std::pair{10000, "looper.loop.end"}}) {
-                    if (!invokeAndReceive(creator, QStringLiteral("loop-point-%1").arg(ms),
-                            "looper.playback-cursor", "set-value", ms)) return 1;
-                    if (!waitForAll(coordinator, "loop point cursor reaches all four peers",
-                            [=](std::size_t, const QJsonObject& state) {
-                                return state.value("content").toObject().value("track_playhead_ms").toInteger() == ms;
-                            }, states, 15s)) return 1;
-                    for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
-                        if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("loop-boundary-%1-%2").arg(ms).arg(peer),
-                                control, "click")) return 1;
-                }
-                if (!invokeAndReceive(creator, "cursor-outside-loop", "looper.playback-cursor", "set-value", 0)) return 1;
-                for (int attempt = 0; attempt < 2; ++attempt) {
-                    if (!invokeAndReceive(creator, QStringLiteral("play-selected-loop-%1").arg(attempt), "performance.track-toggle", "click")) return 1;
-                    if (!waitForAll(coordinator, "global Play begins inside the selected loop on all four peers",
-                            [](std::size_t, const QJsonObject& state) {
-                                const auto performance = state.value("performance").toObject();
-                                const auto marker = state.value("content").toObject().value("track_playhead_ms").toInteger();
-                                return performance.value("global_transport_playing").toBool() &&
-                                    performance.value("prepared_source_frame").toInteger() >= 288000 &&
-                                    performance.value("prepared_source_frame").toInteger() < 480000 && marker >= 6000 && marker < 10000;
-                            }, states, 15s)) return 1;
-                    if (!invokeAndReceive(creator, QStringLiteral("stop-selected-loop-%1").arg(attempt), "performance.track-toggle", "click")) return 1;
-                    if (!waitForAll(coordinator, "selected loop playback stops on all peers",
-                            [](std::size_t, const QJsonObject& state) {
-                                return !state.value("performance").toObject().value("global_transport_playing").toBool();
-                            }, states, 15s)) return 1;
-                }
             }
         }
         else
