@@ -66,6 +66,8 @@ public:
     bool editTracks(int bank, const QSet<QString>& tracks, GroupEdit edit, qint64 delta = 0);
     bool copyTracks(int bank, const QSet<QString>& tracks);
     bool comp(int bank, int take, TrackFrameRange range);
+    bool useTake(int bank, int take);
+    bool isTakeActive(int bank, int take) const;
     bool addTrack(int bank, LooperLane track);
     bool replaceAsset(int bank, int item, LooperLane asset);
     bool rename(int bank, int item, const QString& name);

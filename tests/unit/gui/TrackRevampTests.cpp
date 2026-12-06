@@ -5,6 +5,7 @@
 #include "ControlWire.hpp"
 #include "ControlMessageValidation.hpp"
 #include "ConcurrentLooperMerge.hpp"
+#include "ContentLimits.hpp"
 #include <QApplication>
 #include <QFile>
 #include <QJsonArray>
@@ -12,6 +13,7 @@
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QInputDialog>
+#include <QPushButton>
 #include <QMessageBox>
 #include <QTimer>
 #include <QMenu>
@@ -1215,6 +1217,146 @@ void recordingControls()
     widget.setInteractionsProtected(true);
     require(!button(widget, "record")->isEnabled(), "remote recording protection overrides an armed track");
 }
+void useTakeWorkflow()
+{
+    QTemporaryDir dir;
+    require(dir.isValid(), "take-switch WAV folder");
+    const auto wav = [&](const QString& name, qint16 sample) {
+        QByteArray bytes(2044, '\0');
+        bytes.replace(0, 4, "RIFF"); bytes.replace(8, 8, "WAVEfmt "); bytes.replace(36, 4, "data");
+        const auto put16 = [&](int at, quint16 value) { qToLittleEndian(value, bytes.data() + at); };
+        const auto put32 = [&](int at, quint32 value) { qToLittleEndian(value, bytes.data() + at); };
+        put32(4, 2036); put32(16, 16); put16(20, 1); put16(22, 1);
+        put32(24, 48000); put32(28, 96000); put16(32, 2); put16(34, 16); put32(40, 2000);
+        for (int i = 0; i < 1000; ++i) put16(44 + i * 2, static_cast<quint16>(sample));
+        const auto path = dir.filePath(name);
+        QFile file(path);
+        require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write take WAV");
+        return path;
+    };
+    auto root = source("guitar", 'a', 1000);
+    root.assetPath = wav("positive.wav", 8000);
+    root.takeNumber = 1; root.gainDb = -3; root.solo = true; root.localOnly = true;
+    LooperProject project;
+    require(project.appendLane(0, root), "create take track");
+    auto take1 = root; take1.id = "take-one"; take1.trackId = root.id; take1.itemKind = TrackItemKind::Take;
+    require(project.appendLane(0, take1), "retain current take");
+    auto take2 = source("take-two-a", 'b', 1000);
+    take2.assetPath = wav("negative.wav", -12000);
+    take2.trackId = root.id; take2.itemKind = TrackItemKind::Take; take2.takeNumber = 2;
+    take2.startFrame = 200; take2.stopFrame = 400; take2.loopStartFrame = 100; take2.loopEndFrame = 300;
+    take2.fadeInFrames = take2.fadeOutFrames = 20;
+    require(project.appendLane(0, take2), "retain first section of alternative take");
+    auto second = take2; second.id = "take-two-b"; second.startFrame = 600; second.stopFrame = 800;
+    second.loopStartFrame = 400; second.loopEndFrame = 600;
+    require(project.appendLane(0, second), "retain second section of alternative take");
+    TrackEditController editor(project);
+    require(editor.isTakeActive(0, 1) && !editor.isTakeActive(0, 2), "active take compares the entire performance");
+    {
+        auto identical = project;
+        auto duplicate = take1; duplicate.id = "identical-audio"; duplicate.takeNumber = 4;
+        require(identical.appendLane(0, duplicate), "retain identical WAV as a distinct take");
+        TrackEditController identicalEdit(identical);
+        require(!identicalEdit.isTakeActive(0, 4) && identicalEdit.useTake(0, 4) &&
+                    identicalEdit.isTakeActive(0, 4) && !identicalEdit.isTakeActive(0, 1),
+                "identical audio still has exactly one active take identity");
+    }
+    const auto before = project.toJson();
+    require(!editor.useTake(-1, 1) && !editor.useTake(0, 0) && !editor.useTake(0, 1) &&
+                project.toJson() == before && editor.undoCount() == 0,
+            "invalid and already-active take choices do not change the project or history");
+    require(editor.useTake(0, 2) && editor.isTakeActive(0, 2) && !editor.isTakeActive(0, 1), "switch complete multi-section take");
+    require(project.banks()[0].lanes[0].name == root.name && project.banks()[0].lanes[0].gainDb == -3 &&
+                project.banks()[0].lanes[0].solo && project.banks()[0].lanes[0].localOnly &&
+                project.banks()[0].lanes[1] == take1 && project.banks()[0].lanes[2] == take2 && project.banks()[0].lanes[3] == second,
+            "switch preserves track identity, mix settings, and every retained source section");
+    SharedTrackModel model;
+    const auto render = PreparedMixRenderer::render(project, dir.path(), 48000, dir.filePath("selected.wav"), model);
+    QFile audio(render.path);
+    require(render.error.isEmpty() && render.frames == 800 && audio.open(QIODevice::ReadOnly), "render selected complete take");
+    const auto sampleAt = [&](int frame) { require(audio.seek(44 + frame * 2), "seek rendered sample");
+        const auto pcm = audio.read(2); require(pcm.size() == 2, "read rendered sample"); return qFromLittleEndian<qint16>(pcm.constData()); };
+    require(sampleAt(100) == 0 && sampleAt(300) < 0 && sampleAt(500) == 0 && sampleAt(700) < 0,
+            "audible PCM uses every selected take section, retains gaps, and removes old performance tails");
+    require(editor.undo() && project.toJson() == before && editor.redo() && editor.isTakeActive(0, 2), "take switch undo/redo is exact");
+    LooperProject restored; require(restored.loadJson(project.toJson()), "selected take saves and loads");
+    TrackEditController restoredEdit(restored); require(restoredEdit.isTakeActive(0, 2), "active take survives project loading");
+    // A comp/trim is retained as one whole alternative when switching away.
+    require(editor.setFades(0, 0, 5, 5), "edit active take");
+    const auto edited = project.toJson();
+    require(!editor.isTakeActive(0, 2) && editor.useTake(0, 1), "switch away from edited performance");
+    int editedTake = -1;
+    for (int i = 0; i < project.banks()[0].lanes.size(); ++i)
+        if (project.banks()[0].lanes[i].itemKind == TrackItemKind::Take && project.banks()[0].lanes[i].takeNumber == 3) editedTake = i;
+    require(editedTake >= 0 && editor.useTake(0, editedTake) && editor.isTakeActive(0, editedTake), "edited performance remains selectable as a complete retained take");
+    require(editor.undo() && editor.undo() && project.toJson() == edited, "undo restores edited comp and removes its temporary archive");
+    auto layer = root; layer.id = "layer"; layer.trackId = root.id; layer.itemKind = TrackItemKind::Layer;
+    require(project.appendLane(0, layer), "append overdub layer");
+    require(editor.useTake(0, 1) && project.banks()[0].lanes.contains(layer), "switching takes preserves audible overdub layers");
+    project.banks()[0].lanes[3].sampleRateCompatible = false;
+    const auto incompatible = project.toJson();
+    require(!editor.useTake(0, 2) && !editor.error().isEmpty() && project.toJson() == incompatible,
+            "an incompatible later section rejects the complete take atomically");
+    project.banks()[0].lanes[3].sampleRateCompatible = true;
+    {
+        auto full = project;
+        TrackEditController fullEdit(full);
+        require(fullEdit.setFades(0, 0, 1, 1), "modify current take before capacity rollback");
+        while (full.banks()[0].lanes.size() < jam2::application::limits::kMaximumLooperLanesPerBank)
+        {
+            LooperLane empty; empty.id = QStringLiteral("full-%1").arg(full.banks()[0].lanes.size()); empty.name = empty.id;
+            require(full.appendLane(0, empty), "fill native clip capacity");
+        }
+        const auto atCapacity = full.toJson();
+        require(!fullEdit.useTake(0, 2) && !fullEdit.error().isEmpty() && full.toJson() == atCapacity,
+                "capacity failure rolls back both archiving and take promotion");
+    }
+    // Readiness checks cover all sections in a grouped row, not only its first WAV.
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor); widget.resize(1100, 900);
+    const auto refresh = [&] {
+        QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& item : project.banks()[0].lanes) views.append({item, item.assetPath, item.sourceFrames, {}});
+        widget.setLanes(views, 0, 0, -1, 48000, 1000, 120, 4, false);
+    };
+    widget.onEdited = refresh;
+    refresh(); widget.show(); QApplication::processEvents();
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    const auto useButton = [&](const QString& id) -> QPushButton* {
+        for (auto* button : widget.findChildren<QPushButton*>())
+            if (jam2::gui::guiControlId(*button) == "looper.take." + id + ".use") return button;
+        return nullptr;
+    };
+    auto* choose = useButton(take2.id); auto* active = useButton(take1.id);
+    require(choose && choose->isVisible() && choose->isEnabled() && active && active->isChecked() && active->text() == "Active",
+            "expanded take rows expose Use Take and a distinct Active state");
+    widget.setInteractionsProtected(true);
+    require(!choose->isEnabled(), "recording protection disables take switching");
+    widget.setInteractionsProtected(false);
+    auto pending = widget.laneViews(); pending[3].transfer.availability = TrackWavAvailability::Receiving;
+    widget.setLanes(pending, 0, 0, -1, 48000, 96000, 120, 4, false);
+    require(!choose->isEnabled(), "a pending later section disables the complete take row");
+    refresh();
+    project.banks()[0].lanes[2].assetPath.clear();
+    choose->click();
+    require(!choose->isChecked() && !editor.error().isEmpty() && editor.isTakeActive(0, 1),
+            "failed take promotion restores the row's actual inactive state");
+    project.banks()[0].lanes[2].assetPath = take2.assetPath;
+    refresh();
+    mouse(*choose, QEvent::MouseButtonPress, choose->rect().center());
+    refresh();
+    require(choose->isDown(), "routine waveform refresh preserves a Use Take press");
+    mouse(*choose, QEvent::MouseButtonRelease, choose->rect().center());
+    require(editor.isTakeActive(0, 2) && choose->isChecked() && choose->text() == "Active" && !choose->isEnabled() && active->isEnabled(),
+            "real Use Take click switches the main performance and updates both rows");
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-use-take.png"));
+    button(widget, "undo")->click();
+    require(editor.isTakeActive(0, 1) && active->isChecked() && choose->isEnabled(), "toolbar Undo restores prior audible take and indicator");
+    QPointer<QPushButton> collapsed = choose;
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(collapsed.isNull(), "collapsed take controls are hidden and cleaned up");
+}
 void punchRangeValidation()
 {
     LooperProject project;
@@ -1706,6 +1848,7 @@ int main(int argc, char** argv)
         widgetPresentation();
         widgetActions();
         recordingControls();
+        useTakeWorkflow();
         punchRangeValidation();
         punchSchedule();
         emptyTimelinePlayback();

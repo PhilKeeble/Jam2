@@ -10,6 +10,7 @@
 #include <QScrollArea>
 class QComboBox;
 class QSpinBox;
+class QPushButton;
 
 // The established virtual controls and lane presentation feed remain usable by
 // automation; the visible workspace groups source items into tracks and takes.
@@ -217,6 +218,7 @@ private:
         double modelDb = 0;
     };
     QMap<QString, GainControl> gains_;
+    QMap<QString, QPushButton*> takeButtons_;
     QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
     QToolButton* recordButton_ = nullptr;
     QVector<QToolButton*> recordModes_;
@@ -272,6 +274,10 @@ private:
     bool recordActionAvailable() const;
     void syncRecordingControls();
     void syncGainControls();
+    void syncTakeControls();
+    bool toggleTakes(int item);
+    bool takeReady(int item) const;
+    void useTake(int item);
     void cancelGainEdits();
     void commitGain(const QString& id);
     int contentTop() const

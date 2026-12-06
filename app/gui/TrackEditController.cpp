@@ -615,6 +615,133 @@ bool TrackEditController::comp(int bank, int take, TrackFrameRange range)
         return true;
     });
 }
+bool TrackEditController::isTakeActive(int bank, int take) const
+{
+    if (!validIndex(project_, bank, take))
+        return false;
+    const auto& lanes = project_.banks()[bank].lanes;
+    const auto& source = lanes[take];
+    if (source.itemKind != TrackItemKind::Take || source.assetHash.isEmpty())
+        return false;
+    const auto owner = ownerId(source);
+    QVector<int> active;
+    for (int i = 0; i < lanes.size(); ++i)
+        if (ownerId(lanes[i]) == owner && lanes[i].itemKind != TrackItemKind::Take &&
+            lanes[i].itemKind != TrackItemKind::Layer && !lanes[i].assetHash.isEmpty())
+            active.append(i);
+    int sections = 0;
+    for (const auto& section : lanes)
+    {
+        if (section.itemKind != TrackItemKind::Take || ownerId(section) != owner ||
+            (source.takeNumber > 0 ? section.takeNumber != source.takeNumber : section.id != source.id))
+            continue;
+        ++sections;
+        const auto match = std::find_if(active.begin(), active.end(),
+                                        [&](int i)
+                                        {
+            const auto& clip = lanes[i];
+            return clip.takeNumber == section.takeNumber && clip.assetHash == section.assetHash &&
+                   clip.startFrame == section.startFrame && endFrame(clip) == endFrame(section) &&
+                   sourceStart(clip) == sourceStart(section) && clip.loopEndFrame == section.loopEndFrame &&
+                   clip.loopEnabled == section.loopEnabled && clip.fadeInFrames == section.fadeInFrames &&
+                   clip.fadeOutFrames == section.fadeOutFrames;
+        });
+        if (match == active.end())
+            return false;
+        active.erase(match);
+    }
+    return sections > 0 && active.isEmpty();
+}
+
+bool TrackEditController::useTake(int bank, int take)
+{
+    error_.clear();
+    if (!validIndex(project_, bank, take))
+        return false;
+    const auto& current = project_.banks()[bank].lanes;
+    const auto source = current[take];
+    if (source.itemKind != TrackItemKind::Take || isTakeActive(bank, take))
+        return false;
+    const auto owner = ownerId(source);
+    const int root = findItem(current, owner);
+    if (root < 0 || current[root].itemKind != TrackItemKind::Track)
+        return false;
+    QVector<LooperLane> sections;
+    bool retainedActive = false;
+    for (int i = 0; i < current.size(); ++i)
+    {
+        const auto& item = current[i];
+        if (item.itemKind != TrackItemKind::Take || ownerId(item) != owner)
+            continue;
+        retainedActive = retainedActive || isTakeActive(bank, i);
+        if (source.takeNumber > 0 ? item.takeNumber != source.takeNumber : item.id != source.id)
+            continue;
+        if (item.assetHash.isEmpty() || item.assetPath.isEmpty() || !item.sampleRateCompatible ||
+            item.sampleRate <= 0 || endFrame(item) <= item.startFrame)
+        {
+            error_ = QStringLiteral("This take contains an unavailable or incompatible WAV.");
+            return false;
+        }
+        sections.append(item);
+    }
+    if (sections.isEmpty())
+        return false;
+    std::stable_sort(sections.begin(), sections.end(),
+                     [](const auto& a, const auto& b) { return a.startFrame < b.startFrame; });
+    return change(bank, QStringLiteral("Use take"),
+                  [&](auto& lanes)
+                  {
+        const auto original = lanes;
+        const auto track = original[root];
+        // Keep an edited/comped performance as a complete alternative before replacing it.
+        if (!retainedActive)
+        {
+            int number = 0;
+            for (const auto& item : original)
+                if (ownerId(item) == owner && item.itemKind != TrackItemKind::Layer)
+                    number = qMax(number, item.takeNumber);
+            for (auto item : original)
+                if (ownerId(item) == owner && item.itemKind != TrackItemKind::Take &&
+                    item.itemKind != TrackItemKind::Layer && !item.assetHash.isEmpty())
+                {
+                    item.id = freshId();
+                    item.trackId = owner;
+                    item.itemKind = TrackItemKind::Take;
+                    item.takeNumber = number + 1;
+                    lanes.append(item);
+                }
+        }
+        for (int i = lanes.size() - 1; i >= 0; --i)
+            if (ownerId(lanes[i]) == owner && lanes[i].itemKind == TrackItemKind::Clip)
+                lanes.removeAt(i);
+        const int anchor = findItem(lanes, owner);
+        for (int i = 0; i < sections.size(); ++i)
+        {
+            auto clip = sections[i];
+            if (i == 0)
+            {
+                clip.id = owner;
+                clip.trackId.clear();
+                clip.itemKind = TrackItemKind::Track;
+                clip.name = track.name;
+                clip.gainDb = track.gainDb;
+                clip.muted = track.muted;
+                clip.solo = track.solo;
+                clip.localOnly = track.localOnly;
+                lanes[anchor] = clip;
+            }
+            else
+            {
+                clip.id = freshId();
+                clip.trackId = owner;
+                clip.itemKind = TrackItemKind::Clip;
+                lanes.append(clip);
+            }
+        }
+        return true;
+    });
+}
+
 int TrackEditController::workingTakeNumber(int bank, int item) const noexcept
 {
     if (!validIndex(project_, bank, item))

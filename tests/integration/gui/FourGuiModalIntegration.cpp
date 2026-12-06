@@ -1946,6 +1946,91 @@ int main(int argc, char* argv[])
                     fail("Record again overwrote or deleted the earlier WAV");
                     return 1;
                 }
+                // Select a whole retained take through the actual row button while
+                // playback continues, then propagate Undo and Redo to all four peers.
+                if (!waitForAll(coordinator, "retained takes are ready for switching",
+                        [](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("pending_asset_count").toInt() == 0 &&
+                                content.value("file_tasks_active").toInt() == 0 &&
+                                !content.value("prepared_mix_worker_running").toBool();
+                        }, states, 30s)) return 1;
+                const auto rootState = [&](const Snapshot& view) {
+                    for (auto it = view.controls.cbegin(); it != view.controls.cend(); ++it) {
+                        const auto state = it.value().value("state").toObject();
+                        if (it.key().endsWith(".select") && state.value("item_id").toString() == parent &&
+                            state.value("item_kind").toInt() == 0) return state;
+                    }
+                    return QJsonObject{};
+                };
+                for (std::size_t index = 0; index < FourPeerCoordinator::kPeerCount; ++index) {
+                    auto& peer = coordinator.peer(index);
+                    if (!invokeAndReceive(peer, QStringLiteral("takes-open-%1").arg(index), "workspace.open.looper", "click")) return 1;
+                    const auto view = snapshotAll(peer, QStringLiteral("takes-root-%1").arg(index));
+                    QString expand;
+                    for (auto it = view.controls.cbegin(); it != view.controls.cend(); ++it)
+                        if (it.key().endsWith(".select") && it.value().value("state").toObject().value("item_id").toString() == parent)
+                            expand = it.key().chopped(6) + "takes";
+                    if (expand.isEmpty() || !invokeAndReceive(peer, QStringLiteral("takes-expand-%1").arg(index), expand, "click")) return 1;
+                }
+                const auto takes = snapshotAll(recorder, "takes-choices");
+                const int originalTake = rootState(takes).value("take_number").toInt();
+                QString useControl, takeId;
+                int activeButtons = 0;
+                for (auto it = takes.controls.cbegin(); it != takes.controls.cend(); ++it)
+                    if (it.key().startsWith("looper.take.") && it.key().endsWith(".use")) {
+                        const auto state = it.value().value("state").toObject();
+                        if (state.value("checked").toBool()) ++activeButtons;
+                        else if (state.value("enabled").toBool()) {
+                            const auto candidateId = it.key().mid(12, it.key().size() - 16);
+                            int number = 0;
+                            for (auto lane = takes.controls.cbegin(); lane != takes.controls.cend(); ++lane) {
+                                const auto value = lane.value().value("state").toObject();
+                                if (lane.key().endsWith(".select") && value.value("item_id").toString() == candidateId)
+                                    number = value.value("take_number").toInt();
+                            }
+                            if (useControl.isEmpty() || number != originalTake) {
+                                useControl = it.key(); takeId = candidateId;
+                            }
+                        }
+                    }
+                // A comp/edited performance is allowed to have no whole take Active.
+                if (activeButtons > 1 || useControl.isEmpty()) {
+                    fail(QStringLiteral("take rows require at most one Active and an available Use Take: active=%1 root=%2")
+                        .arg(activeButtons).arg(QString::fromUtf8(QJsonDocument(rootState(takes)).toJson(QJsonDocument::Compact))));
+                    return 1;
+                }
+                int chosenTake = -1;
+                for (auto it = takes.controls.cbegin(); it != takes.controls.cend(); ++it) {
+                    const auto state = it.value().value("state").toObject();
+                    if (it.key().endsWith(".select") && state.value("item_id").toString() == takeId)
+                        chosenTake = state.value("take_number").toInt();
+                }
+                if (chosenTake < 1 || chosenTake == originalTake) return 1;
+                if (!states[0].value("performance").toObject().value("global_transport_playing").toBool() &&
+                    !invokeAndReceive(creator, "takes-play", "performance.track-toggle", "click")) return 1;
+                if (!waitForAll(coordinator, "playback before take switching", [](std::size_t, const QJsonObject& state) {
+                    return state.value("performance").toObject().value("global_transport_playing").toBool() &&
+                        state.value("performance").toObject().value("prepared_source_playing").toBool();
+                }, states, 15s)) return 1;
+                const auto waitTake = [&](int number, bool indicator) {
+                    return waitForAll(coordinator, QStringLiteral("take %1 and playback agree across four peers").arg(number),
+                        [&](std::size_t index, const QJsonObject& state) {
+                            const auto view = snapshotAll(coordinator.peer(index), QStringLiteral("take-state-%1").arg(index));
+                            return rootState(view).value("take_number").toInt() == number &&
+                                controlState(view, useControl).value("checked").toBool() == indicator &&
+                                state.value("performance").toObject().value("global_transport_playing").toBool() &&
+                                !state.value("content").toObject().value("prepared_mix_worker_running").toBool() &&
+                                state.value("content").toObject().value("pending_asset_count").toInt() == 0;
+                        }, states, 30s);
+                };
+                if (!invokeAndReceive(recorder, "takes-use", useControl, "click") || !waitTake(chosenTake, true) ||
+                    !invokeAndReceive(recorder, "takes-undo", "looper.edit.undo", "click") || !waitTake(originalTake, false) ||
+                    !invokeAndReceive(recorder, "takes-redo", "looper.edit.redo", "click") || !waitTake(chosenTake, true) ||
+                    !invokeAndReceive(creator, "takes-stop", "performance.track-toggle", "click")) return 1;
+                if (!waitForAll(coordinator, "take playback stops normally", [](std::size_t, const QJsonObject& state) {
+                    return !state.value("performance").toObject().value("global_transport_playing").toBool();
+                }, states, 15s)) return 1;
                 // A native quick-arm workflow, two live loop passes, a Stop
                 // requested by another peer, and per-layer Undo over four peers.
                 if (!invokeAndReceive(recorder, "overdub-add", "looper.lane.add-empty", "click"))

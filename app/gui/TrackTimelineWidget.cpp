@@ -484,9 +484,9 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
             "punch", true);
     recordButton_ =
         add("Record", QStringLiteral("Record / Stop recording; playback keeps running"), "record");
-    jam2::gui::registerGuiControl(*recordButton_, QStringLiteral("looper.edit.record"),
-        QStringLiteral("looper.recording-lifecycle"), jam2::gui::GuiControlAvailability::Modal,
-        QStringLiteral("looper.recording-lifecycle"));
+    jam2::gui::registerGuiControl(
+        *recordButton_, QStringLiteral("looper.edit.record"), QStringLiteral("looper.recording-lifecycle"),
+        jam2::gui::GuiControlAvailability::Modal, QStringLiteral("looper.recording-lifecycle"));
     recordButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     recordButton_->setFixedWidth(116);
     recordButton_->setStyleSheet(QStringLiteral(
@@ -554,6 +554,14 @@ QVector<jam2::gui::GuiVirtualControl> TrackTimelineWidget::guiVirtualControls() 
          {QStringLiteral("value"), playheadMs_},
          {QStringLiteral("timeline_frames"), extent()}},
         QStringLiteral("timeline-cursor")));
+    for (int item = 0; item < laneViews().size(); ++item)
+        if (laneViews()[item].lane.itemKind == TrackItemKind::Track)
+            controls.append(jam2::gui::makeGuiVirtualControl(
+                QStringLiteral("looper.lane.%1.takes").arg(item), QStringLiteral("looper.take-list"),
+                jam2::gui::GuiControlAvailability::StateGated, {QStringLiteral("click")},
+                QStringLiteral("looper.take-list"),
+                {{QStringLiteral("enabled"), !protected_ && !laneViews()[item].transfer.pending()},
+                 {QStringLiteral("expanded"), expanded_.contains(laneViews()[item].lane.id)}}));
     return controls;
 }
 bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QString& operation,
@@ -571,6 +579,15 @@ bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QStri
         }
         onSeek(ms * rate_ / 1000);
         return true;
+    }
+    if (id.startsWith(QStringLiteral("looper.lane.")) && id.endsWith(QStringLiteral(".takes")))
+    {
+        bool ok = false;
+        const int item = id.section('.', 2, 2).toInt(&ok);
+        if (operation == QStringLiteral("click") && ok && toggleTakes(item))
+            return true;
+        error = QStringLiteral("take list is unavailable");
+        return false;
     }
     const bool applied = LooperLaneStackWidget::invokeGuiVirtualControl(id, operation, value, error);
     if (applied && id.endsWith(QStringLiteral(".select")))
@@ -704,7 +721,94 @@ void TrackTimelineWidget::rebuildRows()
     setMinimumHeight(y + footerHeight);
     syncGainControls();
     syncInputControls();
+    syncTakeControls();
     updateGeometry();
+}
+bool TrackTimelineWidget::toggleTakes(int item)
+{
+    if (protected_ || item < 0 || item >= laneViews().size() ||
+        laneViews()[item].lane.itemKind != TrackItemKind::Track || laneViews()[item].transfer.pending())
+        return false;
+    const auto id = laneViews()[item].lane.id;
+    if (expanded_.contains(id))
+        expanded_.remove(id);
+    else
+        expanded_.insert(id);
+    rebuildRows();
+    update();
+    return true;
+}
+bool TrackTimelineWidget::takeReady(int item) const
+{
+    if (protected_ || !editor_ || item < 0 || item >= laneViews().size())
+        return false;
+    const auto& source = laneViews()[item].lane;
+    const int root = rootFor(item);
+    if (source.itemKind != TrackItemKind::Take || root < 0 || laneViews()[root].transfer.pending())
+        return false;
+    for (const auto& view : laneViews())
+        if (view.lane.itemKind == TrackItemKind::Take && view.lane.trackId == source.trackId &&
+            (source.takeNumber > 0 ? view.lane.takeNumber == source.takeNumber : view.lane.id == source.id) &&
+            (view.transfer.pending() || !view.lane.sampleRateCompatible || view.lane.assetHash.isEmpty()))
+            return false;
+    return true;
+}
+void TrackTimelineWidget::useTake(int item)
+{
+    if (takeReady(item))
+        commit(editor_->useTake(bank_, item));
+    syncTakeControls();
+}
+void TrackTimelineWidget::syncTakeControls()
+{
+    QSet<QString> visible;
+    for (const auto& row : rows_)
+    {
+        if (row.take < 0 || laneViews()[row.take].lane.itemKind != TrackItemKind::Take)
+            continue;
+        const auto id = laneViews()[row.take].lane.id;
+        visible.insert(id);
+        if (!takeButtons_.contains(id))
+        {
+            auto* button = new QPushButton(this);
+            button->hide();
+            button->setCheckable(true);
+            button->setFixedSize(90, 30);
+            button->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#121b1d;color:#e9e6dc;border:1px solid #526368;border-radius:4px;"
+                "padding:2px 6px;font:12px 'Bahnschrift';}"
+                "QPushButton:hover{background:#1c282b;border-color:#66d4cf;}"
+                "QPushButton:disabled{color:#657174;border-color:#253033;}"
+                "QPushButton:checked{background:#193031;color:#66d4cf;border-color:#66d4cf;}"));
+            jam2::gui::registerGuiControl(
+                *button, QStringLiteral("looper.take.") + id + QStringLiteral(".use"),
+                QStringLiteral("looper.take-selection"), jam2::gui::GuiControlAvailability::StateGated);
+            connect(button, &QPushButton::clicked, this, [this, id] { useTake(findId(id)); });
+            takeButtons_.insert(id, button);
+        }
+        auto* button = takeButtons_[id];
+        const bool active = editor_ && editor_->isTakeActive(bank_, row.take);
+        button->setChecked(active);
+        button->setText(active ? QStringLiteral("Active") : QStringLiteral("Use Take"));
+        button->setToolTip(
+            active ? QStringLiteral("This complete take is the main performance")
+                   : QStringLiteral(
+                         "Use this whole take as the main performance; keep other takes and overdub layers"));
+        button->setAccessibleName(
+            QStringLiteral("%1 %2").arg(button->text()).arg(laneViews()[row.take].lane.takeNumber));
+        button->setEnabled(takeReady(row.take) && !active);
+        button->setGeometry(header - 110, row.area.center().y() - 15, 90, 30);
+        button->show();
+    }
+    for (auto it = takeButtons_.begin(); it != takeButtons_.end();)
+        if (!visible.contains(it.key()))
+        {
+            it.value()->hide();
+            it.value()->deleteLater();
+            it = takeButtons_.erase(it);
+        }
+        else
+            ++it;
 }
 void TrackTimelineWidget::layoutToolbar()
 {
@@ -1069,11 +1173,13 @@ void TrackTimelineWidget::setInteractionsProtected(bool protect)
     syncGainControls();
     syncInputControls();
     syncRecordingControls();
+    syncTakeControls();
     update();
 }
 void TrackTimelineWidget::setWavTransferProgress(const QString& hash, qint64 r, qint64 t)
 {
     LooperLaneStackWidget::setWavTransferProgress(hash, r, t);
+    syncTakeControls();
     update();
 }
 void TrackTimelineWidget::setTimelineZoomLevel(int level, int viewport)
@@ -1702,12 +1808,18 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
         if (row.take >= 0)
         {
             const auto& take = laneViews()[row.take].lane;
-            p.drawText(QRect(24, row.area.top(), header - 32, row.area.height()), Qt::AlignVCenter,
-                       (take.itemKind == TrackItemKind::Layer
-                            ? QStringLiteral("Layer %1 \u00b7 plays with track")
-                        : tool_ == Tool::Comp ? QStringLiteral("Take %1 \u00b7 drag to use")
-                                              : QStringLiteral("Take %1 \u00b7 select Comp to use"))
-                           .arg(take.takeNumber));
+            if (take.itemKind == TrackItemKind::Layer)
+                p.drawText(QRect(24, row.area.top(), header - 32, row.area.height()), Qt::AlignVCenter,
+                           QStringLiteral("Layer %1 \u00b7 plays with track").arg(take.takeNumber));
+            else
+            {
+                p.drawText(QRect(24, row.area.top() + 10, header - 144, 24), Qt::AlignVCenter,
+                           QStringLiteral("Take %1").arg(take.takeNumber));
+                p.setPen(theme::textMuted);
+                p.drawText(QRect(24, row.area.top() + 34, header - 144, 24), Qt::AlignVCenter,
+                           tool_ == Tool::Comp ? QStringLiteral("Drag waveform to comp")
+                                               : QStringLiteral("Switch with Use Take"));
+            }
             for (int i = 0; i < laneViews().size(); ++i)
                 if (takeGeometry(i).isValid() && takeGeometry(i).top() == takeGeometry(row.take).top())
                     drawWave(p, i, takeGeometry(i), laneViews()[i].lane.itemKind == TrackItemKind::Take);
@@ -2222,12 +2334,7 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
             }
             else if (headerActionGeometry(r.root, HeaderAction::Takes).contains(pos))
             {
-                const auto id = laneViews()[r.root].lane.id;
-                if (expanded_.contains(id))
-                    expanded_.remove(id);
-                else
-                    expanded_.insert(id);
-                rebuildRows();
+                toggleTakes(r.root);
             }
             else if (headerActionGeometry(r.root, HeaderAction::Rename).contains(pos))
             {
