@@ -463,21 +463,30 @@ void trackInteractionUpdates()
     const auto fadePoint=view->clipGeometry(0).topLeft()+QPoint(8,8);
     mouse(*view,QEvent::MouseMove,fadePoint+QPoint(1,0));
     require(cursorChanges.count==0,"fade envelope cursor remains stable on hover");
-    const auto wheel = [&](QPoint delta, QPoint pixel = {})
+    const auto wheel = [&](QPoint delta, QPoint pixel = {}, Qt::KeyboardModifiers modifiers = Qt::ControlModifier)
     {
         const QPoint pos(area.horizontalScrollBar()->value() + 650, view->rulerGeometry().center().y());
         QWheelEvent event(QPointF(pos), QPointF(view->mapToGlobal(pos)), pixel, delta, Qt::NoButton,
-                          Qt::NoModifier, Qt::NoScrollPhase, false);
+                          modifiers, Qt::NoScrollPhase, false);
         QApplication::sendEvent(view, &event);
         QApplication::processEvents();
     };
+    area.resize(1120, 400); QApplication::processEvents();
+    require(area.verticalScrollBar()->maximum() > 0, "wheel fixture contains vertically scrollable track lanes");
+    const auto verticalScroll = area.verticalScrollBar()->value();
+    wheel({0, -120}, {}, Qt::NoModifier);
+    require(view->timelineZoomLevel() == 0 && area.verticalScrollBar()->value() > verticalScroll,
+            "ordinary wheel scrolls down the track lanes without zooming");
+    wheel({0, 120}, {}, Qt::NoModifier);
+    area.resize(1120, 660); QApplication::processEvents();
     wheel({0, 60});
     require(view->timelineZoomLevel() == 0, "partial wheel notch accumulates without a premature zoom");
     wheel({0, 60});
-    require(view->timelineZoomLevel() == 1 && area.horizontalScrollBar()->value() > 0,
-            "vertical wheel zooms at the mouse position");
+    require(view->timelineZoomLevel() == 1 && area.horizontalScrollBar()->value() > 0 &&
+                button(*view, "zoom-in")->toolTip().contains("Ctrl+mouse wheel"),
+            "Ctrl+vertical wheel zooms at the mouse position and the tooltip describes its shortcut");
     const auto oldScroll = area.horizontalScrollBar()->value();
-    wheel({-120, 0});
+    wheel({-120, 0}, {}, Qt::NoModifier);
     require(view->timelineZoomLevel() == 1 && area.horizontalScrollBar()->value() > oldScroll,
             "horizontal wheel scrolls left and right without zooming");
     const auto right = button(*view, "zoom-in")->mapTo(area.viewport(), QPoint());
@@ -1473,6 +1482,120 @@ void scopedWavRemoval()
     require(project.toJson() == original, "recording protection blocks scoped removals");
 }
 
+void loopRecordingPresentation()
+{
+    auto project = ::project();
+    TrackEditController editor(project);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor); widget.resize(1100, 950);
+    const auto refresh = [&] {
+        QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& lane : project.banks()[0].lanes) views.append({lane, lane.assetPath, lane.sourceFrames, {}});
+        widget.setLanes(views, 0, 0, -1, 48000, 240000, 120, 4, false);
+    };
+    const auto label = [&] {
+        for (const auto& control : widget.guiVirtualControls())
+            if (control.id == "looper.lane.0.takes") return control.state.value("text").toString();
+        return QString{};
+    };
+    refresh(); widget.show(); QApplication::processEvents();
+    require(!widget.headerActionGeometry(1, TrackTimelineWidget::HeaderAction::Takes).isValid() && label().isEmpty(),
+            "empty and single-WAV lanes have no Takes control or hit target");
+    QString error;
+    require(!widget.invokeGuiVirtualControl("looper.lane.0.takes", "click", {}, error),
+            "hidden take expander cannot be invoked through automation");
+    auto legacy = source("unnumbered-take", 'd'); legacy.itemKind = TrackItemKind::Take; legacy.trackId = "guitar";
+    require(project.appendLane(0, legacy), "append unnumbered alternative from an older project"); refresh();
+    require(label() == "Takes 2", "an imported primary WAV and an unnumbered alternative count as two takes");
+    require(editor.removeClip(0, project.banks()[0].lanes.size() - 1), "remove legacy alternative fixture"); refresh();
+    require(label().isEmpty(), "removing the last alternative hides the expander again");
+    editor.clearHistory();
+    require(editor.attachRecording(0, 0, source("second", 'b')), "create two takes for header presentation");
+    refresh();
+    require(label() == "Takes 2", "multiple takes use the full Takes count label");
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    require(widget.takeGeometry(archived(project, 'a')).isValid(), "visible Takes control opens the actual alternative rows");
+    auto layer = source("live-layer", 'c'); layer.trackId = "guitar"; layer.itemKind = TrackItemKind::Layer;
+    require(project.appendLane(0, layer), "append layer to mixed track"); refresh();
+    require(label() == "T2 / L1" && widget.takeGeometry(project.banks()[0].lanes.size() - 1).isValid(),
+            "mixed take/layer label opens both kinds in the same expanded list");
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-takes-and-layers.png"));
+    project = ::project(); editor.clearHistory();
+    require(project.appendLane(0, layer), "create layers-only track"); refresh();
+    require(label() == "Layers 1", "overdub-only contents use Layers rather than Takes");
+    auto another = layer; another.id = "second-layer";
+    require(project.appendLane(0, another), "append second layer"); refresh();
+    require(label() == "Layers 2", "layer counts update from the actual audible layers");
+    require(editor.removeWav(0, 0, TrackEditController::WavRemovalScope::Track), "clear header fixture"); refresh();
+    require(label().isEmpty() && !widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).isValid(),
+            "clearing the track removes the expander and its clickable area");
+    require(editor.undo(), "restore layer header fixture"); refresh();
+    require(label() == "Layers 2", "Undo restores the correct expander label");
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-layers.png"));
+
+    TrackRecordingPlan plan;
+    plan.mode = TrackRecordMode::Overdub;
+    plan.loopStart = 96000; plan.loopEnd = 168000; plan.firstFrame = 120000;
+    widget.setLoopEnabled(true);
+    widget.setPlaybackMarkers(0, 2000, 3500);
+    widget.setGridPosition(9000, true, 120, 4, 1);
+    widget.setInteractionsProtected(true);
+    const auto preview = [&](qint64 frames, int peak = 700000) {
+        widget.setRecordingPreview(TrackTimelineWidget::capturePreview("guitar", plan, frames, peak, true));
+    };
+    preview(12000);
+    require(widget.recordingPreview().cursorFrame == 132000 && widget.beatMarkerFrame() == 120000,
+            "recording beat dot uses the offset loop's actual timeline beat rather than elapsed epoch time");
+    preview(36000);
+    require(widget.beatMarkerFrame() == 144000, "beat marker reaches the last beat of a three-beat loop");
+    const auto live = widget.liveRecordingGeometry();
+    const auto lowerBand = QRect(live.left() + 4, live.top() + 98, live.width() - 8, 12);
+    const auto beforeCompleted = widget.grab(lowerBand).toImage();
+    preview(48000, 0);
+    require(widget.recordingPreview().cursorFrame == 96000 && widget.beatMarkerFrame() == 96000 &&
+                widget.liveOverdubPassCount() == 1 && !widget.liveRecordingGeometry().isValid(),
+            "exact loop wrap retains the completed overdub and resets only the incoming pass and beat dot");
+    require(widget.grab(lowerBand).toImage() != beforeCompleted,
+            "completed live layer is visibly painted in the lower band even at the empty start of the next pass");
+    preview(60000);
+    require(widget.liveOverdubPassCount() == 1 && widget.livePeakCount() == 1 && widget.liveRecordingGeometry().isValid(),
+            "incoming pass grows independently over the retained earlier waveform");
+    preview(108000, 300000); preview(120000, 0);
+    require(widget.liveOverdubPassCount() == 2 && widget.beatMarkerFrame() == 96000,
+            "successive loop passes accumulate visible layers and wrap the beat display again");
+    preview(156000, 500000);
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-live-overdub-layers.png"));
+    for (int pass = 2; pass < 80; ++pass)
+    {
+        preview(48000 + pass * 72000LL + 12000);
+        preview(48000 + (pass + 1) * 72000LL);
+    }
+    require(widget.liveOverdubPassCount() == TrackTimelineWidget::liveOverdubPassLimit(),
+            "long-running live overdub display has a bounded and exposed pass history");
+    widget.setRecordingPreview({});
+    require(widget.liveOverdubPassCount() == 0 && widget.livePeakCount() == 0, "stopping capture cleans up all live pass envelopes");
+    plan.mode = TrackRecordMode::ReplaceTake;
+    preview(12000); preview(48000);
+    require(widget.liveOverdubPassCount() == 0, "Replace mode does not retain misleading additive live layers");
+    widget.setRecordingPreview({});
+    plan.mode = TrackRecordMode::NewTake;
+    plan.punchStart = 108000; plan.punchEnd = 156000;
+    preview(36000);
+    require(widget.recordingPreview().startFrame == 120000 && widget.recordingPreview().frames == 36000,
+            "punch waveform is clipped to the capture window while the loop cursor remains independent");
+    preview(48000);
+    require(widget.recordingPreview().cursorFrame == 96000 && widget.recordingPreview().frames == 0 &&
+                widget.beatMarkerFrame() == 96000,
+            "punch pre-roll on a later loop keeps the metronome inside the loop rather than resetting to timeline zero");
+    widget.setRecordingPreview({});
+    plan.loopEnd = 0; plan.punchStart = plan.punchEnd = -1;
+    preview(72000);
+    require(widget.recordingPreview().cursorFrame == 192000 && widget.beatMarkerFrame() == 192000,
+            "a non-looping capture does not wrap its beat marker at an unrelated selected range");
+    widget.setRecordingPreview({}); widget.setInteractionsProtected(false);
+}
+
 void punchRangeValidation()
 {
     LooperProject project;
@@ -1966,6 +2089,7 @@ int main(int argc, char** argv)
         recordingControls();
         useTakeWorkflow();
         scopedWavRemoval();
+        loopRecordingPresentation();
         punchRangeValidation();
         punchSchedule();
         emptyTimelinePlayback();

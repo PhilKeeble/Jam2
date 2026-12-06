@@ -112,6 +112,7 @@ public:
     QRect loopGeometry() const;
     QRect takeGeometry(int item) const;
     QRect beatMarkerGeometry() const;
+    qint64 beatMarkerFrame() const;
     void setGridLockEnabled(bool enabled);
     struct RecordingPreview
     {
@@ -120,7 +121,12 @@ public:
         int peakPpm = 0;
         bool active = false;
         qint64 cursorFrame = -1;
+        TrackRecordMode mode = TrackRecordMode::NewTake;
+        qint64 loopPass = 0;
+        TrackFrameRange loop;
     };
+    static RecordingPreview capturePreview(QString trackId, const TrackRecordingPlan& plan,
+                                           qint64 capturedFrames, int peakPpm, bool active);
     void setRecordingPreview(RecordingPreview preview);
     QRect liveRecordingGeometry() const;
     QRect playheadGeometry() const;
@@ -128,6 +134,8 @@ public:
     {
         return livePeaks_.size();
     }
+    int liveOverdubPassCount() const { return completedPasses_.size(); }
+    static constexpr int liveOverdubPassLimit() { return 64; }
     const RecordingPreview& recordingPreview() const
     {
         return recording_;
@@ -250,6 +258,12 @@ private:
     };
     RecordingPreview recording_;
     QVector<LivePeak> livePeaks_;
+    struct LivePass
+    {
+        qint64 startFrame = 0, frames = 0;
+        QVector<LivePeak> peaks;
+    };
+    QVector<LivePass> completedPasses_;
     int livePendingPeak_ = 0;
     int wheelRemainder_ = 0;
     QPointer<QScrollArea> observedScroll_;
@@ -271,6 +285,14 @@ private:
     int rowAt(int y) const;
     int rootFor(int item) const;
     int findId(const QString&) const;
+    struct TrackContents
+    {
+        int takes = 0, layers = 0;
+        bool alternatives = false;
+        bool expandable() const { return alternatives || layers > 0; }
+    };
+    TrackContents trackContents(int root) const;
+    QString takeListText(int root) const;
     void rebuildRows();
     void layoutToolbar();
     bool recordActionAvailable() const;

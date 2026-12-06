@@ -2861,12 +2861,17 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_playhead_ms"), looperStack_ ? looperStack_->playbackMarkerMs() : -1},
         {QStringLiteral("track_record_loop_frames"),
          trackRecordingWorkflow_.recordingPlan().loopEnd - trackRecordingWorkflow_.recordingPlan().loopStart},
+        {QStringLiteral("track_record_loop_start_frame"), trackRecordingWorkflow_.recordingPlan().loopStart},
+        {QStringLiteral("track_record_loop_end_frame"), trackRecordingWorkflow_.recordingPlan().loopEnd},
         {QStringLiteral("track_record_frames"), static_cast<qint64>(engine.track_take.frames_queued)},
         {QStringLiteral("overdub_monitor_active"), engine.overdub_monitor_active},
         {QStringLiteral("overdub_loop_frames"), QString::number(engine.overdub_loop_frames)},
         {QStringLiteral("track_live_recording_frames"),
          looperStack_ ? looperStack_->recordingPreview().frames : 0},
         {QStringLiteral("track_live_recording_peak_bins"), looperStack_ ? looperStack_->livePeakCount() : 0},
+        {QStringLiteral("track_live_overdub_completed_passes"), looperStack_ ? looperStack_->liveOverdubPassCount() : 0},
+        {QStringLiteral("track_live_overdub_pass_limit"), TrackTimelineWidget::liveOverdubPassLimit()},
+        {QStringLiteral("track_live_beat_frame"), looperStack_ ? looperStack_->beatMarkerFrame() : -1},
         {QStringLiteral("track_live_recording_active"),
          looperStack_ && looperStack_->recordingPreview().active},
         {QStringLiteral("track_seek_pending_source_ms"), trackWorkspace_.trackSeek.pending().sourceMs},
@@ -3917,22 +3922,10 @@ void MainWindow::handleEngineSnapshot(const jam2::EngineSnapshot& snapshot)
             const auto total =
                 static_cast<qint64>(input ? snapshot.track_take.frames_queued : loopback.frames);
             const auto& plan = trackRecordingWorkflow_.recordingPlan();
-            preview.startFrame = plan.firstFrame;
-            preview.frames = total;
-            if (plan.looping()) {
-                const auto period = plan.loopEnd - plan.loopStart;
-                const auto phase = plan.firstFrame - plan.loopStart + total;
-                preview.startFrame = phase >= period ? plan.loopStart : plan.firstFrame;
-                preview.frames = phase >= period ? phase % period : total;
-            }
-            preview.cursorFrame = preview.startFrame + preview.frames;
-            if (plan.punching()) {
-                const auto end = qMin(preview.cursorFrame, plan.punchEnd);
-                preview.startFrame = qMax(preview.startFrame, plan.punchStart);
-                preview.frames = qMax<qint64>(0, end - preview.startFrame);
-            }
-            preview.peakPpm = input ? peaks.recording_peak_ppm : loopback.peakPpm;
-            preview.active = total > 0 && (input || loopbackRecorder_.isRunning());
+            preview = TrackTimelineWidget::capturePreview(
+                preview.trackId, plan, total,
+                input ? peaks.recording_peak_ppm : loopback.peakPpm,
+                input || loopbackRecorder_.isRunning());
         }
         looperStack_->setRecordingPreview(std::move(preview));
         if (trackRecordingWorkflow_.inputTakeActive() || loopbackRecorder_.isRunning())
@@ -15618,8 +15611,9 @@ void MainWindow::updatePlaybackGrid()
     } else if (trackRecordingWorkflow_.inputTakeActive() && recordingStart > 0 &&
                position.rawCurrentFrame >= recordingStart &&
                position.sampleRate > 0 && position.secondsPerBeat > 0.0) {
-        const double trackBeat = static_cast<double>(
-            position.rawCurrentFrame - recordingStart) /
+        const auto frame = trackRecordingWorkflow_.recordingPlan().timelineFrame(
+            static_cast<qint64>(position.rawCurrentFrame - recordingStart));
+        const double trackBeat = static_cast<double>(frame) /
             (position.secondsPerBeat * static_cast<double>(position.sampleRate));
         visualAbsoluteBeat = static_cast<quint64>(std::floor(trackBeat));
         visualSubdivision =
@@ -15628,10 +15622,11 @@ void MainWindow::updatePlaybackGrid()
         visualRunning = true;
     } else if (loopbackRecorder_.isRunning() &&
                loopbackRecordingPreviewClock_.isValid()) {
-        const double trackBeat =
-            static_cast<double>(loopbackRecordingPreviewClock_.elapsed()) *
-            qMax(1.0, static_cast<double>(livePattern.bpm)) *
-            qMax(1, tempoPulseUnits) / 60000.0;
+        const auto frame = trackRecordingWorkflow_.recordingPlan().timelineFrame(
+            loopbackRecordingPreviewClock_.elapsed() * qMax(1, position.sampleRate) / 1000);
+        const double trackBeat = static_cast<double>(frame) *
+            qMax(1.0, static_cast<double>(livePattern.bpm)) * qMax(1, tempoPulseUnits) /
+            (60.0 * qMax(1, position.sampleRate));
         visualAbsoluteBeat = static_cast<quint64>(std::floor(trackBeat));
         visualSubdivision =
             static_cast<int>(std::floor(trackBeat * visualDivision)) % visualDivision;
@@ -15904,7 +15899,9 @@ void MainWindow::updatePlaybackGrid()
         qint64 gridPositionMs = qMax<qint64>(0, transportPositionMs);
         if (loopbackRecorder_.isRunning() &&
             loopbackRecordingPreviewClock_.isValid()) {
-            gridPositionMs = loopbackRecordingPreviewClock_.elapsed();
+            gridPositionMs = trackRecordingWorkflow_.recordingPlan().timelineFrame(
+                loopbackRecordingPreviewClock_.elapsed() * qMax(1, position.sampleRate) / 1000) *
+                1000 / qMax(1, position.sampleRate);
         }
         const auto viewedPattern = bankMetronomePattern(viewedBankIndex_);
         looperStack_->setGridPosition(

@@ -38,6 +38,16 @@ struct TrackRecordingPlan
     {
         return loopEnd > loopStart;
     }
+    qint64 timelineFrame(qint64 elapsedFrames) const
+    {
+        const auto elapsed = qMax<qint64>(0, elapsedFrames);
+        if (looping() && firstFrame >= loopStart && firstFrame < loopEnd)
+        {
+            const auto period = loopEnd - loopStart;
+            return loopStart + (firstFrame - loopStart + elapsed % period) % period;
+        }
+        return firstFrame + elapsed;
+    }
     bool punching() const
     {
         return punchStart >= 0 && punchEnd > punchStart;

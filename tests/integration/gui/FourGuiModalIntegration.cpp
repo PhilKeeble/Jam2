@@ -2057,7 +2057,12 @@ int main(int argc, char* argv[])
                             if (peer != 1)
                                 return true;
                             const auto performance = state.value("performance").toObject();
+                            const auto loopStart = content.value("track_record_loop_start_frame").toInteger();
+                            const auto loopEnd = content.value("track_record_loop_end_frame").toInteger();
+                            const auto beatFrame = content.value("track_live_beat_frame").toInteger(-1);
                             return content.value("overdub_monitor_active").toBool() &&
+                                   content.value("track_live_overdub_completed_passes").toInt() > 0 &&
+                                   beatFrame >= loopStart && beatFrame < loopEnd &&
                                    content.value("track_record_frames").toInteger() >
                                        content.value("track_record_loop_frames").toInteger() + 4800;
                         },

@@ -525,8 +525,8 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
             onGridLockChanged(enabled);
     });
     fitButton_ = add("Fit", QStringLiteral("Fit the complete timeline in the view"), "fit");
-    zoomOutButton_ = add("Zoom out", QStringLiteral("Zoom out on the timeline"), "zoom-out");
-    zoomInButton_ = add("Zoom in", QStringLiteral("Zoom in on the timeline"), "zoom-in");
+    zoomOutButton_ = add("Zoom out", QStringLiteral("Zoom out on the timeline \u00b7 Ctrl+mouse wheel"), "zoom-out");
+    zoomInButton_ = add("Zoom in", QStringLiteral("Zoom in on the timeline \u00b7 Ctrl+mouse wheel"), "zoom-in");
     jam2::gui::registerGuiControl(*snapButton_, QStringLiteral("looper.grid-lock"),
                                   QStringLiteral("looper.grid-lock"),
                                   jam2::gui::GuiControlAvailability::StateGated);
@@ -555,13 +555,14 @@ QVector<jam2::gui::GuiVirtualControl> TrackTimelineWidget::guiVirtualControls() 
          {QStringLiteral("timeline_frames"), extent()}},
         QStringLiteral("timeline-cursor")));
     for (int item = 0; item < laneViews().size(); ++item)
-        if (laneViews()[item].lane.itemKind == TrackItemKind::Track)
+        if (laneViews()[item].lane.itemKind == TrackItemKind::Track && trackContents(item).expandable())
             controls.append(jam2::gui::makeGuiVirtualControl(
                 QStringLiteral("looper.lane.%1.takes").arg(item), QStringLiteral("looper.take-list"),
                 jam2::gui::GuiControlAvailability::StateGated, {QStringLiteral("click")},
                 QStringLiteral("looper.take-list"),
                 {{QStringLiteral("enabled"), !protected_ && !laneViews()[item].transfer.pending()},
-                 {QStringLiteral("expanded"), expanded_.contains(laneViews()[item].lane.id)}}));
+                 {QStringLiteral("expanded"), expanded_.contains(laneViews()[item].lane.id)},
+                 {QStringLiteral("text"), takeListText(item)}}));
     return controls;
 }
 bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QString& operation,
@@ -696,6 +697,54 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
     }
     update();
 }
+TrackTimelineWidget::TrackContents TrackTimelineWidget::trackContents(int root) const
+{
+    TrackContents result;
+    if (root < 0 || root >= laneViews().size()) return result;
+    const auto id = laneViews()[root].lane.id;
+    QSet<QString> takes;
+    bool mainAudio = false, takeRows = false;
+    for (const auto& view : laneViews())
+    {
+        const auto& lane = view.lane;
+        if (TrackEditController::ownerId(lane) != id || lane.assetHash.isEmpty()) continue;
+        if (lane.itemKind == TrackItemKind::Layer) ++result.layers;
+        else
+        {
+            takeRows |= lane.itemKind == TrackItemKind::Take;
+            mainAudio |= lane.itemKind != TrackItemKind::Take;
+            if (lane.takeNumber > 0 || lane.itemKind == TrackItemKind::Take)
+                takes.insert(lane.takeNumber > 0 ? QString::number(lane.takeNumber) : lane.id);
+            else
+            {
+                // Older/imported primary clips may not have a take number.
+                // Count their retained source once, or count the main WAV itself.
+                bool retained = false;
+                for (const auto& candidate : laneViews())
+                    if (candidate.lane.itemKind == TrackItemKind::Take && candidate.lane.trackId == id &&
+                        candidate.lane.assetHash == lane.assetHash)
+                    {
+                        takes.insert(candidate.lane.takeNumber > 0 ? QString::number(candidate.lane.takeNumber)
+                                                                  : candidate.lane.id);
+                        retained = true;
+                    }
+                if (!retained) takes.insert(QStringLiteral("source:") + lane.assetHash);
+            }
+        }
+    }
+    result.takes = takes.isEmpty() && mainAudio ? 1 : takes.size();
+    result.alternatives = takeRows && (result.takes > 1 || !mainAudio);
+    return result;
+}
+QString TrackTimelineWidget::takeListText(int root) const
+{
+    const auto contents = trackContents(root);
+    if (!contents.expandable()) return {};
+    if (contents.alternatives && contents.layers)
+        return QStringLiteral("T%1 / L%2").arg(contents.takes).arg(contents.layers);
+    return contents.layers ? QStringLiteral("Layers %1").arg(contents.layers)
+                           : QStringLiteral("Takes %1").arg(contents.takes);
+}
 void TrackTimelineWidget::rebuildRows()
 {
     rows_.clear();
@@ -736,7 +785,8 @@ void TrackTimelineWidget::rebuildRows()
 bool TrackTimelineWidget::toggleTakes(int item)
 {
     if (protected_ || item < 0 || item >= laneViews().size() ||
-        laneViews()[item].lane.itemKind != TrackItemKind::Track || laneViews()[item].transfer.pending())
+        laneViews()[item].lane.itemKind != TrackItemKind::Track || laneViews()[item].transfer.pending() ||
+        !trackContents(item).expandable())
         return false;
     const auto id = laneViews()[item].lane.id;
     if (expanded_.contains(id))
@@ -876,7 +926,7 @@ QRect TrackTimelineWidget::headerActionGeometry(int item, HeaderAction action) c
             case HeaderAction::Solo:
                 return {138, y + 106, 38, 28};
             case HeaderAction::Takes:
-                return {184, y + 106, 130, 28};
+                return trackContents(root).expandable() ? QRect{184, y + 106, 130, 28} : QRect{};
             case HeaderAction::Rename:
                 return {218, y + 14, 28, 28};
             case HeaderAction::Delete:
@@ -1034,15 +1084,27 @@ void TrackTimelineWidget::setGridLockEnabled(bool enabled)
     snapButton_->setChecked(enabled);
 }
 
-QRect TrackTimelineWidget::beatMarkerGeometry() const
+qint64 TrackTimelineWidget::beatMarkerFrame() const
 {
     if (!gridRunning_)
-        return {};
+        return -1;
     const double beatFrames = rate_ * 60.0 / bpm_ / pulses_;
-    const double frame = gridMs_ * (rate_ / 1000.0);
+    double frame = recording_.active && recording_.cursorFrame >= 0
+        ? recording_.cursorFrame : gridMs_ * (rate_ / 1000.0);
+    const auto range = recording_.active ? recording_.loop : loop_;
+    if (range.valid() && (loopEnabled_ || recording_.active))
+    {
+        const double period = range.end - range.start;
+        frame = range.start + std::fmod(std::fmod(frame - range.start, period) + period, period);
+    }
     const double beatStart = std::floor(frame / beatFrames) * beatFrames;
     const auto wrapped = static_cast<qint64>(std::floor(std::fmod(beatStart, static_cast<double>(extent()))));
-    return {xAt(wrapped) - 4, rulerGeometry().top() + 3, 9, 9};
+    return range.valid() && (loopEnabled_ || recording_.active) ? qMax(range.start, wrapped) : wrapped;
+}
+QRect TrackTimelineWidget::beatMarkerGeometry() const
+{
+    const auto frame = beatMarkerFrame();
+    return frame < 0 ? QRect{} : QRect{xAt(frame) - 4, rulerGeometry().top() + 3, 9, 9};
 }
 qint64 TrackTimelineWidget::frameAt(int x, bool snap) const
 {
@@ -1496,19 +1558,58 @@ void TrackTimelineWidget::followPosition(int x)
         scroll->setValue(qMax(0, x - 90));
 }
 
+TrackTimelineWidget::RecordingPreview TrackTimelineWidget::capturePreview(
+    QString trackId, const TrackRecordingPlan& plan, qint64 total, int peakPpm, bool active)
+{
+    RecordingPreview preview;
+    preview.trackId = std::move(trackId);
+    preview.startFrame = plan.firstFrame;
+    preview.frames = qMax<qint64>(0, total);
+    preview.mode = plan.mode;
+    if (plan.looping())
+    {
+        const auto period = plan.loopEnd - plan.loopStart;
+        const auto phase = plan.firstFrame - plan.loopStart + preview.frames;
+        preview.loop = {plan.loopStart, plan.loopEnd};
+        preview.loopPass = phase / period;
+        preview.startFrame = phase >= period ? plan.loopStart : plan.firstFrame;
+        preview.frames = phase >= period ? phase % period : preview.frames;
+    }
+    preview.cursorFrame = plan.timelineFrame(total);
+    if (plan.punching())
+    {
+        const auto end = qMin(preview.cursorFrame, plan.punchEnd);
+        preview.startFrame = qMax(preview.startFrame, plan.punchStart);
+        preview.frames = qMax<qint64>(0, end - preview.startFrame);
+    }
+    preview.peakPpm = peakPpm;
+    preview.active = total > 0 && active;
+    return preview;
+}
 void TrackTimelineWidget::setRecordingPreview(RecordingPreview preview)
 {
     if (!preview.active || preview.trackId.isEmpty() || preview.frames < 0 || preview.startFrame < 0)
     {
         recording_ = {};
         livePeaks_.clear();
+        completedPasses_.clear();
         livePendingPeak_ = 0;
         update();
         return;
     }
-    if (!recording_.active || preview.trackId != recording_.trackId ||
-        preview.startFrame != recording_.startFrame || preview.frames < recording_.frames)
+    const bool sameCapture = recording_.active && preview.trackId == recording_.trackId &&
+        preview.mode == recording_.mode && preview.loop == recording_.loop &&
+        preview.loopPass >= recording_.loopPass;
+    const bool nextPass = sameCapture && preview.loop.valid() && preview.loopPass > recording_.loopPass;
+    if (!sameCapture || preview.startFrame != recording_.startFrame ||
+        preview.frames < recording_.frames || nextPass)
     {
+        if (nextPass && preview.mode == TrackRecordMode::Overdub && !livePeaks_.isEmpty())
+        {
+            if (completedPasses_.size() == liveOverdubPassLimit()) completedPasses_.removeFirst();
+            completedPasses_.append({recording_.startFrame, recording_.frames, std::move(livePeaks_)});
+        }
+        else if (!sameCapture || !nextPass) completedPasses_.clear();
         livePeaks_.clear();
         livePendingPeak_ = 0;
     }
@@ -1557,25 +1658,58 @@ QRect TrackTimelineWidget::playheadGeometry() const
 
 void TrackTimelineWidget::drawLiveRecording(QPainter& p)
 {
-    const auto rect = liveRecordingGeometry();
-    if (!rect.isValid())
-        return;
+    if (!recording_.active) return;
+    const bool overdub = recording_.mode == TrackRecordMode::Overdub;
+    const auto rectFor = [&](qint64 start, qint64 frames) -> QRect {
+        const int root = findId(recording_.trackId);
+        for (const auto& row : rows_)
+            if (row.root == root && row.take < 0)
+                return {xAt(start), row.area.top() + 24,
+                        qMax(2, xAt(start + frames) - xAt(start)), row.area.height() - 40};
+        return {};
+    };
+    const auto drawPeaks = [&](const QRect& rect, qint64 start, const QVector<LivePeak>& peaks,
+                               QColor color, bool completed) {
+        auto wave = rect.adjusted(2, 29, -2, -7);
+        if (overdub)
+        {
+            if (completed) wave.setTop(wave.center().y() + 2);
+            else wave.setBottom(wave.center().y() - 2);
+        }
+        qint64 previous = 0;
+        for (const auto& bin : peaks)
+        {
+            const int left = xAt(start + previous), right = xAt(start + bin.endFrame);
+            const int h = qRound(bin.peak * wave.height() / 2);
+            p.fillRect(QRect(left, wave.center().y() - h, qMax(1, right - left), qMax(1, h * 2)), color);
+            previous = bin.endFrame;
+        }
+    };
     p.save();
-    p.setClipRect(rect);
-    p.setBrush(QColor(48, 17, 31));
-    p.setPen(QPen(theme::record, 1.5));
-    p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6);
-    p.setPen(theme::record);
-    p.drawText(rect.adjusted(12, 5, -8, -2), Qt::AlignTop | Qt::AlignLeft, QStringLiteral("REC"));
-    const auto wave = rect.adjusted(2, 29, -2, -7);
-    qint64 previous = 0;
-    for (const auto& bin : livePeaks_)
+    // Completed live passes occupy the lower band. The incoming layer occupies
+    // the upper band, leaving both saved audio and the earlier passes visible.
+    for (const auto& pass : completedPasses_)
     {
-        const int left = xAt(recording_.startFrame + previous);
-        const int right = xAt(recording_.startFrame + bin.endFrame);
-        const int h = qRound(bin.peak * wave.height() / 2);
-        p.fillRect(QRect(left, wave.center().y() - h, qMax(1, right - left), qMax(1, h * 2)), theme::record);
-        previous = bin.endFrame;
+        const auto rect = rectFor(pass.startFrame, pass.frames);
+        if (!rect.isValid()) continue;
+        p.save(); p.setClipRect(rect);
+        drawPeaks(rect, pass.startFrame, pass.peaks, theme::withAlpha(theme::accent, 95), true);
+        p.restore();
+    }
+    const auto rect = liveRecordingGeometry();
+    if (rect.isValid())
+    {
+        p.setClipRect(rect);
+        p.setBrush(overdub ? theme::withAlpha(theme::record, 18) : QColor(48, 17, 31));
+        p.setPen(QPen(theme::record, 1.5));
+        p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6);
+        p.setPen(theme::record);
+        const int root = findId(recording_.trackId);
+        p.drawText(rect.adjusted(12, 5, -8, -2), Qt::AlignTop | Qt::AlignLeft,
+                   overdub ? QStringLiteral("REC + Layer %1")
+                                 .arg(trackContents(root).layers + recording_.loopPass + 1)
+                           : QStringLiteral("REC"));
+        drawPeaks(rect, recording_.startFrame, livePeaks_, theme::record, false);
     }
     p.restore();
 }
@@ -1624,6 +1758,20 @@ void TrackTimelineWidget::wheelEvent(QWheelEvent* event)
         }
         else
             event->ignore();
+        return;
+    }
+    if (!(event->modifiers() & Qt::ControlModifier))
+    {
+        wheelRemainder_ = 0;
+        if (area)
+        {
+            QWheelEvent scroll(event->position(), event->globalPosition(), event->pixelDelta(),
+                               event->angleDelta(), event->buttons(), event->modifiers(),
+                               event->phase(), event->inverted());
+            QApplication::sendEvent(area->verticalScrollBar(), &scroll);
+            event->setAccepted(scroll.isAccepted());
+        }
+        else event->ignore();
         return;
     }
     event->accept();
@@ -1876,17 +2024,6 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
                 remote_.value(root.id).isEmpty() ? laneOriginText(root) : remote_.value(root.id);
             p.drawText(QRect(32, row.area.top() + 44, header - 52, 20), Qt::AlignVCenter,
                        p.fontMetrics().elidedText(origin, Qt::ElideRight, header - 52));
-            QSet<int> takes;
-            int layers = 0;
-            for (const auto& view : laneViews())
-                if (view.lane.trackId == root.id)
-                {
-                    if (view.lane.itemKind == TrackItemKind::Take)
-                        takes.insert(view.lane.takeNumber);
-                    if (view.lane.itemKind == TrackItemKind::Layer)
-                        ++layers;
-                }
-            const int count = takes.size();
             const auto control = [&](HeaderAction action, const QString& label, bool active, QColor color)
             {
                 const auto box = headerActionGeometry(row.root, action);
@@ -1931,13 +2068,14 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
             control(HeaderAction::Arm, QStringLiteral("ARM"), armed_ == row.root, theme::record);
             control(HeaderAction::Mute, QStringLiteral("M"), root.muted, theme::warning);
             control(HeaderAction::Solo, QStringLiteral("S"), root.solo, theme::accent);
-            control(HeaderAction::Takes,
-                    QStringLiteral("%1 Takes %2")
-                            .arg(expanded_.contains(root.id) ? QStringLiteral("\u25be")
-                                                             : QStringLiteral("\u25b8"))
-                            .arg(count) +
-                        (layers > 0 ? QStringLiteral(" / %1L").arg(layers) : QString()),
-                    expanded_.contains(root.id), theme::nebulaPurple);
+            const auto contents = trackContents(row.root);
+            const int layers = contents.layers;
+            if (contents.expandable())
+                control(HeaderAction::Takes,
+                        QStringLiteral("%1 %2")
+                            .arg(expanded_.contains(root.id) ? QStringLiteral("\u25be") : QStringLiteral("\u25b8"),
+                                 takeListText(row.root)),
+                        expanded_.contains(root.id), theme::nebulaPurple);
             control(HeaderAction::Rename, {}, false, theme::text);
             control(HeaderAction::Delete, {}, false, theme::danger);
             control(HeaderAction::Menu, QStringLiteral("\u22ef"), false, theme::textMuted);
@@ -2081,7 +2219,7 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     p.drawText(tip, Qt::AlignVCenter,
                p.fontMetrics().elidedText(
                    protected_ ? QStringLiteral("Editing and seeking protected while recording")
-                              : QStringLiteral("Ctrl-click: select tracks \u00b7 Wheel: zoom \u00b7 Alt: "
+                              : QStringLiteral("Ctrl-click: select tracks \u00b7 Ctrl+Wheel: zoom \u00b7 Alt: "
                                                "bypass snap \u00b7 Esc: cancel"),
                    Qt::ElideRight, tip.width()));
 }
