@@ -350,6 +350,9 @@ struct EngineSnapshot {
     std::int64_t metronome_render_offset_frames = 0;
     std::uint64_t metronome_pattern_origin_frame = 0;
     double metronome_pattern_origin_position = 0.0;
+    std::uint64_t metronome_pattern_source_frame = 0;
+    std::uint64_t prepared_timeline_span_overflows = 0, prepared_timeline_span_high_water = 0;
+    std::size_t prepared_timeline_span_capacity = 0;
     PlaybackTempo playback_tempo{};
     std::uint64_t listening_commit_raw_frame = 0;
     PlaybackTempo pending_playback_tempo{};

@@ -52,6 +52,7 @@ public:
     bool trim(int bank, int item, qint64 start, qint64 sourceStart, qint64 sourceEnd);
     bool setFades(int bank, int item, qint64 inFrames, qint64 outFrames);
     enum class WavRemovalScope { Item, Take, Track };
+    static bool takeOwnsItem(const LooperLane& take, const LooperLane& item);
     bool removeWav(int bank, int item, WavRemovalScope scope);
     bool removeClip(int bank, int item);
     bool removeTrack(int bank, int track);

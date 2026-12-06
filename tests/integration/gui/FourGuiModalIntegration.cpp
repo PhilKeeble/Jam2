@@ -600,6 +600,12 @@ bool waitForAll(
             << " network=" << jam.value(QStringLiteral("network_running")).toBool()
             << " engine=" << performance.value(QStringLiteral("engine_running")).toBool()
             << " callbacks=" << performance.value(QStringLiteral("callbacks")).toInteger()
+            << " playing=" << performance.value("global_transport_playing").toBool()
+            << " prepared_playing=" << performance.value("prepared_source_playing").toBool()
+            << " marker=" << states[peer].value("content").toObject().value("track_playhead_ms").toInteger()
+            << " timeline=" << states[peer].value("content").toObject().value("track_timeline_frames").toInteger()
+            << " seek_pending=" << states[peer].value("content").toObject().value("track_seek_pending_source_ms").toInteger()
+            << " section_beats=" << states[peer].value("content").toObject().value("first_section").toObject().value("beats").toInt()
             << " layers=" << states[peer].value("content").toObject().value("overdub_layer_count").toInt()
             << " audible_layers=" << states[peer].value("content").toObject().value("audible_overdub_layer_count").toInt()
             << " takes=" << states[peer].value("content").toObject().value("retained_take_count").toInt()
@@ -2039,8 +2045,15 @@ int main(int argc, char* argv[])
                 const int takesBeforeRemoval = states[1].value("content").toObject().value("retained_take_count").toInt();
                 if (!invokeAndReceive(recorder, "take-row-remove", useControl.chopped(3) + "remove", "click")) return 1;
                 if (!waitForAll(coordinator, "row trash removes only the selected retained take across four peers",
-                        [&](std::size_t, const QJsonObject& state) {
+                        [&](std::size_t peer, const QJsonObject& state) {
                             const auto content = state.value("content").toObject();
+                            const auto view = snapshotAll(coordinator.peer(peer), QStringLiteral("removed-take-main-%1").arg(peer));
+                            for (auto it = view.controls.cbegin(); it != view.controls.cend(); ++it) {
+                                const auto item = it.value().value("state").toObject();
+                                if (it.key().endsWith(".select") && item.value("has_wav").toBool() &&
+                                    item.value("item_kind").toInt() <= 1 && item.value("take_number").toInt() == chosenTake &&
+                                    (item.value("item_id").toString() == parent || item.value("track_id").toString() == parent)) return false;
+                            }
                             return content.value("retained_take_count").toInt() < takesBeforeRemoval &&
                                 !content.value("lane_ids").toArray().contains(takeId);
                         }, states, 30s)) return 1;
@@ -2070,8 +2083,41 @@ int main(int argc, char* argv[])
                     if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("continuous-clear-loop-%1").arg(peer),
                             "looper.loop.clear", "click")) return 1;
                 if (!invokeAndReceive(recorder, "continuous-select", targetControl + ".select", "click") ||
-                    !invokeAndReceive(recorder, "continuous-arm", targetControl + ".arm", "click") ||
-                    !invokeAndReceive(recorder, "continuous-new-take", "looper.edit.new-take", "click") ||
+                    !invokeAndReceive(recorder, "continuous-arm", targetControl + ".arm", "click")) return 1;
+                QJsonObject missingCounter;
+                if (!send(recorder, {{"type", "widget.inspect"}, {"id", "removed-bottom-position"}, {"object_name", "PerformancePosition"}}) ||
+                    !receive(recorder, "command_rejected", missingCounter) ||
+                    !missingCounter.value("reason").toString().contains("exactly one")) return 1;
+                const int originalBeats = added->value("content").toObject().value("first_section").toObject().value("beats").toInt();
+                if (!invokeAndReceive(creator, "armed-trim-expand", "grid.chord.section.expand", "click")) return 1;
+                if (!waitForAll(coordinator, "empty trailing bar is added before armed Trim", [=](std::size_t, const QJsonObject& state) {
+                        return state.value("content").toObject().value("first_section").toObject().value("beats").toInt() == originalBeats + 4;
+                    }, states, 15s)) return 1;
+                const auto armedView = snapshotAll(recorder, "armed-trim-control");
+                if (!controlState(armedView, "looper.section.trim").value("enabled").toBool() ||
+                    armedView.content.value("lane_recording_local_phase").toString() != "armed") {
+                    fail("Trim Section must remain enabled while a track is only armed"); return 1;
+                }
+                openModal(recorder, "armed-trim-cancel-open", "looper.section.trim");
+                closeModal(recorder, "armed-trim-cancel", "song.section-trim-dialog.cancel");
+                openModal(recorder, "armed-trim-open", "looper.section.trim");
+                closeModal(recorder, "armed-trim-confirm", "song.section-trim-dialog.confirm");
+                const auto trimmedState = runtimeSnapshot(recorder, "armed-trimmed");
+                if (!trimmedState) return 1;
+                const int trimmedBeats = trimmedState->value("content").toObject().value("first_section").toObject().value("beats").toInt();
+                if (trimmedBeats > originalBeats || trimmedState->value("content").toObject().value("lane_recording_local_phase").toString() != "armed") {
+                    fail("armed Trim must remove empty bars and keep the track armed"); return 1;
+                }
+                if (!waitForAll(coordinator, "armed Trim converges on four peers", [=](std::size_t, const QJsonObject& state) {
+                        return state.value("content").toObject().value("first_section").toObject().value("beats").toInt() == trimmedBeats;
+                    }, states, 15s)) return 1;
+                for (int beats = trimmedBeats; beats < originalBeats; beats += 4)
+                    if (!invokeAndReceive(creator, QStringLiteral("armed-trim-restore-%1").arg(beats), "grid.chord.section.expand", "click")) return 1;
+                if (!waitForAll(coordinator, "eight-bar recording fixture is restored after armed Trim", [=](std::size_t, const QJsonObject& state) {
+                        return state.value("content").toObject().value("first_section").toObject().value("beats").toInt() == originalBeats &&
+                            !state.value("content").toObject().value("prepared_mix_worker_running").toBool();
+                    }, states, 15s)) return 1;
+                if (!invokeAndReceive(recorder, "continuous-new-take", "looper.edit.new-take", "click") ||
                     !invokeAndReceive(recorder, "continuous-manual-stop", "looper.recording.manual-stop", "set-checked", true) ||
                     !invokeAndReceive(recorder, "continuous-no-count-in", "looper.recording.count-in", "set-checked", false) ||
                     !invokeAndReceive(recorder, "continuous-record", "looper.edit.record", "click")) return 1;
@@ -2141,6 +2187,7 @@ int main(int argc, char* argv[])
                 if (!invokeAndReceive(recorder, "recording-click-off", "looper.recording.keep-metronome", "set-checked", false)) return 1;
                 if (!invokeAndReceive(recorder, "overdub-select", targetControl + ".select", "click") ||
                     !invokeAndReceive(recorder, "overdub-mode", "looper.edit.overdub", "click") ||
+                    !invokeAndReceive(recorder, "loop-punch-on", "looper.edit.punch", "click") ||
                     !invokeAndReceive(recorder, "overdub-record", "looper.edit.record", "click"))
                     return 1;
                 if (!waitForAll(
@@ -2171,6 +2218,7 @@ int main(int argc, char* argv[])
                 for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer) {
                     const auto recordingView = snapshotAll(coordinator.peer(peer), QStringLiteral("recording-click-controls-%1").arg(peer));
                     if (controlState(recordingView, "performance.metronome-toggle").value("enabled").toBool() != (peer != 1) ||
+                        controlState(recordingView, "looper.section.trim").value("enabled").toBool() ||
                         (peer == 1 && !controlState(recordingView, "looper.recording.keep-metronome").value("enabled").toBool())) {
                         fail("Only the recorder's global metronome control must be disabled; its recording click remains usable");
                         return 1;
@@ -2207,6 +2255,8 @@ int main(int argc, char* argv[])
                            content.value("overdub_layer_count").toInt() >= 2 &&
                            (peer != 1 || (!content.value("recording_metronome_override").toBool() &&
                                           content.value("effective_metronome_enabled").toBool() &&
+                                          performance.value("metronome_pattern_source_frame").toInteger() < content.value("track_record_loop_end_frame").toInteger() &&
+                                          performance.value("prepared_timeline_span_overflows").toInteger() == 0 &&
                                           !content.value("track_live_recording_active").toBool() &&
                                           content.value("lane_recording_local_phase").toString() == "armed"));
                         },
@@ -2220,6 +2270,7 @@ int main(int argc, char* argv[])
                     return 1;
                 }
                 if (!invokeAndReceive(recorder, "recording-global-click-off", "performance.metronome-toggle", "click") ||
+                    !invokeAndReceive(recorder, "punch-retake-count-in", "looper.recording.count-in", "set-checked", true) ||
                     !invokeAndReceive(recorder, "recording-click-on", "looper.recording.keep-metronome", "set-checked", true)) return 1;
                 if (!waitForAll(coordinator, "participant playback click disabled before an audible recording click",
                         [](std::size_t peer, const QJsonObject& state) {
@@ -2237,6 +2288,8 @@ int main(int argc, char* argv[])
                            (peer != 1 || (!state.value("performance").toObject().value("metronome_enabled").toBool() &&
                                           content.value("recording_metronome_override").toBool() &&
                                           content.value("effective_metronome_enabled").toBool() &&
+                                          state.value("performance").toObject().value("metronome_pattern_source_frame").toInteger() < content.value("track_record_loop_end_frame").toInteger() &&
+                                          state.value("performance").toObject().value("prepared_timeline_span_overflows").toInteger() == 0 &&
                                           content.value("track_live_recording_active").toBool() &&
                                           content.value("track_record_frames").toInteger() > 4800));
                         },
@@ -2269,6 +2322,8 @@ int main(int argc, char* argv[])
                     return 1;
                 }
                 const int layers = states[1].value("content").toObject().value("overdub_layer_count").toInt();
+                if (!invokeAndReceive(recorder, "loop-punch-off", "looper.edit.punch", "click") ||
+                    !invokeAndReceive(recorder, "punch-retake-count-in-off", "looper.recording.count-in", "set-checked", false)) return 1;
                 if (!invokeAndReceive(recorder, "undo-last-live-layer", "looper.edit.undo", "click"))
                     return 1;
                 if (!waitForAll(
@@ -2372,6 +2427,15 @@ int main(int argc, char* argv[])
                             return content.value("overdub_layer_count").toInt() == layers - 1 &&
                                 content.value("retained_take_count").toInt() == retainedTakes &&
                                 content.value("active_bank_lane_ids").toArray().contains(layerTrackId);
+                        }, states, 30s)) return 1;
+                if (!waitForAll(coordinator, "track sharing and mix updates settle before cursor placement",
+                        [](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("pending_asset_count").toInt() == 0 &&
+                                content.value("pending_track_contributions").toArray().isEmpty() &&
+                                content.value("outgoing_track_batches").toArray().isEmpty() &&
+                                content.value("file_tasks_active").toInt() == 0 &&
+                                !content.value("prepared_mix_worker_running").toBool();
                         }, states, 30s)) return 1;
                 for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
                     if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("listening-clear-loop-%1").arg(peer),

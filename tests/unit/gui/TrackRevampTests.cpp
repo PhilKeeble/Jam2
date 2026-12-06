@@ -305,6 +305,52 @@ void recordingModes()
             require(l.startFrame == 200 && TrackEditController::endFrame(l) == 800,
                     "punch excludes outside-window audio");
 }
+void takeRemovalClearsComp()
+{
+    LooperProject project;
+    auto root = source("take-owner", 'a', 96000); root.takeNumber = 1; root.gainDb = -6;
+    require(project.appendLane(0, root), "main track for take deletion");
+    auto first = root; first.id = "retained-one"; first.trackId = root.id; first.itemKind = TrackItemKind::Take;
+    auto second = first; second.id = "retained-two"; second.assetHash = QString(64, 'b'); second.assetPath = "take-two.wav"; second.takeNumber = 2;
+    require(project.appendLane(0, first) && project.appendLane(0, second), "retain both comp sources");
+    auto other = source("other-track", 'b', 96000); other.assetPath = second.assetPath; other.takeNumber = 2;
+    require(project.appendLane(0, other), "another track may use the same WAV and take number");
+    auto layer = source("first-layer", 'c', 96000); layer.trackId = root.id;
+    layer.itemKind = TrackItemKind::Layer; layer.parentTakeNumber = 1; layer.takeNumber = 1;
+    require(project.appendLane(0, layer), "first performance retains an overdub layer");
+    TrackEditController editor(project);
+    require(editor.comp(0, 2, {24000, 48000}), "select part of take two into the main comp");
+    auto legacy = source("legacy-part", 'a', 96000); legacy.itemKind = TrackItemKind::Clip; legacy.trackId = root.id;
+    legacy.assetPath = root.assetPath;
+    legacy.startFrame = 192000; legacy.stopFrame = 204000; legacy.loopStartFrame = 12000; legacy.loopEndFrame = 24000;
+    require(project.appendLane(0, legacy), "legacy comp source can be moved without losing source ownership");
+    const auto original = project.toJson();
+    const auto index = [&](const QString& id) {
+        for (int i = 0; i < project.banks()[0].lanes.size(); ++i) if (project.banks()[0].lanes[i].id == id) return i;
+        return -1;
+    };
+    require(editor.removeWav(0, index(second.id), TrackEditController::WavRemovalScope::Take), "remove comped take two");
+    for (const auto& lane : project.banks()[0].lanes)
+        require(TrackEditController::ownerId(lane) != root.id || lane.takeNumber != 2,
+                "deleting a take removes every main comp section sourced from that performance");
+    require(index(other.id) >= 0 && !project.banks()[0].lanes[0].assetHash.isEmpty(),
+            "take deletion preserves other performances and other tracks using the same WAV");
+    require(editor.undo() && project.toJson() == original && editor.redo() && editor.undo(),
+            "Undo and Redo restore take rows and main comp source sections together");
+    require(editor.removeWav(0, index(first.id), TrackEditController::WavRemovalScope::Take) &&
+                project.banks()[0].lanes[0].id == root.id && project.banks()[0].lanes[0].assetHash.isEmpty() &&
+                project.banks()[0].lanes[0].gainDb == -6 && index(legacy.id) < 0 && index(second.id) >= 0,
+            "deleting the take used by the root clears its WAV and legacy pieces while retaining the lane and remaining comp");
+    require(editor.undo() && project.toJson() == original, "take deletion remains one reversible edit");
+    require(editor.useTake(0, index(second.id)), "switch to a separate full take");
+    const auto activeSecond = project.toJson();
+    require(editor.removeWav(0, index(second.id), TrackEditController::WavRemovalScope::Take) &&
+                project.banks()[0].lanes[0].assetHash.isEmpty() && index(layer.id) >= 0 &&
+                !looperLaneAudible(project.banks()[0].lanes[index(layer.id)], project.banks()[0].lanes),
+            "deleting the active take does not unexpectedly reactivate an older performance's layers");
+    require(editor.undo() && project.toJson() == activeSecond, "Undo restores the selected take without altering older layer ownership");
+}
+
 void continuousRecording()
 {
     constexpr qint64 eightBars = 32 * 24000;
@@ -1453,7 +1499,7 @@ void scopedWavRemoval()
     auto alternative = first; alternative.id = "alternative"; alternative.takeNumber = 2;
     require(project.appendLane(0, alternative), "append different take");
     auto layer = source("layer", 'd', 48000); layer.itemKind = TrackItemKind::Layer;
-    layer.trackId = "guitar"; layer.takeNumber = 1;
+    layer.trackId = "guitar"; layer.takeNumber = 1; layer.parentTakeNumber = 2;
     require(project.appendLane(0, layer), "append layer with matching take number");
     const auto original = project.toJson();
     TrackEditController editor(project);
@@ -1466,8 +1512,8 @@ void scopedWavRemoval()
     require(editor.undo() && project.toJson() == original, "root part removal undo restores exact source");
     require(editor.removeWav(0, index("take-b"), Scope::Item) && index("take-a") >= 0 && index("take-b") < 0 && index("layer") >= 0,
             "a specific take section removes only that section");
-    require(editor.undo() && editor.removeWav(0, index("take-a"), Scope::Take) && index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 && index("layer") >= 0 && !project.banks()[0].lanes[0].assetHash.isEmpty(),
-            "whole-take removal removes all its sections and preserves main audio, other takes, and layers");
+    require(editor.undo() && editor.removeWav(0, index("take-a"), Scope::Take) && index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 && index("layer") >= 0 && project.banks()[0].lanes[0].assetHash.isEmpty(),
+            "take removal clears its retained sections and main source while preserving other takes and their layers");
     require(editor.undo() && editor.removeWav(0, 0, Scope::Track) && project.banks()[0].lanes.size() == 2 &&
                 project.banks()[0].lanes[0].assetHash.isEmpty() && project.banks()[0].lanes[0].takeNumber == 0 &&
                 project.banks()[0].lanes[0].gainDb == -6 && project.banks()[0].lanes[0].muted && project.banks()[0].lanes[1].id == "bass",
@@ -1555,6 +1601,12 @@ void scopedWavRemoval()
                 takeRemove->iconSize().width() >= 24 && !takeRemove->icon().isNull() &&
                 !takeRemove->geometry().intersects(rowButton("take-a", "use")->geometry()),
             "expanded take rows retain Use Take beside a readable trash button, and layers expose their own trash button");
+    auto pendingMain = widget.laneViews(); pendingMain[0].transfer.availability = TrackWavAvailability::Receiving;
+    widget.setLanes(pendingMain, 0, 0, -1, 48000, 96000, 120, 4, false);
+    require(!takeRemove->isEnabled(), "a pending main WAV sourced from a take protects the whole take deletion");
+    takeRemove->click();
+    require(project.toJson() == original, "pending main source prevents a partial take deletion");
+    refresh();
     if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-row-remove-buttons.png"));
     widget.setInteractionsProtected(true);
     takeRemove->click(); layerRemove->click();
@@ -1578,8 +1630,8 @@ void scopedWavRemoval()
     QPointer<QPushButton> deletedTake = takeRemove;
     mouse(*takeRemove, QEvent::MouseButtonRelease, takeRemove->rect().center());
     require(index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 &&
-                index("layer") >= 0 && index("comp-part") >= 0 && !project.banks()[0].lanes[0].assetHash.isEmpty(),
-            "real take trash button removes the complete grouped take while preserving main audio, other takes, and layers");
+                index("layer") >= 0 && index("comp-part") >= 0 && project.banks()[0].lanes[0].assetHash.isEmpty(),
+            "real take trash removes its grouped source and main waveform while preserving other takes, layers and comp sources");
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     require(deletedTake.isNull(), "deleted take row cleans up its real button");
     button(widget, "undo")->click();
@@ -2483,6 +2535,7 @@ int main(int argc, char** argv)
         modelEdits();
         recordingAndComp();
         recordingModes();
+        takeRemovalClearsComp();
         continuousRecording();
         barOnlyRuler();
         trimWaveformStability();

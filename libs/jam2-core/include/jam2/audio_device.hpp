@@ -478,6 +478,7 @@ struct StreamControl {
     std::atomic<bool> metronome_pattern_origin_valid{false};
     std::atomic<std::uint64_t> metronome_pattern_scheduled_origin_raw_frame{0};
     std::atomic<std::uint64_t> metronome_pattern_scheduled_source_frame{0};
+    std::atomic<std::uint64_t> metronome_pattern_source_frame{0};
     std::atomic<std::uint64_t> metronome_pattern_source_start_seen{0};
     std::atomic<bool> recording_count_in_active{false};
     // Playback count-ins use the recording count-in voice even when the

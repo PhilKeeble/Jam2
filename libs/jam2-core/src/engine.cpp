@@ -1604,6 +1604,12 @@ EngineSnapshot Engine::snapshot() const noexcept
         control.metronome_pattern_origin_frame.load(std::memory_order_relaxed);
     result.metronome_pattern_origin_position =
         control.metronome_pattern_origin_position.load(std::memory_order_relaxed);
+    result.metronome_pattern_source_frame = control.metronome_pattern_source_frame.load(std::memory_order_relaxed);
+    result.prepared_timeline_span_capacity = audio::PreparedTrackSource::kPlaybackSpanCapacity;
+    if (control.prepared_source) {
+        result.prepared_timeline_span_overflows = control.prepared_source->playbackSpanOverflows();
+        result.prepared_timeline_span_high_water = control.prepared_source->playbackSpanHighWater();
+    }
     result.playback_tempo = audio::playback_tempo_at(control, result.engine_frame);
     result.listening_commit_raw_frame = control.musical_rate_commit_raw_frame.load(std::memory_order_acquire);
     result.pending_playback_tempo = audio::pending_playback_tempo(control);

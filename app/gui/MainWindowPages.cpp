@@ -954,10 +954,7 @@ void MainWindowPages::build(MainWindow& w)
     countInRow->addStretch(1);
     tempoLayout->addLayout(countInRow);
     playbackLayout->addWidget(tempoCard);
-    w.performancePositionLabel_ = new QLabel(
-        QStringLiteral("1.01\nBAR / BEAT"), playback);
-    w.performancePositionLabel_->setObjectName(QStringLiteral("PerformancePosition"));
-    playbackLayout->addWidget(w.performancePositionLabel_);
+    playbackLayout->addSpacing(96);
     transportLayout->addWidget(playback);
 
     auto* remoteStrip = new QWidget(transport);

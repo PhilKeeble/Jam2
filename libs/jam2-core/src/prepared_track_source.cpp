@@ -69,6 +69,14 @@ void PreparedTrackSource::cancelListeningScheduled() noexcept
     listeningGeneration_.fetch_add(1, std::memory_order_acq_rel);
 }
 
+std::uint64_t PreparedTrackSource::PlaybackSpan::sourceAt(std::uint64_t rawFrame) const noexcept
+{
+    const auto elapsed = rawFrame >= frame ? rawFrame - frame : 0;
+    if (loopEnd > loopStart && sourceFrame < loopEnd && elapsed >= loopEnd - sourceFrame)
+        return loopStart + (elapsed - (loopEnd - sourceFrame)) % (loopEnd - loopStart);
+    return sourceFrame + std::min(elapsed, (std::numeric_limits<std::uint64_t>::max)() - sourceFrame);
+}
+
 int PreparedTrackSource::mix(
     std::int32_t* output,
     std::size_t frames,
@@ -76,6 +84,9 @@ int PreparedTrackSource::mix(
     std::span<std::int32_t> stem) noexcept
 {
     if (stem.size() == frames) std::fill(stem.begin(), stem.end(), 0);
+    spanCallbackFrame_ = callbackFrame;
+    spanCallbackFrames_ = frames;
+    playbackSpanCount_ = 0;
     std::uint32_t peak = 0;
     std::size_t cursor = 0;
     while (cursor < frames) {
@@ -192,6 +203,11 @@ int PreparedTrackSource::mix(
         endAtNext(queue_, read_, write_);
         endAtNext(listeningQueue_, listeningRead_, listeningWrite_);
 
+        if (playbackSpanCount_ < playbackSpans_.size()) {
+            const auto first = loopEnd_ > loopStart_ && sourcePos_ >= loopEnd_ ? loopStart_ : sourcePos_;
+            playbackSpans_[playbackSpanCount_++] =
+                {currentFrame, first, loopStart_, loopEnd_, segmentEnd - cursor, playing_ && active_ >= 0};
+        } else spanOverflows_.fetch_add(1, std::memory_order_relaxed);
         if (playing_ && active_ >= 0) {
             Slot& slot = slots_[active_];
             for (std::size_t index = cursor; index < segmentEnd; ++index) {
@@ -233,6 +249,8 @@ int PreparedTrackSource::mix(
         cursor = segmentEnd;
     }
     playingAtomic_.store(playing_, std::memory_order_release);
+    spanHighWater_.store(std::max(spanHighWater_.load(std::memory_order_relaxed),
+                                  static_cast<std::uint64_t>(playbackSpanCount_)), std::memory_order_relaxed);
     sourceFrame_.store(sourcePos_, std::memory_order_relaxed);
     return static_cast<int>(
         static_cast<std::uint64_t>(peak) * 1000000ULL /

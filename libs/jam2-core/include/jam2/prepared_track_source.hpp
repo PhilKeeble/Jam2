@@ -17,6 +17,13 @@ public:
     static constexpr std::size_t kSlots = 4;
     static constexpr std::size_t kCommandCapacity = 64;
     static constexpr std::size_t kListeningCommandCapacity = 8;
+    static constexpr std::size_t kPlaybackSpanCapacity = kCommandCapacity + kListeningCommandCapacity + 1;
+    struct PlaybackSpan {
+        std::uint64_t frame = 0, sourceFrame = 0, loopStart = 0, loopEnd = 0;
+        std::size_t frames = 0;
+        bool playing = false;
+        std::uint64_t sourceAt(std::uint64_t rawFrame) const noexcept;
+    };
     enum class SlotState : std::uint8_t { Free, Loading, Ready, Active, Retired, Reclaiming };
     enum class CommandType : std::uint8_t { Swap, Clear, Play, Stop, Seek, NudgeSource, SetLoop, SetLevel };
     struct Command { CommandType type{}; std::uint32_t slot = 0; std::uint64_t targetFrame = 0; std::uint64_t sourceFrame = 0; std::uint64_t loopEndFrame = 0; std::int32_t levelPpm = 1000000; std::uint64_t generation = 0; std::uint64_t listeningGeneration = 0; std::uint64_t listeningCookie = 0; };
@@ -40,6 +47,13 @@ public:
     std::uint64_t scheduledStartFrame() const noexcept { return scheduledStartFrame_.load(std::memory_order_relaxed); }
     std::uint64_t actualStartFrame() const noexcept { return actualStartFrame_.load(std::memory_order_relaxed); }
     bool playing() const noexcept { return playingAtomic_.load(std::memory_order_relaxed); }
+    // Callback-thread only: consumed by the click renderer after this block's audio mix.
+    std::span<const PlaybackSpan> playbackSpans(std::uint64_t frame, std::size_t frames) const noexcept {
+        return frame == spanCallbackFrame_ && frames == spanCallbackFrames_
+            ? std::span<const PlaybackSpan>(playbackSpans_.data(), playbackSpanCount_) : std::span<const PlaybackSpan>{};
+    }
+    std::uint64_t playbackSpanOverflows() const noexcept { return spanOverflows_.load(std::memory_order_relaxed); }
+    std::uint64_t playbackSpanHighWater() const noexcept { return spanHighWater_.load(std::memory_order_relaxed); }
     std::uint64_t appliedListeningCookie() const noexcept { return appliedListeningCookie_.load(std::memory_order_acquire); }
     std::size_t listeningQueueDepth() const noexcept {
         const auto read = listeningRead_.load(std::memory_order_acquire), write = listeningWrite_.load(std::memory_order_acquire);
@@ -65,6 +79,10 @@ private:
     std::atomic<std::uint32_t> write_{0}, read_{0};
     std::atomic<std::uint64_t> generation_{1};
     std::atomic<std::uint64_t> listeningGeneration_{1};
+    std::array<PlaybackSpan, kPlaybackSpanCapacity> playbackSpans_{};
+    std::uint64_t spanCallbackFrame_ = 0;
+    std::size_t spanCallbackFrames_ = 0, playbackSpanCount_ = 0;
+    std::atomic<std::uint64_t> spanOverflows_{0}, spanHighWater_{0};
     int active_ = -1; bool playing_ = false; std::uint64_t sourcePos_ = 0, loopStart_ = 0, loopEnd_ = 0; std::int32_t levelPpm_ = 1000000;
     std::atomic<std::uint64_t> sourceFrame_{0}, underruns_{0}, scheduledStartFrame_{0}, actualStartFrame_{0};
     std::atomic<bool> playingAtomic_{false};

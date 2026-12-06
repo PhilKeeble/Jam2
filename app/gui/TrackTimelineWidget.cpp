@@ -2974,10 +2974,7 @@ bool TrackTimelineWidget::removalAvailable(int item, TrackEditController::WavRem
         const bool matches = scope == TrackEditController::WavRemovalScope::Track
             ? TrackEditController::ownerId(lane) == TrackEditController::ownerId(target)
             : scope == TrackEditController::WavRemovalScope::Take
-                ? lane.trackId == target.trackId &&
-                    ((lane.itemKind == TrackItemKind::Take &&
-                      (target.takeNumber > 0 ? lane.takeNumber == target.takeNumber : lane.id == target.id)) ||
-                     (lane.itemKind == TrackItemKind::Layer && target.takeNumber > 0 && lane.parentTakeNumber == target.takeNumber))
+                ? TrackEditController::takeOwnsItem(target, lane)
                 : lane.id == target.id;
         if (matches && view.transfer.pending()) return false;
     }

@@ -370,6 +370,20 @@ bool TrackEditController::setFades(int bank, int item, qint64 in, qint64 out)
         return true;
     });
 }
+bool TrackEditController::takeOwnsItem(const LooperLane& take, const LooperLane& item)
+{
+    if (take.itemKind != TrackItemKind::Take || ownerId(take) != ownerId(item)) return false;
+    if (item.itemKind == TrackItemKind::Take)
+        return take.takeNumber > 0 ? item.takeNumber == take.takeNumber : item.id == take.id;
+    if (item.itemKind == TrackItemKind::Layer)
+        return take.takeNumber > 0 && (item.parentTakeNumber == take.takeNumber ||
+                                      (take.takeNumber == 1 && item.parentTakeNumber == 0));
+    if (item.takeNumber > 0) return take.takeNumber > 0 && item.takeNumber == take.takeNumber;
+    return !take.assetHash.isEmpty() && item.assetHash == take.assetHash &&
+        sourceStart(item) >= sourceStart(take) &&
+        sourceStart(item) + endFrame(item) - item.startFrame <= sourceStart(take) + endFrame(take) - take.startFrame;
+}
+
 bool TrackEditController::removeWav(int bank, int item, WavRemovalScope scope)
 {
     if (!validIndex(project_, bank, item))
@@ -391,13 +405,15 @@ bool TrackEditController::removeWav(int bank, int item, WavRemovalScope scope)
                     return ownerId(lane) == owner && lane.id != owner;
                 }), lanes.end());
             }
-            else if (scope == WavRemovalScope::Take)
+            else if (scope == WavRemovalScope::Take) {
+                for (auto& lane : lanes)
+                    if (lane.itemKind == TrackItemKind::Track && takeOwnsItem(target, lane)) {
+                        emptyAsset(lane);
+                    }
                 lanes.erase(std::remove_if(lanes.begin(), lanes.end(), [&](const auto& lane) {
-                    return ownerId(lane) == owner &&
-                        ((lane.itemKind == TrackItemKind::Take &&
-                          (target.takeNumber > 0 ? lane.takeNumber == target.takeNumber : lane.id == target.id)) ||
-                         (target.takeNumber > 0 && lane.itemKind == TrackItemKind::Layer && lane.parentTakeNumber == target.takeNumber));
+                    return lane.itemKind != TrackItemKind::Track && takeOwnsItem(target, lane);
                 }), lanes.end());
+            }
             else if (target.itemKind == TrackItemKind::Track)
                 emptyAsset(lanes[item]);
             else lanes.removeAt(item);

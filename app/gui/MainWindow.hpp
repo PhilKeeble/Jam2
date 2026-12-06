@@ -758,7 +758,6 @@ private:
     QPushButton* performanceMetronomeToggle_ = nullptr;
     QPushButton* performanceTempoButton_ = nullptr;
     QCheckBox* performanceCountInCheck_ = nullptr;
-    QLabel* performancePositionLabel_ = nullptr;
     QLineEdit* detailPositionLabel_ = nullptr;
     QSlider* selectedPeerGainSlider_ = nullptr;
     QLabel* selectedPeerNameLabel_ = nullptr;

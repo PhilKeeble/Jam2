@@ -3237,6 +3237,10 @@ QJsonObject MainWindow::automationPerformanceSnapshot() const
         {QStringLiteral("metronome_pattern_origin_frame"), static_cast<qint64>(engine.metronome_pattern_origin_frame)},
         {QStringLiteral("metronome_pattern_origin_position"), engine.metronome_pattern_origin_position},
         {QStringLiteral("metronome_pattern_origin_valid"), engine.metronome_pattern_origin_valid},
+        {QStringLiteral("metronome_pattern_source_frame"), static_cast<qint64>(engine.metronome_pattern_source_frame)},
+        {QStringLiteral("prepared_timeline_span_capacity"), static_cast<qint64>(engine.prepared_timeline_span_capacity)},
+        {QStringLiteral("prepared_timeline_span_high_water"), static_cast<qint64>(engine.prepared_timeline_span_high_water)},
+        {QStringLiteral("prepared_timeline_span_overflows"), static_cast<qint64>(engine.prepared_timeline_span_overflows)},
         {QStringLiteral("transport_pending"), engine.transport_pending},
         {QStringLiteral("transport_commit_count"), static_cast<qint64>(
             engine.transport_commit_count)},
@@ -7993,12 +7997,13 @@ void MainWindow::trimViewedSection()
 {
     const int bankIndex = viewedBankIndex_;
     if (bankIndex < 0 || bankIndex >= chordModel_.sections().size()) return;
-    if (trackRecordingWorkflow_.inputTakeActive() || loopbackRecorder_.isRunning() ||
-        trackRecordingWorkflow_.laneArmed()) {
+    if (sharedRecordingProtected() || trackRecordingWorkflow_.inputTakeActive() ||
+        loopbackRecorder_.isRunning() || loopbackRecordingStartFrame_ > 0 ||
+        localTrackRecordingPhase_ == QStringLiteral("ready")) {
         QMessageBox::information(
             this,
             QStringLiteral("Trim Section"),
-            QStringLiteral("Finish or disarm the current recording before trimming this Section."));
+            QStringLiteral("Finish the current recording before trimming this Section."));
         return;
     }
     const SharedSessionController::Snapshot session = sessionController_.snapshot();
@@ -8073,8 +8078,9 @@ void MainWindow::updateSectionTrimControls()
 {
     const bool sectionValid = viewedBankIndex_ >= 0 &&
         viewedBankIndex_ < chordModel_.sections().size();
-    const bool recordingBusy = trackRecordingWorkflow_.inputTakeActive() ||
-        loopbackRecorder_.isRunning() || trackRecordingWorkflow_.laneArmed();
+    const bool recordingBusy = sharedRecordingProtected() || trackRecordingWorkflow_.inputTakeActive() ||
+        loopbackRecorder_.isRunning() || loopbackRecordingStartFrame_ > 0 ||
+        localTrackRecordingPhase_ == QStringLiteral("ready");
     const SharedSessionController::Snapshot session = sessionController_.snapshot();
     const bool peerIdeaConflict = session.remotePeerCount > 0 &&
         jamSyncPolicy_.generatedIdeas != GeneratedIdeaSyncMode::Full;
@@ -8087,7 +8093,7 @@ void MainWindow::updateSectionTrimControls()
     QString tooltip = QStringLiteral(
         "Remove complete trailing bars that contain no chords, beats, lyrics, or placed WAV audio");
     if (recordingBusy) {
-        tooltip = QStringLiteral("Finish or disarm recording before trimming the Section");
+        tooltip = QStringLiteral("Finish recording before trimming the Section");
     } else if (peerIdeaConflict) {
         tooltip = QStringLiteral(
             "Enable Whole idea sync before trimming with peers connected");
@@ -15799,16 +15805,6 @@ void MainWindow::updatePlaybackGrid()
         if (rendererStatsLabel_) {
             rendererStatsLabel_->setText(performanceHome_->rendererStatsText());
         }
-    }
-    if (performancePositionLabel_) {
-        const quint64 bar =
-            performanceSectionBeat / static_cast<quint64>(qMax(1, beatsPerBar)) + 1;
-        const quint64 beat =
-            performanceSectionBeat % static_cast<quint64>(qMax(1, beatsPerBar)) + 1;
-        performancePositionLabel_->setText(
-            QStringLiteral("%1.%2\nBAR / BEAT")
-                .arg(bar)
-                .arg(beat, 2, 10, QLatin1Char('0')));
     }
     if (performanceTempoButton_) {
         const auto pattern = currentMetronomePattern();

@@ -1440,6 +1440,84 @@ void testMetronomeSeekPhase()
         "a seek within an audio callback switches directly to the destination beat's tone instead of a downbeat");
 }
 
+void testLoopedPunchMetronomePhase()
+{
+    using Source = jam2::audio::PreparedTrackSource;
+    for (const int rate : {500000, 1000000, 1500000}) {
+        Source source(200000);
+        const int slot = source.claimLoadingSlot();
+        expect(slot >= 0, "looped click fixture owns a source slot");
+        if (slot < 0) continue;
+        const auto scaled = [=](std::uint64_t frames) { return frames * 1000000ULL / rate; };
+        const auto start = scaled(24000), end = scaled(96000), first = scaled(48000);
+        expect(source.publishReady(slot, end + 16, 48000), "publish silent audio backing for actual loop rendering");
+        Source::Command swap, loop, seek, play;
+        swap.type = Source::CommandType::Swap; swap.slot = slot; swap.targetFrame = 1000;
+        loop.type = Source::CommandType::SetLoop; loop.targetFrame = 1000; loop.sourceFrame = start; loop.loopEndFrame = end;
+        seek.type = Source::CommandType::Seek; seek.targetFrame = 1000; seek.sourceFrame = first;
+        play.type = Source::CommandType::Play; play.targetFrame = 1000;
+        expect(source.enqueueBatch(std::array{swap, loop, seek, play}), "schedule offset three-beat loop");
+        jam2::audio::StreamControl control, reference;
+        configureMetronome(control); configureMetronome(reference);
+        control.prepared_source = &source;
+        control.musical_rate_ppm.store(rate); reference.musical_rate_ppm.store(rate);
+        jam2::audio::schedule_metronome_pattern_origin(control, 1000, first);
+        const auto countIn = scaled(96000);
+        jam2::audio::set_recording_metronome_override(control, {true, true, true, 1000, 1000 + countIn, 0});
+        std::array<std::int32_t, 256> output{}, stem{}, expected{};
+        std::uint64_t beat = 0, referenceBeat = 0, elapsed = 0;
+        bool stoppedRecording = false;
+        const auto expectedChunk = [&](std::size_t offset, std::size_t count, std::uint64_t raw, std::uint64_t position) {
+            while (count > 0) {
+                if (position >= end) position = start;
+                const auto size = std::min(count, static_cast<std::size_t>(end - position));
+                jam2::audio::schedule_metronome_pattern_origin(reference, raw, position);
+                processing::mix_metronome_click(&reference, 48000, raw, referenceBeat,
+                    std::span(expected).subspan(offset, size), {});
+                count -= size; offset += size; raw += size; position += size;
+            }
+        };
+        while (elapsed < countIn + 3 * (end - start) + 512) {
+            if (!stoppedRecording && elapsed >= countIn + 2 * (end - start)) {
+                jam2::audio::set_recording_metronome_override(control, {});
+                stoppedRecording = true;
+            }
+            const auto raw = 1000 + elapsed;
+            output.fill(0); stem.fill(0); expected.fill(0);
+            processing::mix_prepared_source(&control, output, raw, {});
+            processing::mix_metronome_click(&control, 48000, raw, beat, output, stem);
+            if (elapsed >= countIn) {
+                const auto position = start + (first - start + elapsed) % (end - start);
+                expectedChunk(0, expected.size(), raw, position);
+                expect(stem == expected,
+                    "punch count-in and recording Stop preserve timeline beat tones and accents through non-bar loop wraps at all listening rates");
+            }
+            elapsed += output.size();
+        }
+        const auto raw = 1000 + elapsed;
+        const auto beforeSeek = start + (first - start + elapsed) % (end - start);
+        seek.targetFrame = raw + 64; seek.sourceFrame = start + scaled(12000);
+        expect(source.enqueue(seek), "schedule mid-callback seek while looping");
+        output.fill(0); expected.fill(0);
+        processing::mix_prepared_source(&control, output, raw, {});
+        processing::mix_metronome_click(&control, 48000, raw, beat, output, stem);
+        expectedChunk(0, 64, raw, beforeSeek);
+        expectedChunk(64, expected.size() - 64, raw + 64, seek.sourceFrame);
+        expect(stem == expected && source.playbackSpanHighWater() >= 2 && source.playbackSpanOverflows() == 0,
+            "click phase adopts a seek inside the actual audio callback with bounded source timeline storage");
+        expect(source.playbackSpans(raw + 1, output.size()).empty(), "old source timeline spans cannot be reused for a different callback");
+        loop.targetFrame = raw + output.size() + 32; loop.sourceFrame = 0; loop.loopEndFrame = scaled(192000);
+        expect(source.enqueue(loop), "queue a future loop change"); source.cancelScheduled();
+        const auto nextRaw = raw + output.size();
+        const auto nextPosition = seek.sourceFrame + output.size() - 64;
+        output.fill(0); expected.fill(0);
+        processing::mix_prepared_source(&control, output, nextRaw, {});
+        processing::mix_metronome_click(&control, 48000, nextRaw, beat, output, stem);
+        expectedChunk(0, expected.size(), nextRaw, nextPosition);
+        expect(stem == expected, "cancelling a scheduled loop change leaves the audible metronome timeline intact");
+    }
+}
+
 void testRecordingMetronomePriority()
 {
     for (const bool global : {false, true})
@@ -1713,6 +1791,7 @@ int main()
     testInjectedInput();
     testMetronomeOutput();
     testMetronomeSeekPhase();
+    testLoopedPunchMetronomePhase();
     testRecordingMetronomePriority();
     testHeadlessUsesSharedPipeline();
     if (failures != 0) {

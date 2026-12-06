@@ -333,10 +333,6 @@ void applyCustomTheme(QApplication& app)
         QCheckBox#PlaybackCountIn::indicator {
             width: 15px; height: 15px;
         }
-        QLabel#PerformancePosition {
-            color: #e8a44a; font-family: Bahnschrift; font-size: 12pt;
-            font-weight: 600; padding: 0 8px;
-        }
         QFrame#PerformanceTransport {
             background: #050809; border: 1px solid #354247; border-radius: 4px;
         }

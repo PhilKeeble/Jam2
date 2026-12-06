@@ -944,6 +944,11 @@ void mix_metronome_click(
         control->metronome_pattern_scheduled_origin_raw_frame.load(
             std::memory_order_acquire);
     const auto scheduledSourceFrame = control->metronome_pattern_scheduled_source_frame.load(std::memory_order_relaxed);
+    const auto sourceSpans = control->prepared_source
+        ? control->prepared_source->playbackSpans(engineFrame, output.size())
+        : std::span<const PreparedTrackSource::PlaybackSpan>{};
+    std::size_t sourceSpan = 0;
+    auto lastPatternFrame = control->metronome_pattern_source_frame.load(std::memory_order_relaxed);
     std::uint32_t clickPeak = 0;
     bool positionSequenceValid = false;
     bool previousInCountIn = false;
@@ -996,7 +1001,11 @@ void mix_metronome_click(
                 control->metronome_pattern_scheduled_origin_raw_frame.store(
                     0, std::memory_order_relaxed);
             }
-            if ((patternOriginValid || epochValid) &&
+            while (sourceSpan < sourceSpans.size() && rawFrame >= sourceSpans[sourceSpan].frame &&
+                rawFrame - sourceSpans[sourceSpan].frame >= sourceSpans[sourceSpan].frames) ++sourceSpan;
+            const bool sourcePlaying = sourceSpan < sourceSpans.size() && sourceSpans[sourceSpan].playing &&
+                rawFrame >= sourceSpans[sourceSpan].frame;
+            if (!sourcePlaying && (patternOriginValid || epochValid) &&
                 musicalFrame < patternOrigin) {
                 continue;
             }
@@ -1007,7 +1016,11 @@ void mix_metronome_click(
             }
             const auto originFrame = patternOriginValid || epochValid ? patternOrigin : 0ULL;
             const double originPosition = patternOriginValid || epochValid ? patternOriginPosition : 0.0;
-            if (tempo.rate_ppm == 1000000 && tempo.anchor_frame == 0 && tempo.anchor_position == 0.0 &&
+            if (sourcePlaying) {
+                sourcePosition = static_cast<double>(sourceSpans[sourceSpan].sourceAt(rawFrame)) * tempo.rate();
+                position = static_cast<std::uint64_t>(std::min(sourcePosition,
+                    static_cast<double>((std::numeric_limits<std::uint64_t>::max)() - 2048ULL)));
+            } else if (tempo.rate_ppm == 1000000 && tempo.anchor_frame == 0 && tempo.anchor_position == 0.0 &&
                 originPosition == static_cast<double>(originFrame)) {
                 position = musicalFrame - originFrame;
             } else {
@@ -1017,6 +1030,7 @@ void mix_metronome_click(
             }
         }
         double rendered = 0.0;
+        lastPatternFrame = position;
         if (interval > 0) {
             const bool sequential = positionSequenceValid &&
                 previousInCountIn == inCountIn &&
@@ -1083,6 +1097,7 @@ void mix_metronome_click(
         static_cast<std::uint64_t>(clickPeak) * 1000000ULL /
         static_cast<std::uint64_t>(
             (std::numeric_limits<std::int32_t>::max)()));
+    control->metronome_pattern_source_frame.store(lastPatternFrame, std::memory_order_relaxed);
     update_peak(control->metronome_peak_ppm, peakPpm);
     update_peak(control->gui_metronome_peak_ppm, peakPpm);
 }
