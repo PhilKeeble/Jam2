@@ -228,6 +228,7 @@ private:
     };
     QMap<QString, GainControl> gains_;
     QMap<QString, QPushButton*> takeButtons_;
+    QMap<QString, QPushButton*> takeRemoveButtons_;
     QToolButton *undo_ = nullptr, *redo_ = nullptr, *followButton_ = nullptr, *punchButton_ = nullptr;
     QToolButton* recordButton_ = nullptr;
     QVector<QToolButton*> recordModes_;

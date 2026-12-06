@@ -824,13 +824,52 @@ void TrackTimelineWidget::useTake(int item)
 }
 void TrackTimelineWidget::syncTakeControls()
 {
-    QSet<QString> visible;
+    QSet<QString> visibleTakes, visibleRows;
     for (const auto& row : rows_)
     {
-        if (row.take < 0 || laneViews()[row.take].lane.itemKind != TrackItemKind::Take)
-            continue;
-        const auto id = laneViews()[row.take].lane.id;
-        visible.insert(id);
+        if (row.take < 0) continue;
+        const auto& lane = laneViews()[row.take].lane;
+        const bool take = lane.itemKind == TrackItemKind::Take;
+        if (!take && lane.itemKind != TrackItemKind::Layer) continue;
+        const auto id = lane.id;
+        visibleRows.insert(id);
+        if (!takeRemoveButtons_.contains(id))
+        {
+            auto* button = new QPushButton(this);
+            button->hide();
+            button->setFixedSize(34, 32);
+            button->setIcon(editIcon(QStringLiteral("delete")));
+            button->setIconSize(QSize(24, 24));
+            button->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#121b1d;border:1px solid #526368;border-radius:4px;padding:0;}"
+                "QPushButton:hover{background:#361e28;border-color:#e64980;}"
+                "QPushButton:disabled{background:#11191b;border-color:#253033;}"));
+            jam2::gui::registerGuiControl(
+                *button, (take ? QStringLiteral("looper.take.") : QStringLiteral("looper.layer.")) + id + ".remove",
+                take ? QStringLiteral("looper.take-remove") : QStringLiteral("looper.layer-remove"),
+                jam2::gui::GuiControlAvailability::StateGated);
+            connect(button, &QPushButton::clicked, this, [this, id] {
+                const int item = findId(id);
+                if (item < 0) return;
+                const auto scope = laneViews()[item].lane.itemKind == TrackItemKind::Take
+                    ? TrackEditController::WavRemovalScope::Take : TrackEditController::WavRemovalScope::Item;
+                if (!removalAvailable(item, scope)) return;
+                selectTrack(item, false, scope);
+                if (onSelected) onSelected(item);
+                removeWav(findId(id), scope);
+            });
+            takeRemoveButtons_.insert(id, button);
+        }
+        auto* remove = takeRemoveButtons_[id];
+        remove->setAccessibleName(QStringLiteral("Remove %1 %2").arg(take ? "take" : "layer").arg(lane.takeNumber));
+        remove->setToolTip(take ? QStringLiteral("Remove this whole take; Undo available; keep source WAVs")
+                                : QStringLiteral("Remove this layer; Undo available; keep source WAV"));
+        remove->setEnabled(removalAvailable(row.take, take ? TrackEditController::WavRemovalScope::Take
+                                                         : TrackEditController::WavRemovalScope::Item));
+        remove->setGeometry(header - 54, row.area.center().y() - 16, 34, 32);
+        remove->show();
+        if (!take) continue;
+        visibleTakes.insert(id);
         if (!takeButtons_.contains(id))
         {
             auto* button = new QPushButton(this);
@@ -860,19 +899,23 @@ void TrackTimelineWidget::syncTakeControls()
         button->setAccessibleName(
             QStringLiteral("%1 %2").arg(button->text()).arg(laneViews()[row.take].lane.takeNumber));
         button->setEnabled(takeReady(row.take) && !active);
-        button->setGeometry(header - 110, row.area.center().y() - 15, 90, 30);
+        button->setGeometry(header - 152, row.area.center().y() - 15, 90, 30);
         button->show();
     }
-    for (auto it = takeButtons_.begin(); it != takeButtons_.end();)
-        if (!visible.contains(it.key()))
-        {
-            it.value()->hide();
-            it.value()->deleteLater();
-            it = takeButtons_.erase(it);
-        }
-        else
-            ++it;
+    const auto cleanup = [](auto& buttons, const QSet<QString>& visible) {
+        for (auto it = buttons.begin(); it != buttons.end();)
+            if (!visible.contains(it.key()))
+            {
+                it.value()->hide();
+                it.value()->deleteLater();
+                it = buttons.erase(it);
+            }
+            else ++it;
+    };
+    cleanup(takeButtons_, visibleTakes);
+    cleanup(takeRemoveButtons_, visibleRows);
 }
+
 void TrackTimelineWidget::layoutToolbar()
 {
     auto* scroll = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
@@ -1971,16 +2014,16 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
         {
             const auto& take = laneViews()[row.take].lane;
             if (take.itemKind == TrackItemKind::Layer)
-                p.drawText(QRect(24, row.area.top(), header - 32, row.area.height()), Qt::AlignVCenter,
+                p.drawText(QRect(24, row.area.top(), header - 86, row.area.height()), Qt::AlignVCenter,
                            QStringLiteral("Layer %1 \u00b7 plays with track").arg(take.takeNumber));
             else
             {
-                p.drawText(QRect(24, row.area.top() + 10, header - 144, 24), Qt::AlignVCenter,
+                p.drawText(QRect(24, row.area.top() + 10, header - 184, 24), Qt::AlignVCenter,
                            QStringLiteral("Take %1").arg(take.takeNumber));
                 p.setPen(theme::textMuted);
-                p.drawText(QRect(24, row.area.top() + 34, header - 144, 24), Qt::AlignVCenter,
+                p.drawText(QRect(24, row.area.top() + 34, header - 184, 24), Qt::AlignVCenter,
                            tool_ == Tool::Comp ? QStringLiteral("Drag waveform to comp")
-                                               : QStringLiteral("Switch with Use Take"));
+                                               : QStringLiteral("Use Take to switch"));
             }
             for (int i = 0; i < laneViews().size(); ++i)
                 if (takeGeometry(i).isValid() && takeGeometry(i).top() == takeGeometry(row.take).top())

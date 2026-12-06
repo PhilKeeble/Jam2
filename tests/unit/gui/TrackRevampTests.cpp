@@ -1333,7 +1333,7 @@ void useTakeWorkflow()
     click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     const auto useButton = [&](const QString& id) -> QPushButton* {
         for (auto* button : widget.findChildren<QPushButton*>())
-            if (jam2::gui::guiControlId(*button) == "looper.take." + id + ".use") return button;
+            if (button->isVisible() && jam2::gui::guiControlId(*button) == "looper.take." + id + ".use") return button;
         return nullptr;
     };
     auto* choose = useButton(take2.id); auto* active = useButton(take1.id);
@@ -1361,6 +1361,15 @@ void useTakeWorkflow()
     if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-use-take.png"));
     button(widget, "undo")->click();
     require(editor.isTakeActive(0, 1) && active->isChecked() && choose->isEnabled(), "toolbar Undo restores prior audible take and indicator");
+    QPushButton* removeTake = nullptr;
+    for (auto* control : widget.findChildren<QPushButton*>())
+        if (control->isVisible() && jam2::gui::guiControlId(*control) == "looper.take." + take2.id + ".remove") removeTake = control;
+    require(removeTake, "real WAV take exposes its row removal action");
+    removeTake->click();
+    require(QFileInfo::exists(root.assetPath) && QFileInfo::exists(take2.assetPath) && editor.undo(),
+            "row removal preserves actual WAV files and source references for Undo");
+    refresh();
+    choose = useButton(take2.id);
     QPointer<QPushButton> collapsed = choose;
     click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -1480,6 +1489,66 @@ void scopedWavRemoval()
     button(widget, "undo")->click();
     widget.setInteractionsProtected(true); key(widget, Qt::Key_Delete);
     require(project.toJson() == original, "recording protection blocks scoped removals");
+    widget.setInteractionsProtected(false);
+    const auto rowButton = [&](const QString& id, const QString& operation = "remove") -> QPushButton* {
+        for (auto* control : widget.findChildren<QPushButton*>())
+            if (control->isVisible() && jam2::gui::guiControlId(*control) ==
+                (id == "layer" ? "looper.layer." : "looper.take.") + id + "." + operation) return control;
+        return nullptr;
+    };
+    auto* takeRemove = rowButton("take-a");
+    auto* layerRemove = rowButton("layer");
+    require(takeRemove && layerRemove && rowButton("take-a", "use") &&
+                takeRemove->iconSize().width() >= 24 && !takeRemove->icon().isNull() &&
+                !takeRemove->geometry().intersects(rowButton("take-a", "use")->geometry()),
+            "expanded take rows retain Use Take beside a readable trash button, and layers expose their own trash button");
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-row-remove-buttons.png"));
+    widget.setInteractionsProtected(true);
+    takeRemove->click(); layerRemove->click();
+    require(!takeRemove->isEnabled() && !layerRemove->isEnabled() && project.toJson() == original,
+            "real row delete buttons are disabled and inert during recording");
+    widget.setInteractionsProtected(false);
+    pending = widget.laneViews(); pending[index("take-b")].transfer.availability = TrackWavAvailability::Receiving;
+    widget.setLanes(pending, 0, 0, -1, 48000, 96000, 120, 4, false);
+    require(!takeRemove->isEnabled() && layerRemove->isEnabled(),
+            "a pending later section blocks the whole take's trash button without blocking an unrelated layer");
+    pending = widget.laneViews();
+    pending[index("take-b")].transfer.availability = TrackWavAvailability::Ready;
+    pending[index("layer")].transfer.availability = TrackWavAvailability::Receiving;
+    widget.setLanes(pending, 0, 0, -1, 48000, 96000, 120, 4, false);
+    require(takeRemove->isEnabled() && !layerRemove->isEnabled(),
+            "a pending layer blocks only its own trash button, even when its number matches a take");
+    refresh();
+    mouse(*takeRemove, QEvent::MouseButtonPress, takeRemove->rect().center());
+    refresh();
+    require(takeRemove->isDown(), "routine refresh preserves a row-delete button press");
+    QPointer<QPushButton> deletedTake = takeRemove;
+    mouse(*takeRemove, QEvent::MouseButtonRelease, takeRemove->rect().center());
+    require(index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 &&
+                index("layer") >= 0 && index("comp-part") >= 0 && !project.banks()[0].lanes[0].assetHash.isEmpty(),
+            "real take trash button removes the complete grouped take while preserving main audio, other takes, and layers");
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(deletedTake.isNull(), "deleted take row cleans up its real button");
+    button(widget, "undo")->click();
+    require(project.toJson() == original && rowButton("take-a") && rowButton("take-a", "use"),
+            "Undo restores every take section and both row actions");
+    layerRemove = rowButton("layer");
+    layerRemove->click();
+    require(index("layer") < 0 && index("take-a") >= 0 && index("alternative") >= 0 && index("comp-part") >= 0,
+            "layer trash removes just that audible layer");
+    button(widget, "undo")->click();
+    require(project.toJson() == original, "layer deletion Undo is exact");
+    layerRemove = rowButton("layer");
+    mouse(*layerRemove, QEvent::MouseButtonPress, layerRemove->rect().center());
+    widget.setInteractionsProtected(true);
+    mouse(*layerRemove, QEvent::MouseButtonRelease, layerRemove->rect().center());
+    require(project.toJson() == original, "recording protection arriving during a trash press cancels removal");
+    widget.setInteractionsProtected(false);
+    QPointer<QPushButton> collapsedRemove = rowButton("take-a");
+    QPointer<QPushButton> collapsedLayer = rowButton("layer");
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(collapsedRemove.isNull() && collapsedLayer.isNull(), "collapsing the list cleans up all row trash buttons without orphan widgets");
 }
 
 void loopRecordingPresentation()

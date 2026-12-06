@@ -2031,6 +2031,21 @@ int main(int argc, char* argv[])
                 if (!waitForAll(coordinator, "take playback stops normally", [](std::size_t, const QJsonObject& state) {
                     return !state.value("performance").toObject().value("global_transport_playing").toBool();
                 }, states, 15s)) return 1;
+                const int takesBeforeRemoval = states[1].value("content").toObject().value("retained_take_count").toInt();
+                if (!invokeAndReceive(recorder, "take-row-remove", useControl.chopped(3) + "remove", "click")) return 1;
+                if (!waitForAll(coordinator, "row trash removes only the selected retained take across four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("retained_take_count").toInt() < takesBeforeRemoval &&
+                                !content.value("lane_ids").toArray().contains(takeId);
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "take-row-remove-undo", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "Undo restores the removed retained take on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("retained_take_count").toInt() == takesBeforeRemoval &&
+                                content.value("lane_ids").toArray().contains(takeId);
+                        }, states, 30s)) return 1;
                 // A native quick-arm workflow, two live loop passes, a Stop
                 // requested by another peer, and per-layer Undo over four peers.
                 if (!invokeAndReceive(recorder, "overdub-add", "looper.lane.add-empty", "click"))
@@ -2132,6 +2147,31 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                if (!invokeAndReceive(recorder, "layer-rows-expand", targetControl + ".takes", "click")) return 1;
+                const auto layerRows = snapshotAll(recorder, "layer-row-actions");
+                QString layerRemove, layerId;
+                for (auto it = layerRows.controls.cbegin(); it != layerRows.controls.cend(); ++it)
+                    if (it.key().startsWith("looper.layer.") && it.key().endsWith(".remove") &&
+                        it.value().value("state").toObject().value("enabled").toBool())
+                    {
+                        layerRemove = it.key();
+                        layerId = layerRemove.mid(13, layerRemove.size() - 20);
+                        break;
+                    }
+                if (layerRemove.isEmpty() || !invokeAndReceive(recorder, "layer-row-remove", layerRemove, "click")) return 1;
+                if (!waitForAll(coordinator, "row trash removes just one overdub layer across four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("overdub_layer_count").toInt() == layers - 2 &&
+                                !content.value("lane_ids").toArray().contains(layerId);
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "layer-row-remove-undo", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "Undo restores the removed layer on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("overdub_layer_count").toInt() == layers - 1 &&
+                                content.value("lane_ids").toArray().contains(layerId);
+                        }, states, 30s)) return 1;
                 const auto retainedTakes = states[1].value("content").toObject().value("retained_take_count").toInt();
                 const auto layerTrackId = addedIds[target];
                 if (!invokeAndReceive(recorder, "clear-layer-track-select", targetControl + ".select", "click") ||
