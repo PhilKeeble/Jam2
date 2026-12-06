@@ -653,6 +653,60 @@ void testInputTakeLifecycle()
         jam2::EngineCommandType::ScheduleTransport}, "recording transport");
 }
 
+void testLoopPunchCountdownSnapshots()
+{
+    // Four receivers can have different engine origins. None may interpret
+    // the punch's ten-beat timeline offset as part of a one-bar count-in.
+    for (std::uint64_t peer = 0; peer < 4; ++peer) {
+        FakeRuntime fake;
+        fake.snapshot.sample_rate = 48000;
+        TrackRecordingWorkflow workflow = fake.workflow();
+        TrackRecordingPlan plan;
+        plan.loopStart = 240000;
+        plan.loopEnd = 336000;
+        plan.firstFrame = plan.loopStart;
+        plan.punchStart = plan.loopStart;
+        plan.punchEnd = plan.loopEnd;
+        require(workflow.configureRecording(plan) && workflow.setPunchRecording(plan.punchStart, plan.punchEnd),
+            "loop punch fixture must configure");
+        const auto countdownStart = 48000 + peer * 1000;
+        const auto target = countdownStart + 4 * 24000;
+        QString error;
+        workflow.waitForCountIn(0, true);
+        require(workflow.startInputTakeAtSchedule(QStringLiteral("punch.wav"), false, 48000,
+                    countdownStart, target, target, 0, false, false, error),
+            "loop punch count-in schedule must submit");
+        const auto scheduled = fake.commands.size();
+        MetronomeTransportController::SnapshotUpdate update;
+        update.recordingScheduleAdvanced = true;
+        update.recordingCountdownStartFrame = countdownStart;
+        update.recordingStartFrame = target;
+        workflow.consumeSnapshot(fake.snapshot, update);
+        require(workflow.recordingStartFrame() == target && fake.commands.size() == scheduled,
+            "snapshot must retain the true loop capture target without rescheduling audio");
+        auto position = runningPosition();
+        position.rawCurrentFrame = countdownStart - 1;
+        require(workflow.countdown(position).phase == TrackRecordingWorkflow::CountdownPhase::WaitingForBeat,
+            "punch count-in must wait before its scheduled boundary");
+        for (int beat = 0; beat < 4; ++beat) {
+            position.rawCurrentFrame = countdownStart + beat * 24000;
+            const auto count = workflow.countdown(position);
+            require(count.phase == TrackRecordingWorkflow::CountdownPhase::Counting &&
+                    count.remainingBeats == 4 - beat && !count.stopMetronome,
+                "loop punch count-in must show 4, 3, 2, 1 rather than 14 extra beats");
+            workflow.consumeSnapshot(fake.snapshot, {});
+        }
+        position.rawCurrentFrame = target;
+        const auto recording = workflow.countdown(position);
+        require(recording.phase == TrackRecordingWorkflow::CountdownPhase::Recording &&
+                recording.stopMetronome && !workflow.countdown(position).stopMetronome,
+            "punch count-in finishes exactly at capture and stops its temporary click once");
+        workflow.clearRecordingSchedule();
+        require(workflow.countdown(position).phase == TrackRecordingWorkflow::CountdownPhase::Hidden,
+            "clearing punch schedule must not leave a stale count-in");
+    }
+}
+
 void testInputTakeSubmissionFailures()
 {
     const PlaybackGrid::Position position = runningPosition();
@@ -915,6 +969,7 @@ int main(int argc, char** argv)
         testPreparedAndTransportCommands();
         testSnapshotsAndCountdown();
         testInputTakeLifecycle();
+        testLoopPunchCountdownSnapshots();
         testInputTakeSubmissionFailures();
         testCaptureLaneAndJamState();
         testEngineTakeCompletionCorrelation();

@@ -857,7 +857,10 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (transportUpdate.recordingScheduleAdvanced) {
         recording_countdown_start_frame_ = transportUpdate.recordingCountdownStartFrame;
-        recording_start_frame_ = transportUpdate.recordingStartFrame + punch_start_frame_;
+        // Loop capture starts on the shared target; the engine gates the punch
+        // window inside that loop. Its timeline origin is not extra count-in.
+        recording_start_frame_ = transportUpdate.recordingStartFrame +
+            (recording_plan_.looping() ? 0 : punch_start_frame_);
     }
 }
 
