@@ -1380,10 +1380,15 @@ bool exerciseLoopbackSharing(
             auto& peer = coordinator.peer(index);
             const auto prefix = QStringLiteral("toolbar-%1-").arg(index);
             if (!invokeAndReceive(peer, prefix + "open", "workspace.open.looper", "click")) return false;
+            if (!invokeAndReceive(peer, prefix + "select-unarmed", "looper.lane.0.select", "click") ||
+                !invokeAndReceive(peer, prefix + "record-shortcut-unarmed", "looper.recording.keep-metronome", "key-press", "Ctrl+R")) return false;
             const auto view = snapshotAll(peer, prefix + "initial");
             if (view.controls.contains(QStringLiteral("looper.sharing-tools")) ||
                 !controlState(view, QStringLiteral("looper.share-now")).value("enabled").toBool() ||
-                controlState(view, QStringLiteral("looper.edit.record")).value("enabled").toBool()) {
+                controlState(view, QStringLiteral("looper.edit.record")).value("enabled").toBool() ||
+                view.content.value("lane_recording_local_phase").toString() != "idle" ||
+                view.content.value("lane_recording_protected").toBool() ||
+                view.content.value("loopback_recording_running").toBool()) {
                 fail("toolbar must replace Sharing, allow Force Sync, and require an armed track for Record");
                 return false;
             }
@@ -2120,7 +2125,7 @@ int main(int argc, char* argv[])
                 if (!invokeAndReceive(recorder, "continuous-new-take", "looper.edit.new-take", "click") ||
                     !invokeAndReceive(recorder, "continuous-manual-stop", "looper.recording.manual-stop", "set-checked", true) ||
                     !invokeAndReceive(recorder, "continuous-no-count-in", "looper.recording.count-in", "set-checked", false) ||
-                    !invokeAndReceive(recorder, "continuous-record", "looper.edit.record", "click")) return 1;
+                    !invokeAndReceive(recorder, "continuous-record-shortcut", "looper.recording.keep-metronome", "key-press", "Ctrl+R")) return 1;
                 if (!waitForAll(coordinator, "unbounded recording grows past the old timeline without starting another pass",
                         [=](std::size_t peer, const QJsonObject& state) {
                             if (peer != 1) return true;
@@ -2132,7 +2137,7 @@ int main(int argc, char* argv[])
                                 content.value("track_timeline_frames").toInteger() >= content.value("track_live_recording_cursor_frame").toInteger() &&
                                 content.value("track_live_recording_frames").toInteger() > initialTimeline;
                         }, states, 35s)) return 1;
-                if (!invokeAndReceive(recorder, "continuous-stop", "looper.edit.record", "click")) return 1;
+                if (!invokeAndReceive(recorder, "continuous-stop-shortcut", "looper.recording.keep-metronome", "key-press", "Ctrl+R")) return 1;
                 if (!waitForAll(coordinator, "continuous WAV remains one performance and extends all four timelines",
                         [=](std::size_t, const QJsonObject& state) {
                             const auto content = state.value("content").toObject();
@@ -2503,6 +2508,17 @@ int main(int argc, char* argv[])
                 if(!waitForAll(coordinator,"parked playback stops on all peers",[](std::size_t,const QJsonObject& state) {
                     return !state.value("performance").toObject().value("global_transport_playing").toBool();
                 },states,15s)) return 1;
+                const int originalItems = states[0].value("content").toObject().value("active_bank_lane_ids").toArray().size();
+                if (!invokeAndReceive(creator, "duplicate-timeline-shortcut", "looper.recording.keep-metronome", "key-press", "Ctrl+Shift+D")) return 1;
+                if (!waitForAll(coordinator, "timeline keyboard shortcut duplicates the arrangement on four peers",
+                        [=](std::size_t, const QJsonObject& state) {
+                            return state.value("content").toObject().value("active_bank_lane_ids").toArray().size() > originalItems;
+                        }, states, 15s)) return 1;
+                if (!invokeAndReceive(creator, "undo-timeline-shortcut", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "timeline shortcut is undone as one shared edit",
+                        [=](std::size_t, const QJsonObject& state) {
+                            return state.value("content").toObject().value("active_bank_lane_ids").toArray().size() == originalItems;
+                        }, states, 15s)) return 1;
             }
         }
         else

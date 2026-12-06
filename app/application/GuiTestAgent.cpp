@@ -28,6 +28,8 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -1638,6 +1640,26 @@ bool GuiTestAgent::invokeControl(
     if (auto* widget = qobject_cast<QWidget*>(match); widget && !widget->isEnabled()) {
         error = QStringLiteral("control is disabled");
         return false;
+    }
+    if (operation == QStringLiteral("key-press")) {
+        const auto text = command.value(QStringLiteral("value")).toString();
+        const auto sequence = QKeySequence::fromString(text, QKeySequence::PortableText);
+        auto* widget = qobject_cast<QWidget*>(match);
+        if (!widget || text.isEmpty() || text.size() > 64 || sequence.count() != 1 ||
+            sequence[0].key() == Qt::Key_unknown || sequence[0].key() == 0) {
+            error = QStringLiteral("key-press requires one bounded key sequence and a widget");
+            return false;
+        }
+        const QPointer<QWidget> target(widget);
+        if (auto* focus = QApplication::focusWidget()) focus->clearFocus();
+        widget->setFocus(Qt::OtherFocusReason);
+        QKeyEvent press(QEvent::KeyPress, sequence[0].key(), sequence[0].keyboardModifiers());
+        QApplication::sendEvent(widget, &press);
+        if (target) {
+            QKeyEvent release(QEvent::KeyRelease, sequence[0].key(), sequence[0].keyboardModifiers());
+            QApplication::sendEvent(target, &release);
+        }
+        return true;
     }
 
     if (auto* button = qobject_cast<QAbstractButton*>(match)) {

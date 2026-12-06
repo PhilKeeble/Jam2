@@ -459,6 +459,25 @@ void trackInteractionUpdates()
     require(view->selectedTrackIds() == QSet<QString>{"guitar", "bass"} && armed == -1,
             "Ctrl-click selects two stable track identities without firing header actions");
     const auto before = p.toJson();
+    ctrlClick(1);
+    require(view->selectedTrackIds().size() == 1, "only one track is selected before the timeline shortcut");
+    key(*view, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+    require(editor.undoText() == "Duplicate timeline" && p.banks()[0].lanes.size() == 4,
+            "Ctrl+Shift+D duplicates the whole timeline rather than the selected clips");
+    for (const auto& lane : p.banks()[0].lanes)
+        if (lane.itemKind == TrackItemKind::Clip)
+            require(lane.startFrame >= 192000, "timeline shortcut places duplicates after the whole timeline");
+    const auto duplicated = p.toJson();
+    QKeyEvent repeat(QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier, {}, true);
+    QApplication::sendEvent(view, &repeat);
+    require(p.toJson() == duplicated, "holding the timeline shortcut cannot repeatedly duplicate the arrangement");
+    button(*view, "undo")->click();
+    require(p.toJson() == before, "Undo reverses the timeline shortcut as one edit");
+    view->setInteractionsProtected(true);
+    key(*view, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+    require(p.toJson() == before, "timeline shortcut respects recording protection");
+    view->setInteractionsProtected(false);
+    ctrlClick(1);
     button(*view, "duplicate")->click();
     require(p.banks()[0].lanes.size() == 4 && editor.undoCount() == 1,
             "duplicate applies to both selected tracks as one undoable edit");

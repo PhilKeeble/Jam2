@@ -1153,9 +1153,11 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
         {QStringLiteral("M"), QStringLiteral("Toggle the metronome")},
         {QStringLiteral("F"), QStringLiteral("Toggle Focus current bar in Chords or Drums")},
     });
-    addKeybindGroup(QStringLiteral("Track recording"), {
+    addKeybindGroup(QStringLiteral("Track recording and editing"), {
         {QStringLiteral("Ctrl+A"), QStringLiteral("Arm the selected lane in Track view")},
-        {QStringLiteral("Ctrl+R"), QStringLiteral("Start or stop recording the selected lane in Track view")},
+        {QStringLiteral("Ctrl+R"), QStringLiteral("Start or stop recording the armed track in Track view")},
+        {QStringLiteral("Ctrl+D"), QStringLiteral("Duplicate selected clips or tracks in Track view")},
+        {QStringLiteral("Ctrl+Shift+D"), QStringLiteral("Duplicate the whole timeline in Track view")},
     });
     addKeybindGroup(QStringLiteral("Dialogs and editing"), {
         {QStringLiteral("Enter"), QStringLiteral("Confirm the active dialog; in Lyrics, move to the next bar")},

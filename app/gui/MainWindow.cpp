@@ -1409,7 +1409,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             }
             if (controlOnly && key == Qt::Key_R) {
                 if (!repeated && currentView() == QStringLiteral("looper") &&
-                    selectedLooperLane_ >= 0 && startArmedLaneRecordingButton_ &&
+                    (trackRecordingWorkflow_.laneArmed() || trackRecordingWorkflow_.inputTakeActive() ||
+                     loopbackRecorder_.isRunning()) && startArmedLaneRecordingButton_ &&
                     startArmedLaneRecordingButton_->isEnabled()) {
                     startArmedLaneRecordingButton_->click();
                 }
@@ -9448,9 +9449,7 @@ void MainWindow::startArmedLooperLaneRecording()
         return;
     }
     if (!trackRecordingWorkflow_.laneArmed()) {
-        if (!armSelectedLooperLaneRecording()) {
-            return;
-        }
+        return;
     }
     const bool engineCapture =
         trackRecordingWorkflow_.captureMode() != TrackRecordingWorkflow::CaptureMode::Loopback;
@@ -10221,7 +10220,7 @@ void MainWindow::updateSharedRecordingPresentation()
                 ? QStringLiteral("Ready to Record")
                 : QStringLiteral("Start Recording"));
         startArmedLaneRecordingButton_->setEnabled(
-            localActive || ready || (!protectedState && !completed));
+            localActive || ready || (!protectedState && !completed && trackRecordingWorkflow_.laneArmed()));
     }
     if (stopCaptureButton_) stopCaptureButton_->setVisible(false);
 

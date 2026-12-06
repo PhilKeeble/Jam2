@@ -394,7 +394,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
     add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
     add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
-    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
+    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end \u00b7 Ctrl+Shift+D"), "timeline");
     add("Remove WAV",
         QStringLiteral("Remove selected audio \u00b7 Delete \u00b7 a track selection clears all its clips, takes and layers; a part selection removes only that part"), "delete");
     group(QStringLiteral("RECORDING SETTINGS"));
@@ -2914,7 +2914,10 @@ void TrackTimelineWidget::keyPressEvent(QKeyEvent* e)
         action("copy");
     else if (e->matches(QKeySequence::Paste))
         action("paste");
-    else if (e->key() == Qt::Key_D && e->modifiers() & Qt::ControlModifier)
+    else if (e->key() == Qt::Key_D && e->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        if (!e->isAutoRepeat()) action("timeline");
+    }
+    else if (e->key() == Qt::Key_D && e->modifiers() == Qt::ControlModifier)
         action("duplicate");
     else if (e->key() == Qt::Key_Delete && !e->isAutoRepeat())
         action("delete");
