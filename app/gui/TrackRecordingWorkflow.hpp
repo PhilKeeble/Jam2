@@ -138,12 +138,14 @@ public:
         bool localOnly = false,
         int countInBars = 0,
         int beatsPerBar = 4,
-        PreparedStartPosition startPosition = PreparedStartPosition::Beginning) noexcept;
+        PreparedStartPosition startPosition = PreparedStartPosition::Beginning,
+        std::optional<std::uint64_t> loopStartFrame = std::nullopt) noexcept;
     bool restartGlobalTransport(
         const PlaybackGrid::Position& position,
         bool localOnly = false,
         int countInBars = 0,
-        int beatsPerBar = 4) noexcept;
+        int beatsPerBar = 4,
+        std::optional<std::uint64_t> loopStartFrame = std::nullopt) noexcept;
     bool scheduleBankRestart(
         std::uint64_t targetFrame,
         std::uint64_t musicalFrame,

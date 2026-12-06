@@ -338,6 +338,12 @@ void testSharedTrackLoopAndProjectState(const QString& fixtureRoot)
     require(finite.enabled && finite.startFrame == 96000 &&
             finite.endFrame == 144000,
         "effective loop conversion must preserve exact bounded frame positions");
+    require(controller.selectedLoopStartFrame(48000, 480000) == 96000,
+        "an explicit loop supplies its start as the playback origin");
+    controller.model().loopEnabled = false;
+    require(!controller.selectedLoopStartFrame(48000, 480000),
+        "a disabled loop cannot override the playback cursor");
+    controller.model().loopEnabled = true;
     controller.model().loopStartSeconds =
         std::numeric_limits<double>::quiet_NaN();
     controller.model().loopEndSeconds =
@@ -350,6 +356,9 @@ void testSharedTrackLoopAndProjectState(const QString& fixtureRoot)
     require(!controller.effectiveLoop(0, 480000).enabled &&
             !controller.effectiveLoop(48000, 0).enabled,
         "effective loop conversion must reject missing sample or frame domains");
+    require(!controller.selectedLoopStartFrame(48000, 480000) &&
+            !controller.selectedLoopStartFrame(0, 480000),
+        "invalid loop points and sample domains do not supply a playback origin");
     controller.clearLoop();
     require(controller.model().loopEnabled &&
             controller.model().loopStartSeconds == -1.0 &&
@@ -360,6 +369,12 @@ void testSharedTrackLoopAndProjectState(const QString& fixtureRoot)
             controller.effectiveLoop(48000, 480000).startFrame == 0 &&
             controller.effectiveLoop(48000, 480000).endFrame == 480000,
         "enabled unset loop points must represent the whole prepared track");
+    require(!controller.selectedLoopStartFrame(48000, 480000),
+        "whole-track repetition preserves ordinary cursor playback when no loop zone is selected");
+    controller.model().loopStartSeconds = 0.0;
+    controller.model().loopEndSeconds = 2.0;
+    require(controller.selectedLoopStartFrame(48000, 480000) == 0,
+        "a selected loop starting at zero overrides a different cursor position");
     controller.model().loopStartSeconds = 1.0;
     controller.model().loopEndSeconds = 2.0;
     controller.setWholeTrackLoop();

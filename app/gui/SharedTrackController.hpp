@@ -5,6 +5,8 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
+#include <cstdint>
+#include <optional>
 
 class SharedTrackController {
 public:
@@ -46,6 +48,7 @@ public:
     void setWholeTrackLoop() noexcept;
     void clearLoop() noexcept;
     EffectiveLoop effectiveLoop(int sampleRate, qint64 frames) const noexcept;
+    std::optional<std::uint64_t> selectedLoopStartFrame(int sampleRate, qint64 frames) const noexcept;
     QJsonObject projectJson() const;
     static ProjectDecodeResult decodeProjectJson(
         const QJsonValue& value,

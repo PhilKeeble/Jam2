@@ -768,6 +768,47 @@ void testInputTakeSubmissionFailures()
         "oversized output path must fail before a command enters the engine queue");
 }
 
+void testLoopPlaybackStarts()
+{
+    FakeRuntime fake;
+    fake.snapshot.sample_rate = 48000;
+    auto workflow = fake.workflow();
+    auto position = runningPosition();
+    workflow.noteManualPreparedSeek(24000, position.rawCurrentFrame);
+    require(workflow.restartPrepared(position, true, 1, 4,
+                TrackRecordingWorkflow::PreparedStartPosition::Cursor, 96000),
+            "prepared playback accepts a selected loop with a count-in");
+    require(fake.commands.front().frame_end == 96000 &&
+                fake.commands.back().transport_source_frame == 96000 &&
+                fake.commands.back().transport_target_frame > fake.commands.back().transport_countdown_start_frame &&
+                workflow.currentAudiblePositionMs(position, 10000, 2000, 4000) == 2000,
+            "loop playback starts and holds at the loop start through the count-in instead of the old cursor");
+    require(workflow.stopPrepared(position.rawCurrentFrame, position.currentFrame, true), "stop loop playback");
+    fake.clearCommands();
+    require(workflow.restartPrepared(position, true, 0, 4,
+                TrackRecordingWorkflow::PreparedStartPosition::Cursor, 96000) &&
+                fake.commands.front().frame_end == 96000,
+            "Stop then Play returns to the selected loop start");
+    fake.clearCommands();
+    require(workflow.restartGlobalTransport(position, false, 0, 4, 96000) &&
+                fake.commands.back().transport_source_frame == 96000 &&
+                workflow.currentAudiblePositionMs(position, 10000, 2000, 4000) == 2000,
+            "empty and preparing timelines publish the same loop origin to the global transport");
+    const auto attach = workflow.preparedAttachPlan(position, 480000);
+    require(attach.alignToTransport && attach.sourceFrame >= 96000,
+            "a backing mix prepared after Play joins from the selected loop origin");
+    fake.clearCommands();
+    require(workflow.restartPrepared(position, true, 0, 4,
+                TrackRecordingWorkflow::PreparedStartPosition::Cursor, 0) &&
+                fake.commands.front().frame_end == 0,
+            "a loop starting at zero takes priority over the preceding nonzero loop origin");
+    require(workflow.stopPrepared(position.rawCurrentFrame, position.currentFrame, true), "stop before clearing loop");
+    fake.clearCommands();
+    require(workflow.restartPrepared(position, true, 0, 4,
+                TrackRecordingWorkflow::PreparedStartPosition::Cursor) && fake.commands.front().frame_end == 0,
+            "clearing the loop restores normal playback start behaviour");
+}
+
 void testRecordingMetronomeOverrides()
 {
     FakeRuntime fake;
@@ -1025,6 +1066,7 @@ int main(int argc, char** argv)
         testRecordingLatencyLogFields();
         testListeningTempoTransportPosition();
         testPreparedAndTransportCommands();
+        testLoopPlaybackStarts();
         testSnapshotsAndCountdown();
         testInputTakeLifecycle();
         testLoopPunchCountdownSnapshots();

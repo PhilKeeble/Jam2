@@ -202,6 +202,16 @@ SharedTrackController::EffectiveLoop SharedTrackController::effectiveLoop(
     return result;
 }
 
+std::optional<std::uint64_t> SharedTrackController::selectedLoopStartFrame(
+    int sampleRate, qint64 frames) const noexcept
+{
+    if (!(std::isfinite(model_.loopStartSeconds) && model_.loopStartSeconds >= 0.0) &&
+        !(std::isfinite(model_.loopEndSeconds) && model_.loopEndSeconds >= 0.0)) return std::nullopt;
+    const auto loop = effectiveLoop(sampleRate, frames);
+    if (!loop.enabled) return std::nullopt;
+    return static_cast<std::uint64_t>(loop.startFrame);
+}
+
 QJsonObject SharedTrackController::projectJson() const
 {
     return {
