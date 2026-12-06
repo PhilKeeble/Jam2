@@ -511,7 +511,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     followButton_ = add("Follow", QStringLiteral("Follow playhead during playback \u00b7 F"), "follow", true);
     followButton_->setChecked(true);
     snapButton_ =
-        add("Snap", QStringLiteral("Lock edits to the beat grid \u00b7 Alt: temporarily bypass snap"), "snap",
+        add("Snap", QStringLiteral("Lock edits and seeking to the beat grid \u00b7 Alt: temporarily bypass snap"), "snap",
             true);
     snapButton_->setChecked(snap_);
     connect(snapButton_, &QToolButton::toggled, this,
@@ -580,7 +580,7 @@ bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QStri
             error = QStringLiteral("timeline cursor placement is unavailable or outside the timeline");
             return false;
         }
-        onSeek(ms * rate_ / 1000);
+        onSeek(snapSeekFrame(ms * rate_ / 1000));
         return true;
     }
     if (id.startsWith(QStringLiteral("looper.lane.")) && id.endsWith(QStringLiteral(".takes")))
@@ -1160,6 +1160,15 @@ void TrackTimelineWidget::setGridLockEnabled(bool enabled)
     const QSignalBlocker blocker(snapButton_);
     snap_ = enabled;
     snapButton_->setChecked(enabled);
+}
+
+qint64 TrackTimelineWidget::snapSeekFrame(qint64 frame) const
+{
+    if (snap_ && !(QApplication::keyboardModifiers() & Qt::AltModifier) && bpm_ > 0 && pulses_ > 0 && rate_ > 0) {
+        const double beat = rate_ * 60.0 / bpm_ / pulses_;
+        frame = static_cast<qint64>(std::llround(std::floor((frame + 0.5) / beat) * beat));
+    }
+    return qBound<qint64>(0, frame, extent());
 }
 
 qint64 TrackTimelineWidget::frameAt(int x, bool snap) const
@@ -2591,7 +2600,7 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     {
         selection_ = {};
         if (onSeek)
-            onSeek(frameAt(pos.x(), false));
+            onSeek(snapSeekFrame(frameAt(pos.x(), false)));
         return;
     }
     gesture_ = {};

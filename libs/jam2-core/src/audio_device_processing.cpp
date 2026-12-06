@@ -942,7 +942,8 @@ void mix_metronome_click(
     const auto tempoTargetFrame = control->render_tempo_commit_raw_frame;
     std::uint64_t scheduledPatternOrigin =
         control->metronome_pattern_scheduled_origin_raw_frame.load(
-            std::memory_order_relaxed);
+            std::memory_order_acquire);
+    const auto scheduledSourceFrame = control->metronome_pattern_scheduled_source_frame.load(std::memory_order_relaxed);
     std::uint32_t clickPeak = 0;
     bool positionSequenceValid = false;
     bool previousInCountIn = false;
@@ -984,7 +985,7 @@ void mix_metronome_click(
                 patternOrigin = metronome_musical_frame_from_raw(
                     scheduledPatternOrigin, renderOffset);
                 patternOriginValid = true;
-                patternOriginPosition = tempo.position(patternOrigin);
+                patternOriginPosition = tempo.position(patternOrigin) - static_cast<double>(scheduledSourceFrame) * tempo.rate();
                 scheduledPatternOrigin = 0;
                 control->metronome_pattern_origin_frame.store(
                     patternOrigin, std::memory_order_relaxed);
@@ -1004,11 +1005,13 @@ void mix_metronome_click(
                     control->render_pending_grid_epoch_frame == epoch && control->render_pending_grid_epoch_source_position >= 0.0
                     ? control->render_pending_grid_epoch_source_position : control->render_grid_epoch_source_position;
             }
-            if (tempo.rate_ppm == 1000000 && tempo.anchor_frame == 0 && tempo.anchor_position == 0.0)
-                position = musicalFrame - (patternOriginValid || epochValid ? patternOrigin : 0ULL);
-            else {
-                sourcePosition = std::max(0.0, tempo.position(musicalFrame) -
-                    (patternOriginValid || epochValid ? patternOriginPosition : 0.0));
+            const auto originFrame = patternOriginValid || epochValid ? patternOrigin : 0ULL;
+            const double originPosition = patternOriginValid || epochValid ? patternOriginPosition : 0.0;
+            if (tempo.rate_ppm == 1000000 && tempo.anchor_frame == 0 && tempo.anchor_position == 0.0 &&
+                originPosition == static_cast<double>(originFrame)) {
+                position = musicalFrame - originFrame;
+            } else {
+                sourcePosition = std::max(0.0, tempo.position(musicalFrame) - originPosition);
                 position = static_cast<std::uint64_t>(std::min(sourcePosition,
                     static_cast<double>((std::numeric_limits<std::uint64_t>::max)() - 2048ULL)));
             }

@@ -261,6 +261,13 @@ void testPreparedAndTransportCommands()
             fake.commands[2].frame_end == 0 && fake.commands[2].signed_value == 0,
         "prepared loop commands must encode finite, open-ended, and disabled bounds");
     fake.clearCommands();
+    require(workflow.seekMetronome(84000, 200000) &&
+                fake.commands.back().type == jam2::EngineCommandType::ScheduleMetronomeSeek &&
+                fake.commands.back().frame == 200000 && fake.commands.back().frame_end == 84000,
+        "silent-timeline seeking submits only the click phase at the requested boundary");
+    fake.clearCommands(); fake.rejectAt = 0;
+    require(!workflow.seekMetronome(84000, 200000), "silent-timeline seeking reports a full engine queue");
+    fake.clearCommands();
 
     PlaybackGrid::Position position = runningPosition();
     workflow.notePreparedAttachScheduled(777);
@@ -676,6 +683,8 @@ void testLoopPunchCountdownSnapshots()
         require(workflow.startInputTakeAtSchedule(QStringLiteral("punch.wav"), false, 48000,
                     countdownStart, target, target, 0, false, false, error),
             "loop punch count-in schedule must submit");
+        require(fake.commands.back().transport_source_frame == 240000,
+            "loop recording starts its click phase at the capture's timeline beat while count-in remains independent");
         const auto scheduled = fake.commands.size();
         MetronomeTransportController::SnapshotUpdate update;
         update.recordingScheduleAdvanced = true;

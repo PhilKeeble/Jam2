@@ -471,12 +471,13 @@ struct StreamControl {
     double render_pending_grid_epoch_source_position = -1.0;
     std::uint64_t render_pending_grid_epoch_frame = 0;
     // The network epoch remains continuous. Prepared Play establishes a
-    // separate song-relative 1.1 used only for local click-pattern phase.
+    // separate song-relative origin used only for local click-pattern phase.
     std::atomic<std::uint64_t> metronome_pattern_origin_frame{0};
     std::atomic<double> metronome_pattern_origin_position{0.0};
     std::atomic<bool> metronome_pattern_origin_position_valid{false};
     std::atomic<bool> metronome_pattern_origin_valid{false};
     std::atomic<std::uint64_t> metronome_pattern_scheduled_origin_raw_frame{0};
+    std::atomic<std::uint64_t> metronome_pattern_scheduled_source_frame{0};
     std::atomic<std::uint64_t> metronome_pattern_source_start_seen{0};
     std::atomic<bool> recording_count_in_active{false};
     // Playback count-ins use the recording count-in voice even when the
@@ -610,6 +611,13 @@ inline std::uint64_t metronome_musical_frame_from_raw(
         rawFrame, renderOffsetFrames);
 }
 
+inline void schedule_metronome_pattern_origin(
+    StreamControl& control, std::uint64_t rawFrame, std::uint64_t sourceFrame) noexcept
+{
+    control.metronome_pattern_scheduled_source_frame.store(sourceFrame, std::memory_order_relaxed);
+    control.metronome_pattern_scheduled_origin_raw_frame.store(rawFrame, std::memory_order_release);
+}
+
 inline bool metronome_pattern_position(
     StreamControl& control,
     std::uint64_t rawFrame,
@@ -631,7 +639,7 @@ inline bool metronome_pattern_position(
 
     const std::uint64_t scheduledOrigin =
         control.metronome_pattern_scheduled_origin_raw_frame.load(
-            std::memory_order_relaxed);
+            std::memory_order_acquire);
     if (scheduledOrigin != 0 && rawFrame >= scheduledOrigin) {
         const std::int64_t offset =
             control.metronome_render_offset_frames.load(std::memory_order_relaxed);
@@ -640,7 +648,9 @@ inline bool metronome_pattern_position(
             std::memory_order_relaxed);
         control.metronome_pattern_origin_position.store(
             playback_tempo_at(control, scheduledOrigin).position(
-                metronome_musical_frame_from_raw(scheduledOrigin, offset)), std::memory_order_relaxed);
+                metronome_musical_frame_from_raw(scheduledOrigin, offset)) -
+                static_cast<double>(control.metronome_pattern_scheduled_source_frame.load(std::memory_order_relaxed)) *
+                    playback_tempo_at(control, scheduledOrigin).rate(), std::memory_order_relaxed);
         control.metronome_pattern_origin_position_valid.store(true, std::memory_order_relaxed);
         control.metronome_pattern_origin_valid.store(true, std::memory_order_relaxed);
         control.metronome_pattern_scheduled_origin_raw_frame.store(
@@ -655,7 +665,16 @@ inline bool metronome_pattern_position(
     if ((originValid || epochValid) && musicalFrame < origin) {
         return false;
     }
-    position = originValid || epochValid ? musicalFrame - origin : musicalFrame;
+    const double originPosition = originValid && control.metronome_pattern_origin_position_valid.load(std::memory_order_relaxed)
+        ? control.metronome_pattern_origin_position.load(std::memory_order_relaxed)
+        : static_cast<double>(originValid || epochValid ? origin : 0);
+    const auto tempo = playback_tempo_at(control, rawFrame);
+    const auto originFrame = originValid || epochValid ? origin : 0ULL;
+    if (tempo.rate_ppm == 1000000 && tempo.anchor_frame == 0 && tempo.anchor_position == 0.0 &&
+        originPosition == static_cast<double>(originFrame)) position = musicalFrame - originFrame;
+    else position = static_cast<std::uint64_t>(std::clamp(
+        tempo.position(musicalFrame) - originPosition,
+        0.0, static_cast<double>((std::numeric_limits<std::uint64_t>::max)() - 2048ULL)));
     return true;
 }
 
@@ -665,6 +684,7 @@ inline void reset_metronome_pattern_origin(StreamControl& control) noexcept
     control.metronome_pattern_origin_valid.store(false, std::memory_order_relaxed);
     control.metronome_pattern_scheduled_origin_raw_frame.store(
         0, std::memory_order_relaxed);
+    control.metronome_pattern_scheduled_source_frame.store(0, std::memory_order_relaxed);
     control.metronome_pattern_source_start_seen.store(
         control.prepared_source_actual_start_frame.load(std::memory_order_relaxed),
         std::memory_order_relaxed);

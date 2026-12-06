@@ -154,6 +154,7 @@ enum class EngineCommandType : std::uint8_t {
     CancelTrackTake,
     SetRecordingMetronome,
     SetRecordingMetronomeClick,
+    ScheduleMetronomeSeek,
 };
 
 inline constexpr std::size_t kEngineCommandTextBytes = 1024;
@@ -348,6 +349,7 @@ struct EngineSnapshot {
     std::int64_t metronome_clock_offset_frames = 0;
     std::int64_t metronome_render_offset_frames = 0;
     std::uint64_t metronome_pattern_origin_frame = 0;
+    double metronome_pattern_origin_position = 0.0;
     PlaybackTempo playback_tempo{};
     std::uint64_t listening_commit_raw_frame = 0;
     PlaybackTempo pending_playback_tempo{};

@@ -278,6 +278,7 @@ private:
     Gesture gesture_;
     qint64 extent() const;
     qint64 frameAt(int x, bool snap) const;
+    qint64 snapSeekFrame(qint64 frame) const;
     int xAt(qint64 frame) const;
     int rowAt(int y) const;
     int rootFor(int item) const;

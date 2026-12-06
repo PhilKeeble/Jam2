@@ -3232,6 +3232,10 @@ QJsonObject MainWindow::automationPerformanceSnapshot() const
             engine.transport_revision)},
         {QStringLiteral("transport_target_frame"), static_cast<qint64>(
             engine.transport_target_frame)},
+        {QStringLiteral("transport_source_frame"), static_cast<qint64>(engine.transport_source_frame)},
+        {QStringLiteral("metronome_pattern_origin_frame"), static_cast<qint64>(engine.metronome_pattern_origin_frame)},
+        {QStringLiteral("metronome_pattern_origin_position"), engine.metronome_pattern_origin_position},
+        {QStringLiteral("metronome_pattern_origin_valid"), engine.metronome_pattern_origin_valid},
         {QStringLiteral("transport_pending"), engine.transport_pending},
         {QStringLiteral("transport_commit_count"), static_cast<qint64>(
             engine.transport_commit_count)},

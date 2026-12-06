@@ -433,6 +433,15 @@ bool TrackRecordingWorkflow::seekPrepared(
     return submit(command);
 }
 
+bool TrackRecordingWorkflow::seekMetronome(std::uint64_t sourceFrame, std::uint64_t targetFrame) noexcept
+{
+    jam2::EngineCommand command;
+    command.type = jam2::EngineCommandType::ScheduleMetronomeSeek;
+    command.frame = targetFrame;
+    command.frame_end = sourceFrame;
+    return submit(command);
+}
+
 bool TrackRecordingWorkflow::beginRecordingMetronome(std::uint64_t countdownStart,
                                                      std::uint64_t start, std::uint64_t stop) noexcept
 {
@@ -1062,6 +1071,7 @@ bool TrackRecordingWorkflow::startTrackTakeAtSchedule(
         transport.type = jam2::EngineCommandType::ScheduleTransport;
         transport.transport_local_only = transportLocalOnly;
         transport.transport_action = jam2::EngineTransportAction::RecordStart;
+        transport.transport_source_frame = recording_plan_.looping() ? recording_plan_.firstFrame : 0;
         transport.transport_target_frame = target;
         transport.transport_musical_frame = targetMusicalFrame;
         transport.transport_countdown_start_frame = countdownStart;

@@ -4,6 +4,13 @@
 #include <QUuid>
 #include <cmath>
 
+bool TrackSeekController::applySourcePosition(quint64 source, quint64 target, const TrackSeekContext& c)
+{
+    if (!c.clock.engineAnchored) return true;
+    if (c.preparedFrames > 0) return workflow_.seekPrepared(source, target);
+    return !c.playbackRunning || workflow_.seekMetronome(source, target);
+}
+
 bool TrackSeekController::request(qint64 ms)
 {
     if (!context)
@@ -24,8 +31,7 @@ bool TrackSeekController::request(qint64 ms)
     const auto source = qMin(requested, limit - 1);
     if (!c.network || !c.shared)
     {
-        if (c.preparedFrames > 0 && c.clock.engineAnchored &&
-            !workflow_.seekPrepared(source, c.clock.rawCurrentFrame))
+        if (!applySourcePosition(source, c.clock.rawCurrentFrame, c))
             return false;
         workflow_.noteManualPreparedSeek(source, c.clock.rawCurrentFrame);
         if (log)
@@ -52,11 +58,8 @@ bool TrackSeekController::request(qint64 ms)
             send(message);
         return true;
     }
-    const qint64 barMs =
-        static_cast<qint64>(std::llround(c.clock.secondsPerBeat * 1000 * c.beatsPerBar * c.listeningSpeed));
-    if (barMs <= 0 || !c.clock.running)
+    if (!c.clock.running)
         return false;
-    ms = (ms / barMs) * barMs;
     if (!c.creator)
         return send &&
                send({{"type", "track.seek.request"}, {"source_ms", QString::number(ms)}, {"bank", c.bank}});
@@ -105,8 +108,7 @@ bool TrackSeekController::schedule(const QJsonObject& m, const TrackSeekContext&
     {
         if (c.playbackRunning)
             return false;
-        if (c.preparedFrames > 0 && c.clock.engineAnchored &&
-            !workflow_.seekPrepared(source, c.clock.rawCurrentFrame))
+        if (!applySourcePosition(source, c.clock.rawCurrentFrame, c))
             return false;
         workflow_.noteManualPreparedSeek(source, c.clock.rawCurrentFrame);
         lastId_ = id;
@@ -117,7 +119,7 @@ bool TrackSeekController::schedule(const QJsonObject& m, const TrackSeekContext&
         return false;
     const auto raw =
         jam2::transport_raw_frame_from_musical(c.clock.frameAtBeat(beat), c.clock.renderOffsetFrames);
-    if (raw <= c.clock.rawCurrentFrame || (c.preparedFrames > 0 && !workflow_.seekPrepared(source, raw)))
+    if (raw <= c.clock.rawCurrentFrame || !applySourcePosition(source, raw, c))
         return false;
     pending_ = {id, ms, beat, raw, source};
     lastId_ = id;

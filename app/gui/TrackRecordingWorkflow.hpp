@@ -121,6 +121,7 @@ public:
         SnapshotProvider snapshotProvider);
 
     bool seekPrepared(std::uint64_t sourceFrame, std::uint64_t targetFrame) noexcept;
+    bool seekMetronome(std::uint64_t sourceFrame, std::uint64_t targetFrame) noexcept;
     bool configureRecording(TrackRecordingPlan plan, int overdubLevelPpm = 720000) noexcept;
     bool beginRecordingMetronome(std::uint64_t countdownStart, std::uint64_t start, std::uint64_t stop = 0) noexcept;
     bool endRecordingMetronome() noexcept;

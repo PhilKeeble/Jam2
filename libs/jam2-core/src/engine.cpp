@@ -808,9 +808,8 @@ struct Engine::Impl {
             if (command.transport_action == EngineTransportAction::TrackRestart ||
                 command.transport_action == EngineTransportAction::TrackPlay ||
                 command.transport_action == EngineTransportAction::RecordStart) {
-                control->metronome_pattern_scheduled_origin_raw_frame.store(
-                    command.transport_target_frame,
-                    std::memory_order_release);
+                audio::schedule_metronome_pattern_origin(*control,
+                    command.transport_target_frame, command.transport_source_frame);
             }
             return true;
         }
@@ -951,8 +950,16 @@ struct Engine::Impl {
         case EngineCommandType::PreparedStop:
             track_take_recorder->overdub().end_monitor_at(command.frame);
             return queue_prepared({audio::PreparedTrackSource::CommandType::Stop, 0, command.frame, 0, 0, 1000000});
-        case EngineCommandType::PreparedSeek:
-            return queue_prepared({audio::PreparedTrackSource::CommandType::Seek, 0, command.frame, command.frame_end, 0, 1000000});
+        case EngineCommandType::PreparedSeek: {
+            if (!queue_prepared({audio::PreparedTrackSource::CommandType::Seek, 0, command.frame, command.frame_end, 0, 1000000})) return false;
+            audio::schedule_metronome_pattern_origin(*control,
+                command.frame != 0 ? command.frame : applied_frame, command.frame_end);
+            return true;
+        }
+        case EngineCommandType::ScheduleMetronomeSeek:
+            audio::schedule_metronome_pattern_origin(*control,
+                command.frame != 0 ? command.frame : applied_frame, command.frame_end);
+            return true;
         case EngineCommandType::PreparedSetLoop: {
             if (command.signed_value < 0 ||
                 (command.signed_value != 0 &&
@@ -1595,6 +1602,8 @@ EngineSnapshot Engine::snapshot() const noexcept
     result.metronome_render_offset_frames = control.metronome_render_offset_frames.load(std::memory_order_relaxed);
     result.metronome_pattern_origin_frame =
         control.metronome_pattern_origin_frame.load(std::memory_order_relaxed);
+    result.metronome_pattern_origin_position =
+        control.metronome_pattern_origin_position.load(std::memory_order_relaxed);
     result.playback_tempo = audio::playback_tempo_at(control, result.engine_frame);
     result.listening_commit_raw_frame = control.musical_rate_commit_raw_frame.load(std::memory_order_acquire);
     result.pending_playback_tempo = audio::pending_playback_tempo(control);

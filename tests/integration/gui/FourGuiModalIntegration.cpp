@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <initializer_list>
 #include <iostream>
 #include <optional>
@@ -2303,17 +2304,43 @@ int main(int argc, char* argv[])
                                 content.value("retained_take_count").toInt() == retainedTakes &&
                                 content.value("active_bank_lane_ids").toArray().contains(layerTrackId);
                         }, states, 30s)) return 1;
-                if(!invokeAndReceive(recorder,"park-timeline-marker","looper.playback-cursor","set-value",9000)) return 1;
+                if (!invokeAndReceive(recorder, "seek-snap-off", "looper.grid-lock", "set-checked", false) ||
+                    !invokeAndReceive(recorder, "park-unsnapped-marker", "looper.playback-cursor", "set-value", 9325)) return 1;
+                if (!waitForAll(coordinator, "unsnapped cursor retains its fractional beat on four peers",
+                        [](std::size_t, const QJsonObject& state) {
+                            return state.value("content").toObject().value("track_playhead_ms").toInteger() == 9325;
+                        }, states, 15s)) return 1;
+                if (!invokeAndReceive(recorder, "seek-snap-on", "looper.grid-lock", "set-checked", true) ||
+                    !invokeAndReceive(recorder,"park-timeline-marker","looper.playback-cursor","set-value",9325)) return 1;
                 if(!waitForAll(coordinator,"stopped marker is shared across empty timeline space",[](std::size_t,const QJsonObject& state) {
                     return state.value("content").toObject().value("track_playhead_ms").toInteger()==9000;
                 },states,15s)) return 1;
+                for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer) {
+                    const auto clickView = snapshotAll(coordinator.peer(peer), QStringLiteral("seek-phase-click-%1").arg(peer));
+                    if (!clickView.performance.value("metronome_enabled").toBool() &&
+                        !invokeAndReceive(coordinator.peer(peer), QStringLiteral("seek-phase-click-on-%1").arg(peer),
+                            "performance.metronome-toggle", "click")) return 1;
+                }
                 if(!invokeAndReceive(creator,"play-from-parked-marker","performance.track-toggle","click")) return 1;
                 if(!waitForAll(coordinator,"four engines play from the selected marker",[](std::size_t,const QJsonObject& state) {
                     const auto perf=state.value("performance").toObject();
                     const auto marker=state.value("content").toObject().value("track_playhead_ms").toInteger();
-                    return perf.value("global_transport_playing").toBool() && perf.value("prepared_source_playing").toBool() &&
+                    return perf.value("metronome_pattern_origin_valid").toBool() &&
+                        std::abs(perf.value("metronome_pattern_origin_frame").toDouble() -
+                            perf.value("metronome_pattern_origin_position").toDouble() - 432000.0) < 1.0 &&
+                        perf.value("global_transport_playing").toBool() && perf.value("prepared_source_playing").toBool() &&
                         perf.value("prepared_source_frame").toInteger()>=432000 && marker>=9000 && marker<13000;
                 },states,15s)) return 1;
+                if (!invokeAndReceive(recorder, "seek-while-playing-snapped-beat", "looper.playback-cursor", "set-value", 10825)) return 1;
+                if (!waitForAll(coordinator, "queued jam seek preserves the selected beat and its click phase on four peers",
+                        [](std::size_t, const QJsonObject& state) {
+                            const auto performance = state.value("performance").toObject();
+                            const auto marker = state.value("content").toObject().value("track_playhead_ms").toInteger();
+                            return performance.value("global_transport_playing").toBool() &&
+                                performance.value("prepared_source_frame").toInteger() >= 504000 && marker >= 10500 && marker < 13000 &&
+                                std::abs(performance.value("metronome_pattern_origin_frame").toDouble() -
+                                    performance.value("metronome_pattern_origin_position").toDouble() - 504000.0) < 1.0;
+                        }, states, 15s)) return 1;
                 if(!invokeAndReceive(creator,"stop-parked-playback","performance.track-toggle","click")) return 1;
                 if(!waitForAll(coordinator,"parked playback stops on all peers",[](std::size_t,const QJsonObject& state) {
                     return !state.value("performance").toObject().value("global_transport_playing").toBool();

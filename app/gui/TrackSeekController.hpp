@@ -48,4 +48,5 @@ private:
     TrackSeekPending pending_;
     QString lastId_;
     bool schedule(const QJsonObject&, const TrackSeekContext&);
+    bool applySourcePosition(quint64 source, quint64 target, const TrackSeekContext&);
 };

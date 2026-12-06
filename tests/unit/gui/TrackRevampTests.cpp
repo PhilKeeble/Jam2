@@ -859,6 +859,19 @@ void widgetActions()
     widget.onSeek = [&](qint64 f) { seek = f; };
     click(widget, widget.rulerGeometry().center());
     require(seek > 45000 && seek < 50000, "real ruler seeks");
+    const QPoint betweenBeats(widget.rulerGeometry().left() + widget.rulerGeometry().width() * 7 / 16,
+                              widget.rulerGeometry().center().y());
+    button(widget, "snap")->click();
+    click(widget, betweenBeats);
+    require(seek == 24000, "Snap floors an actual ruler click to the preceding beat rather than the nearest beat");
+    QString seekError;
+    require(widget.invokeGuiVirtualControl("looper.playback-cursor", "set-value", 875, seekError) && seek == 24000,
+            "the real cursor action follows the same preceding-beat snap as mouse seeking");
+    button(widget, "snap")->click();
+    click(widget, betweenBeats);
+    require(seek > 41000 && seek < 43000, "disabling Snap restores exact ruler placement");
+    require(widget.invokeGuiVirtualControl("looper.playback-cursor", "set-value", 875, seekError) && seek == 42000,
+            "unsnapped cursor actions retain their precise timeline position");
     seek=-1;
     click(widget,QPoint(widget.rulerGeometry().right()-30,widget.clipGeometry(1).center().y()));
     require(seek == -1,"blank lane selection leaves the playback marker unchanged");
@@ -2137,7 +2150,7 @@ void fourPeerSeek()
     {
         require(p->commands.size() == 1 && p->commands[0].type == jam2::EngineCommandType::PreparedSeek,
                 "one real engine seek per peer");
-        require(p->commands[0].frame_end == 48000 * 6, "jam destination quantized to selected bar");
+        require(p->commands[0].frame_end == 312000, "jam seek keeps the selected beat while committing at a shared bar boundary");
         require(p->seek.pending().targetBeat == targetBeat,
                 "same absolute musical boundary on all four peers");
         require(!p->seek.request(2000), "pending work bounded to one seek");
@@ -2176,6 +2189,24 @@ void fourPeerSeek()
     }
     Peer empty; empty.context.network=false;empty.context.playbackRunning=false;empty.context.clock.engineAnchored=false;empty.context.preparedFrames=0;empty.context.timelineFrames=480000;
     require(empty.seek.request(9000) && empty.workflow.currentAudiblePositionMs(empty.context.clock,0)==9000,"marker can be placed before local engine or WAV exists");
+    empty.context.clock.engineAnchored = true;
+    empty.context.playbackRunning = true;
+    require(empty.seek.request(1750) && empty.commands.back().type == jam2::EngineCommandType::ScheduleMetronomeSeek &&
+                empty.commands.back().frame_end == 84000,
+            "seeking a playing empty local timeline changes the click phase without an unusable WAV seek");
+    for (auto& peer : peers) {
+        peer->seek.reset(); peer->commands.clear();
+        peer->context.playbackRunning = peer->context.clock.running = true;
+        peer->context.clock.absoluteBeat = 5;
+        peer->context.clock.rawCurrentFrame = peer->context.clock.currentFrame = 125000;
+    }
+    require(peers[1]->seek.request(6750) && peers[0]->seek.receive(request),
+            "a shared empty timeline accepts a fractional-beat seek at the coordinator");
+    for (std::size_t i = 1; i < 4; ++i) require(peers[i]->seek.receive(commit), "each silent peer schedules the same seek");
+    for (const auto& peer : peers) require(peer->commands.size() == 1 &&
+                peer->commands.front().type == jam2::EngineCommandType::ScheduleMetronomeSeek &&
+                peer->commands.front().frame_end == 324000,
+            "exactly four silent peers schedule the selected source beat without loading or seeking a WAV");
     Peer tooClose;
     tooClose.context.creator = true;
     tooClose.context.clock.absoluteBeat = 7;

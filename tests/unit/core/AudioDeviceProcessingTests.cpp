@@ -1398,6 +1398,48 @@ void testEngineLocalCancellationPreservesClockReset()
     }
 }
 
+void testMetronomeSeekPhase()
+{
+    for (const int rate : {500000, 1000000, 1500000}) {
+        for (const std::int64_t offset : {-80, 0, 80}) {
+            jam2::audio::StreamControl sought, reference;
+            configureMetronome(sought); configureMetronome(reference);
+            sought.metronome_render_offset_frames.store(offset);
+            sought.musical_rate_ppm.store(rate);
+            constexpr std::uint64_t target = 1000;
+            constexpr std::uint64_t sourcePosition = 132000; // Bar 2, beat 2, halfway to beat 3.
+            const auto sourceFrame = static_cast<std::uint64_t>(sourcePosition * 1000000ULL / rate);
+            jam2::audio::schedule_metronome_pattern_origin(sought, target, sourceFrame);
+            for (const std::uint64_t elapsed : {0ULL, 12000ULL, 60000ULL}) {
+                const auto rawElapsed = elapsed * 1000000ULL / rate;
+                std::array<std::int32_t, 128> actual{}, expected{}, stem{};
+                std::uint64_t actualBeat = 0, expectedBeat = 0;
+                processing::mix_metronome_click(&sought, 48000, target + rawElapsed, actualBeat, actual, stem);
+                processing::mix_metronome_click(&reference, 48000, sourcePosition + elapsed, expectedBeat, expected, {});
+                expect(actual == expected && actual == stem && actualBeat == expectedBeat,
+                    "seeking preserves fractional-beat silence, the next normal click and the next bar accent across listening rates and render offsets");
+            }
+            expect(sought.metronome_epoch_sample_time.load() == 0,
+                "source-relative click phase never resets the shared network epoch");
+            jam2::audio::reset_metronome_pattern_origin(sought);
+            expect(!sought.metronome_pattern_origin_valid.load() &&
+                    sought.metronome_pattern_scheduled_origin_raw_frame.load() == 0 &&
+                    sought.metronome_pattern_scheduled_source_frame.load() == 0,
+                "cancelling the click origin clears its pending source position");
+        }
+    }
+    jam2::audio::StreamControl control;
+    configureMetronome(control);
+    jam2::audio::schedule_metronome_pattern_origin(control, 64, 24000);
+    std::array<std::int32_t, 128> output{}, expected{}, stem{};
+    std::uint64_t beat = 0, referenceBeat = 0;
+    processing::mix_metronome_click(&control, 48000, 32, beat, output, stem);
+    jam2::audio::StreamControl reference; configureMetronome(reference);
+    processing::mix_metronome_click(&reference, 48000, 24000, referenceBeat, expected, {});
+    expect(std::equal(output.begin() + 32, output.end(), expected.begin()),
+        "a seek within an audio callback switches directly to the destination beat's tone instead of a downbeat");
+}
+
 void testRecordingMetronomePriority()
 {
     for (const bool global : {false, true})
@@ -1527,6 +1569,27 @@ void testHeadlessUsesSharedPipeline()
     expect(engine.submit(click) && waitClick([](const auto& state) {
         return !state.recording_metronome.enabled && !state.recording_metronome.recording && state.metronome_enabled;
     }), "a late live-toggle command cannot reactivate a completed recording override");
+    jam2::EngineCommand transport;
+    transport.type = jam2::EngineCommandType::ScheduleTransport;
+    transport.transport_action = jam2::EngineTransportAction::TrackRestart;
+    transport.transport_target_frame = engine.snapshot().engine_frame + 4800;
+    transport.transport_musical_frame = transport.transport_target_frame;
+    transport.transport_countdown_start_frame = transport.transport_target_frame;
+    transport.transport_source_frame = 36000;
+    expect(engine.submit(transport) && waitClick([&](const auto& state) {
+        return state.metronome_pattern_origin_valid &&
+            state.metronome_pattern_origin_frame == transport.transport_target_frame &&
+            state.metronome_pattern_origin_position == static_cast<double>(transport.transport_target_frame) - 36000;
+    }), "the real engine starts the click at the requested fractional source beat without moving the network grid");
+    jam2::EngineCommand seek;
+    seek.type = jam2::EngineCommandType::ScheduleMetronomeSeek;
+    seek.frame = engine.snapshot().engine_frame + 4800;
+    seek.frame_end = 84000;
+    expect(engine.submit(seek) && waitClick([&](const auto& state) {
+        return state.metronome_pattern_origin_frame == seek.frame &&
+            state.metronome_pattern_origin_position == static_cast<double>(seek.frame) - 84000 &&
+            state.metronome_epoch_frame == 0;
+    }), "the real engine seeks the click on an empty timeline without changing the shared epoch");
     const jam2::NetworkCaptureAttachment attachment = engine.attachNetworkCapture();
     const auto attachDeadline = std::chrono::steady_clock::now() +
         std::chrono::seconds(30);
@@ -1649,6 +1712,7 @@ int main()
     testEngineLocalCancellationPreservesClockReset();
     testInjectedInput();
     testMetronomeOutput();
+    testMetronomeSeekPhase();
     testRecordingMetronomePriority();
     testHeadlessUsesSharedPipeline();
     if (failures != 0) {
