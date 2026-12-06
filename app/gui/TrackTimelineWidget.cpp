@@ -2002,8 +2002,8 @@ void TrackTimelineWidget::drawPinnedHeader(QPainter& p)
         p.restore();
     }
     p.drawText(QRect(18, rulerGeometry().top(), header - 30, rulerGeometry().height()), Qt::AlignVCenter,
-               queuedMs_ >= 0 ? QStringLiteral("SEEK QUEUED · BEAT %1").arg(queuedBeat_)
-                              : QStringLiteral("BARS / BEATS · click to seek"));
+               queuedMs_ >= 0 ? QStringLiteral("SEEK QUEUED")
+                              : QStringLiteral("BARS \u00b7 click to seek"));
     if (loop_.valid())
     {
         const QRect r(xAt(loop_.start), loopGeometry().top() + 2, qMax(2, xAt(loop_.end) - xAt(loop_.start)),
@@ -2034,13 +2034,14 @@ void TrackTimelineWidget::drawPinnedHeader(QPainter& p)
     for (int beat = 0; beat < 4096 && beat * beatFrames < extent(); ++beat)
     {
         const int x = xAt(static_cast<qint64>(std::llround(beat * beatFrames)));
-        if (x - previousGridX < 5)
-            continue;
         const bool bar = beat % beats_ == 0;
+        if (!bar && x - previousGridX < 5)
+            continue;
         p.setPen(theme::withAlpha(bar ? theme::gridBar : theme::gridBeat, bar ? 95 : 35));
         p.drawLine(x, rulerGeometry().top(), x, rulerGeometry().bottom());
-        const auto label = bar ? QString::number(beat / beats_ + 1)
-                               : QStringLiteral("%1.%2").arg(beat / beats_ + 1).arg(beat % beats_ + 1);
+        previousGridX = x;
+        if (!bar) continue;
+        const auto label = QString::number(beat / beats_ + 1);
         const int labelWidth = p.fontMetrics().horizontalAdvance(label);
         if (x - labelWidth / 2 > previousLabelRight + 8)
         {
@@ -2049,7 +2050,6 @@ void TrackTimelineWidget::drawPinnedHeader(QPainter& p)
                        Qt::AlignCenter, label);
             previousLabelRight = x + labelWidth / 2;
         }
-        previousGridX = x;
     }
     if (const auto marker = playheadGeometry(); marker.isValid())
     {

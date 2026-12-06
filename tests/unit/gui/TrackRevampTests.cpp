@@ -1604,6 +1604,44 @@ void scopedWavRemoval()
     require(collapsedRemove.isNull() && collapsedLayer.isNull(), "collapsing the list cleans up all row trash buttons without orphan widgets");
 }
 
+void barOnlyRuler()
+{
+    constexpr qint64 beatFrames = 24000;
+    constexpr qint64 eightBars = 32 * beatFrames;
+    LooperLane lane; lane.id = "ruler-recording"; lane.name = "Recording";
+    TrackTimelineWidget widget;
+    widget.resize(1800, 600);
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, eightBars, 120, 1, true);
+    widget.setPlaybackMarkers(-1, -1, -1);
+    widget.show(); QApplication::processEvents();
+    qint64 sought = -1;
+    widget.onSeek = [&](qint64 frame) { sought = frame; };
+    const auto ruler = widget.rulerGeometry();
+    click(widget, QPoint(ruler.left() + qRound(42000.0 / eightBars * ruler.width()), ruler.center().y()));
+    require(sought == beatFrames, "bar-only ruler retains preceding-beat snapping and real mouse seeking");
+    TrackRecordingPlan plan;
+    for (const qint64 frames : {eightBars, eightBars + beatFrames, 48 * beatFrames}) {
+        widget.setRecordingPreview(TrackTimelineWidget::capturePreview(lane.id, plan, frames, 700000, true));
+        const auto image = widget.grab().toImage();
+        const auto labels = widget.rulerGeometry();
+        const auto hasText = [&](int x) {
+            const QRect sample(x - 10, labels.top() + 17, 21, 16);
+            for (int y = sample.top(); y <= sample.bottom(); ++y)
+                for (int column = sample.left(); column <= sample.right(); ++column) {
+                    const auto color = image.pixelColor(column, y);
+                    if (color.red() > 150 && color.green() > 150 && color.blue() > 150) return true;
+                }
+            return false;
+        };
+        for (int beat = 0; beat * beatFrames < frames; ++beat) {
+            const int x = labels.left() + qRound(beat * beatFrames / static_cast<double>(frames) * labels.width());
+            require(hasText(x) == (beat % 4 == 0),
+                    "rendered ruler labels only bar boundaries as live recording expands past eight bars");
+        }
+    }
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-bar-only-ruler.png"));
+}
+
 void trimWaveformStability()
 {
     LooperProject project;
@@ -2446,6 +2484,7 @@ int main(int argc, char** argv)
         recordingAndComp();
         recordingModes();
         continuousRecording();
+        barOnlyRuler();
         trimWaveformStability();
         trackInteractionUpdates();
         widgetPresentation();
