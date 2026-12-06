@@ -2437,9 +2437,17 @@ int main(int argc, char* argv[])
                                 content.value("file_tasks_active").toInt() == 0 &&
                                 !content.value("prepared_mix_worker_running").toBool();
                         }, states, 30s)) return 1;
-                for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
-                    if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("listening-clear-loop-%1").arg(peer),
-                            "looper.loop.clear", "click")) return 1;
+                for (const auto [ms, control] : {std::pair{2000, "looper.loop.start"}, std::pair{4000, "looper.loop.end"}}) {
+                    if (!invokeAndReceive(recorder, QStringLiteral("seek-loop-marker-%1").arg(ms),
+                            "looper.playback-cursor", "set-value", ms)) return 1;
+                    if (!waitForAll(coordinator, "seek-loop marker is shared before setting boundary",
+                            [=](std::size_t, const QJsonObject& state) {
+                                return state.value("content").toObject().value("track_playhead_ms").toInteger() == ms;
+                            }, states, 15s)) return 1;
+                    for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
+                        if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("seek-loop-boundary-%1-%2").arg(ms).arg(peer),
+                                control, "click")) return 1;
+                }
                 if (!invokeAndReceive(recorder, "seek-snap-off", "looper.grid-lock", "set-checked", false) ||
                     !invokeAndReceive(recorder, "park-unsnapped-marker", "looper.playback-cursor", "set-value", 9325)) return 1;
                 if (!waitForAll(coordinator, "unsnapped cursor retains its fractional beat on four peers",
@@ -2476,6 +2484,20 @@ int main(int argc, char* argv[])
                                 performance.value("prepared_source_frame").toInteger() >= 504000 && marker >= 10500 && marker < 13000 &&
                                 std::abs(performance.value("metronome_pattern_origin_frame").toDouble() -
                                     performance.value("metronome_pattern_origin_position").toDouble() - 504000.0) < 1.0;
+                        }, states, 15s)) return 1;
+                if (!invokeAndReceive(recorder, "loop-reentry-snap-off", "looper.grid-lock", "set-checked", false) ||
+                    !invokeAndReceive(recorder, "seek-before-active-loop", "looper.playback-cursor", "set-value", 1000)) return 1;
+                if (!waitForAll(coordinator, "seeking before the active loop plays into it and resumes looping on all four peers",
+                        [](std::size_t, const QJsonObject& state) {
+                            const auto performance = state.value("performance").toObject();
+                            const auto marker = state.value("content").toObject().value("track_playhead_ms").toInteger();
+                            return performance.value("global_transport_playing").toBool() &&
+                                performance.value("prepared_source_frame").toInteger() >= 96000 &&
+                                performance.value("prepared_source_frame").toInteger() < 192000 && marker >= 2000 && marker < 4000 &&
+                                performance.value("metronome_pattern_source_frame").toInteger() >= 96000 &&
+                                performance.value("metronome_pattern_source_frame").toInteger() < 192000 &&
+                                std::abs(performance.value("metronome_pattern_origin_frame").toDouble() -
+                                    performance.value("metronome_pattern_origin_position").toDouble() - 48000.0) < 1.0;
                         }, states, 15s)) return 1;
                 if(!invokeAndReceive(creator,"stop-parked-playback","performance.track-toggle","click")) return 1;
                 if(!waitForAll(coordinator,"parked playback stops on all peers",[](std::size_t,const QJsonObject& state) {

@@ -53,6 +53,7 @@ public:
         bool loopEnabled = true;
         double loopStartSourceSeconds = -1.0;
         double loopEndSourceSeconds = -1.0;
+        double timelineSourceSeconds = 0.0;
         int bank = 0;
         QString localToken;
         QSet<QString> peers;

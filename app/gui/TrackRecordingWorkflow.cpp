@@ -1,6 +1,7 @@
 #include "TrackRecordingWorkflow.hpp"
 
 #include "transport_timing.hpp"
+#include "playback_loop.hpp"
 
 #include <QDir>
 #include <QUuid>
@@ -503,10 +504,12 @@ QString TrackRecordingWorkflow::newTakeOutputPath(const QString& requested)
 bool TrackRecordingWorkflow::setPreparedLoop(
     bool enabled,
     std::uint64_t startFrame,
-    std::uint64_t endFrame) noexcept
+    std::uint64_t endFrame,
+    std::uint64_t timelineEndFrame) noexcept
 {
     jam2::EngineCommand command;
     command.type = jam2::EngineCommandType::PreparedSetLoop;
+    command.prepared_timeline_end_frame = timelineEndFrame;
     command.frame_end = enabled ? startFrame : 0ULL;
     command.signed_value = enabled && endFrame > startFrame
         ? static_cast<std::int64_t>(endFrame)
@@ -715,23 +718,24 @@ qint64 TrackRecordingWorkflow::currentAudiblePositionMs(
         // A mix reload may still report zero during the scheduled-start wait.
         // Keep the cursor at its selected source until the transport advances.
         auto source = manual_seek_source_;
+        std::uint64_t elapsed = 0;
         const bool playing = prepared_playing_ || global_transport_playing_;
         if (playing && enginePosition.engineAnchored && enginePosition.rawCurrentFrame >= manual_seek_engine_) {
-            source += enginePosition.rawCurrentFrame - manual_seek_engine_;
+            elapsed = enginePosition.rawCurrentFrame - manual_seek_engine_;
         }
-        qint64 ms = static_cast<qint64>(source * 1000 / prepared_sample_rate_);
-        const auto end = loopEndMs > loopStartMs ? loopEndMs : durationMs;
-        const auto start = loopEndMs > loopStartMs ? loopStartMs : 0;
-        if (playing && end > start && ms >= end) ms = start + (ms - start) % (end - start);
-        return ms;
+        const auto frames = [&](qint64 ms) { return static_cast<std::uint64_t>(qMax<qint64>(0, ms)) * prepared_sample_rate_ / 1000; };
+        if (playing) source = jam2::advance_looped_source(source, elapsed,
+            loopEndMs > loopStartMs ? frames(loopStartMs) : 0,
+            frames(loopEndMs > loopStartMs ? loopEndMs : durationMs), frames(durationMs));
+        return static_cast<qint64>(source * 1000 / prepared_sample_rate_);
     }
     if (global_transport_playing_ && !prepared_playing_) {
         // The transport owns time even in an empty section or a silent tail.
         auto ms = currentTransportPositionMs(enginePosition, durationMs);
         const auto end = loopEndMs > loopStartMs ? loopEndMs : durationMs;
         const auto start = loopEndMs > loopStartMs ? loopStartMs : 0;
-        if (end > start && ms >= end) ms = start + (ms - start) % (end - start);
-        return ms;
+        return static_cast<qint64>(jam2::advance_looped_source(0, static_cast<std::uint64_t>(qMax<qint64>(0, ms)),
+            qMax<qint64>(0, start), qMax<qint64>(0, end), qMax<qint64>(0, durationMs)));
     }
     qint64 sourceFrame = prepared_source_frame_;
     if (prepared_playing_ && enginePosition.engineAnchored &&

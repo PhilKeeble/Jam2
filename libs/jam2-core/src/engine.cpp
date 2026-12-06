@@ -430,7 +430,8 @@ PreparedLoadResult load_prepared_track(
     int* staged_slot = nullptr,
     bool loop_enabled = true,
     std::uint64_t loop_start = 0,
-    std::uint64_t loop_end = 0)
+    std::uint64_t loop_end = 0,
+    std::uint64_t timeline_end = 0)
 {
     const wav::InspectResult inspected = wav::inspect_pcm16_file(path);
     if (!inspected) {
@@ -513,7 +514,7 @@ PreparedLoadResult load_prepared_track(
             target_frame,
             loop_enabled ? loop_start : 0,
             loop_enabled ? (loop_end > 0 ? loop_end : inspected.info.frames) : 0,
-            1000000,
+            1000000, 0, 0, 0, timeline_end,
         },
         {
             audio::PreparedTrackSource::CommandType::Play,
@@ -856,7 +857,7 @@ struct Engine::Impl {
                     {audio::PreparedTrackSource::CommandType::SetLoop, 0, command.frame,
                         command.prepared_loop_enabled ? command.prepared_loop_start_frame : 0,
                         command.prepared_loop_enabled ? (command.prepared_loop_end_frame > 0 ? command.prepared_loop_end_frame : staged_listening_frames) : 0,
-                        1000000, 0, 1},
+                        1000000, 0, 1, 0, command.prepared_timeline_end_frame},
                 }};
                 if (!prepared_source->enqueueBatch(batch)) { error = "listening swap queue is full"; return false; }
                 staged_listening_slot = -1;
@@ -919,7 +920,8 @@ struct Engine::Impl {
                 nullptr,
                 command.prepared_loop_enabled,
                 command.prepared_loop_start_frame,
-                command.prepared_loop_end_frame);
+                command.prepared_loop_end_frame,
+                command.prepared_timeline_end_frame);
             if (!result.ok) {
                 error = result.error;
                 return false;
@@ -973,7 +975,7 @@ struct Engine::Impl {
                 command.frame,
                 command.frame_end,
                 static_cast<std::uint64_t>(command.signed_value),
-                1000000});
+                1000000, 0, 0, 0, command.prepared_timeline_end_frame});
         }
         case EngineCommandType::PreparedSetLevel:
             return queue_prepared({audio::PreparedTrackSource::CommandType::SetLevel, 0, command.frame, 0, 0, clamp_gain(command.value)});

@@ -19,14 +19,14 @@ public:
     static constexpr std::size_t kListeningCommandCapacity = 8;
     static constexpr std::size_t kPlaybackSpanCapacity = kCommandCapacity + kListeningCommandCapacity + 1;
     struct PlaybackSpan {
-        std::uint64_t frame = 0, sourceFrame = 0, loopStart = 0, loopEnd = 0;
+        std::uint64_t frame = 0, sourceFrame = 0, loopStart = 0, loopEnd = 0, timelineEnd = 0;
         std::size_t frames = 0;
         bool playing = false;
         std::uint64_t sourceAt(std::uint64_t rawFrame) const noexcept;
     };
     enum class SlotState : std::uint8_t { Free, Loading, Ready, Active, Retired, Reclaiming };
     enum class CommandType : std::uint8_t { Swap, Clear, Play, Stop, Seek, NudgeSource, SetLoop, SetLevel };
-    struct Command { CommandType type{}; std::uint32_t slot = 0; std::uint64_t targetFrame = 0; std::uint64_t sourceFrame = 0; std::uint64_t loopEndFrame = 0; std::int32_t levelPpm = 1000000; std::uint64_t generation = 0; std::uint64_t listeningGeneration = 0; std::uint64_t listeningCookie = 0; };
+    struct Command { CommandType type{}; std::uint32_t slot = 0; std::uint64_t targetFrame = 0; std::uint64_t sourceFrame = 0; std::uint64_t loopEndFrame = 0; std::int32_t levelPpm = 1000000; std::uint64_t generation = 0; std::uint64_t listeningGeneration = 0; std::uint64_t listeningCookie = 0; std::uint64_t timelineEndFrame = 0; };
     explicit PreparedTrackSource(std::size_t maxFrames);
     int claimLoadingSlot();
     bool publishReady(int slot, std::uint64_t frames, int sampleRate);
@@ -84,6 +84,7 @@ private:
     std::size_t spanCallbackFrames_ = 0, playbackSpanCount_ = 0;
     std::atomic<std::uint64_t> spanOverflows_{0}, spanHighWater_{0};
     int active_ = -1; bool playing_ = false; std::uint64_t sourcePos_ = 0, loopStart_ = 0, loopEnd_ = 0; std::int32_t levelPpm_ = 1000000;
+    std::uint64_t timelineEnd_ = 0;
     std::atomic<std::uint64_t> sourceFrame_{0}, underruns_{0}, scheduledStartFrame_{0}, actualStartFrame_{0};
     std::atomic<bool> playingAtomic_{false};
 };

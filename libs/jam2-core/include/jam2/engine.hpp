@@ -192,6 +192,7 @@ struct EngineCommand {
     bool prepared_loop_enabled = true;
     std::uint64_t prepared_loop_start_frame = 0;
     std::uint64_t prepared_loop_end_frame = 0;
+    std::uint64_t prepared_timeline_end_frame = 0;
     std::array<char, kEngineCommandTextBytes> text{};
     std::array<char, kEngineCommandIdBytes> id{};
 };

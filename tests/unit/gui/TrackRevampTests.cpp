@@ -969,6 +969,8 @@ void widgetActions()
     mouse(widget, QEvent::MouseButtonRelease, {lr.left() + lr.width() * 3 / 4, lr.center().y()});
     require(loop.start > 22000 && loop.start < 26000 && loop.end > 70000 && loop.end < 74000,
             "real loop strip creates range");
+    require(widget.invokeGuiVirtualControl("looper.playback-cursor", "set-value", 1750, seekError) && seek == 84000,
+            "ruler seeking after an active loop keeps the exact chosen destination");
     button(widget, "split")->click();
     const auto cg = widget.clipGeometry(0);
     click(widget, cg.center());
@@ -2440,6 +2442,18 @@ void emptyTimelinePlayback()
     require(workflow.currentAudiblePositionMs(position, 10000) == 1000 &&
                 workflow.currentAudiblePositionMs(position, 10000, 2000, 6000) == 3000,
             "silent playback wraps at section end or explicit loop range");
+    workflow.noteManualPreparedSeek(8 * 48000, position.rawCurrentFrame);
+    require(workflow.currentAudiblePositionMs(position, 10000, 2000, 6000) == 8000,
+            "seeking beyond loop OUT keeps the playhead at the selected position");
+    position.rawCurrentFrame += 72000;
+    require(workflow.currentAudiblePositionMs(position, 10000, 2000, 6000) == 9500,
+            "playhead continues after the loop without folding into it");
+    position.rawCurrentFrame += 72000;
+    require(workflow.currentAudiblePositionMs(position, 10000, 2000, 6000) == 1000,
+            "after the timeline tail the playhead returns to the beginning");
+    position.rawCurrentFrame += 6 * 48000;
+    require(workflow.currentAudiblePositionMs(position, 10000, 2000, 6000) == 3000,
+            "playhead starts looping once it plays into the passage again");
     snapshot.transport_action = jam2::EngineTransportAction::TrackStop;
     snapshot.transport_revision = 2;
     snapshot.transport_commit_count = 2;

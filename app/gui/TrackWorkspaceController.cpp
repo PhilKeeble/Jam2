@@ -93,7 +93,7 @@ bool TrackWorkspaceController::updateSectionPlaybackTiming(int bankIndex, int sa
     track.acceptedBpm = looperProject.resolvedTiming(bankIndex).bpm;
     if (preparedMixLifecycle.active().path.isEmpty()) return true;
     const auto loop = trackController.effectiveLoop(sampleRate, frames);
-    return recordingWorkflow.setPreparedLoop(loop.enabled, loop.startFrame, loop.endFrame);
+    return recordingWorkflow.setPreparedLoop(loop.enabled, loop.startFrame, loop.endFrame, frames);
 }
 
 void TrackWorkspaceController::cancelPendingTrackPlayback() noexcept

@@ -61,6 +61,7 @@ void MainWindow::initializeListeningTools()
             ? static_cast<double>(state.engine.prepared_source_frame) * renderedSpeed / std::max(1, sampleRate)
             : trackRecordingWorkflow_.currentTransportPositionMs(state.position, track.durationMs) / 1000.0;
         state.loopEnabled = track.loopEnabled;
+        state.timelineSourceSeconds = static_cast<double>(bankExactOutputFrames(state.bank, sampleRate)) / std::max(1, sampleRate);
         state.loopStartSourceSeconds = track.loopStartSeconds >= 0.0 ? track.loopStartSeconds * renderedSpeed : -1.0;
         state.loopEndSourceSeconds = track.loopEndSeconds >= 0.0 ? track.loopEndSeconds * renderedSpeed
             : static_cast<double>(bankExactOutputFrames(state.bank, sampleRate)) / std::max(1, sampleRate);

@@ -133,7 +133,8 @@ public:
     bool setPreparedLoop(
         bool enabled,
         std::uint64_t startFrame = 0,
-        std::uint64_t endFrame = 0) noexcept;
+        std::uint64_t endFrame = 0,
+        std::uint64_t timelineEndFrame = 0) noexcept;
     bool restartPrepared(
         const PlaybackGrid::Position& position,
         bool localOnly = false,

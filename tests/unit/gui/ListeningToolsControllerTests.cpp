@@ -218,11 +218,13 @@ void testStagedLoadAndRollback() {
         "cancelled scheduled changes discard the staged file and retain the old playback state");
 }
 void testLoopPassageAcrossSpeedChange() {
+    for (const double sourceSeconds : {1.8, 3.25}) {
     Harness h;
     h.state.hasSources = h.state.playing = true;
-    h.state.sourceSeconds = 1.8;
+    h.state.sourceSeconds = sourceSeconds;
     h.state.loopStartSourceSeconds = 1.0;
     h.state.loopEndSourceSeconds = 2.0;
+    h.state.timelineSourceSeconds = 5.0;
     ListeningToolsSettings settings;
     settings.speedPpm = 500000;
     h.controller.edit(settings, true);
@@ -237,9 +239,13 @@ void testLoopPassageAcrossSpeedChange() {
     event.cookie = h.commands.back().cookie;
     h.controller.engineEvent(event);
     const auto& commit = h.commands.back();
+    const double atCommit = sourceSeconds + static_cast<double>(commit.frame - h.state.position.currentFrame) / 48000;
+    const double expectedSource = sourceSeconds < 2.0 ? 1.0 + std::fmod(atCommit - 1.0, 1.0) : atCommit;
     require(commit.prepared_loop_enabled && commit.prepared_loop_start_frame == 96000 &&
-        commit.prepared_loop_end_frame == 192000 && std::abs(static_cast<double>(commit.frame_end) - 172800.0) <= 1.0,
-        "speed transition keeps the audible passage while rescaling custom loop bounds");
+        commit.prepared_loop_end_frame == 192000 && commit.prepared_timeline_end_frame == 480000 &&
+        std::abs(static_cast<double>(commit.frame_end) - expectedSource * 96000.0) <= 1.0,
+        "speed transition preserves positions inside or after the loop while rescaling passage and whole timeline bounds");
+    }
 }
 void testValidationAndDialog() {
     QString error;

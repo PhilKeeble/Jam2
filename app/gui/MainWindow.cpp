@@ -3853,7 +3853,10 @@ void MainWindow::submitEngineToggle(
 
 void MainWindow::setPreparedTrackLoop(bool enabled, std::uint64_t startFrame, std::uint64_t endFrame)
 {
-    if (!trackRecordingWorkflow_.setPreparedLoop(enabled, startFrame, endFrame)) {
+    const auto timelineEnd = static_cast<std::uint64_t>(std::llround(
+        bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()) /
+        qBound(0.1, preparedMixLifecycle_.active().listeningSpeed, 2.0)));
+    if (!trackRecordingWorkflow_.setPreparedLoop(enabled, startFrame, endFrame, timelineEnd)) {
         appendLog(QStringLiteral("engine command queue unavailable: prepared track loop"));
     }
 }
@@ -11174,6 +11177,9 @@ void MainWindow::loadPreparedMixIntoEngine(
     load.prepared_loop_enabled = loop.enabled;
     load.prepared_loop_start_frame = static_cast<std::uint64_t>(loop.startFrame);
     load.prepared_loop_end_frame = static_cast<std::uint64_t>(loop.endFrame);
+    load.prepared_timeline_end_frame = static_cast<std::uint64_t>(std::llround(
+        bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()) /
+        qBound(0.1, preparedMixLifecycle_.active().listeningSpeed, 2.0)));
     if (!jam2::engine_command_set_text(
             load,
             QDir::toNativeSeparators(

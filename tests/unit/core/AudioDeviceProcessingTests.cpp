@@ -858,6 +858,50 @@ void testCancelledPreparedSwapsReleaseEveryReadySlot()
     }
 }
 
+void testSeekingOutsideLoopPassage()
+{
+    using Source = jam2::audio::PreparedTrackSource;
+    using Command = Source::Command;
+    using Type = Source::CommandType;
+    Source source(10);
+    const int slot = source.claimLoadingSlot();
+    for (int i = 0; i < 10; ++i) source.loadingData(slot)[i] = static_cast<std::int16_t>(i + 1);
+    expect(source.publishReady(slot, 10, 48000), "publish full timeline with a shorter selected loop");
+    Command loop{Type::SetLoop, 0, 0, 2, 6}; loop.timelineEndFrame = 12;
+    const std::array initial{Command{Type::Swap, static_cast<std::uint32_t>(slot)}, loop,
+        Command{Type::Seek, 0, 0, 8}, Command{Type::Play}};
+    expect(source.enqueueBatch(initial), "seek beyond loop before Play");
+    std::array<std::int32_t, 12> output{};
+    source.mix(output.data(), output.size(), 0);
+    const std::array<int, 12> expected{9, 10, 0, 0, 1, 2, 3, 4, 5, 6, 3, 4};
+    const std::array<std::uint64_t, 12> positions{8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 2, 3};
+    const auto spans = source.playbackSpans(0, output.size());
+    expect(spans.size() == 1 && source.playing() && source.sourceFrame() == 4, "outside seek plays tail then re-enters selected loop");
+    for (std::size_t i = 0; i < output.size(); ++i) {
+        expect(output[i] == expected[i] * 65536, "outside loop seek retains exact WAV position and silent timeline tail");
+        expect(spans.size() == 1 && spans[0].sourceAt(i) == positions[i], "metronome follows the same tail, timeline return, and loop entry");
+    }
+    expect(source.enqueue({Type::Seek, 0, 12, 6}), "seek exactly at loop OUT while playing");
+    std::array<std::int32_t, 2> edge{};
+    source.mix(edge.data(), edge.size(), 12);
+    expect(edge[0] == 7 * 65536 && edge[1] == 8 * 65536, "loop OUT itself is outside the passage and does not jump into it");
+    expect(source.enqueue({Type::Seek, 0, 14, 1}), "seek before loop IN while playing");
+    std::array<std::int32_t, 7> before{};
+    source.mix(before.data(), before.size(), 14);
+    const std::array<int, 7> expectedBefore{2, 3, 4, 5, 6, 3, 4};
+    for (std::size_t i = 0; i < before.size(); ++i)
+        expect(before[i] == expectedBefore[i] * 65536, "seek before passage plays into it and then loops normally");
+    expect(source.enqueue({Type::Seek, 0, 21, 9}), "queue outside seek for cancellation");
+    source.cancelScheduled();
+    edge.fill(0);
+    source.mix(edge.data(), edge.size(), 21);
+    expect(edge[0] == 5 * 65536 && edge[1] == 6 * 65536, "cancelled seek preserves current loop playback");
+    expect(source.enqueue({Type::Stop, 0, 23}) && source.enqueue({Type::Seek, 0, 23, 8}), "park outside loop after stopping");
+    edge.fill(0); source.mix(edge.data(), edge.size(), 23);
+    expect(!source.playing() && source.sourceFrame() == 8 && edge[0] == 0 && edge[1] == 0,
+        "stopped outside marker remains at the selected frame without restarting audio");
+}
+
 void testSectionTailAndEpochReset()
 {
     jam2::audio::PreparedTrackSource source(8);
@@ -1785,6 +1829,7 @@ int main()
     testPreparedSourceMixing();
     testCancelledPreparedSwapsReleaseEveryReadySlot();
     testSectionTailAndEpochReset();
+    testSeekingOutsideLoopPassage();
     testListeningTempoAndSpecificCancellation();
     testListeningSwapSurvivesTransportStop();
     testEngineLocalCancellationPreservesClockReset();

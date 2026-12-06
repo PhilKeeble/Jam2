@@ -1,4 +1,5 @@
 #include "prepared_track_source.hpp"
+#include "playback_loop.hpp"
 #include <algorithm>
 #include <limits>
 namespace jam2::audio {
@@ -72,9 +73,7 @@ void PreparedTrackSource::cancelListeningScheduled() noexcept
 std::uint64_t PreparedTrackSource::PlaybackSpan::sourceAt(std::uint64_t rawFrame) const noexcept
 {
     const auto elapsed = rawFrame >= frame ? rawFrame - frame : 0;
-    if (loopEnd > loopStart && sourceFrame < loopEnd && elapsed >= loopEnd - sourceFrame)
-        return loopStart + (elapsed - (loopEnd - sourceFrame)) % (loopEnd - loopStart);
-    return sourceFrame + std::min(elapsed, (std::numeric_limits<std::uint64_t>::max)() - sourceFrame);
+    return advance_looped_source(sourceFrame, elapsed, loopStart, loopEnd, timelineEnd);
 }
 
 int PreparedTrackSource::mix(
@@ -91,6 +90,7 @@ int PreparedTrackSource::mix(
     std::size_t cursor = 0;
     while (cursor < frames) {
         const std::uint64_t currentFrame = callbackFrame + static_cast<std::uint64_t>(cursor);
+        std::uint64_t lateSwapFrames = 0;
         const auto consumeDue = [&](auto& queue, auto& readIndex, const auto& writeIndex, const auto& generation) {
             const auto capacity = static_cast<std::uint32_t>(queue.size());
             for (;;) {
@@ -130,10 +130,10 @@ int PreparedTrackSource::mix(
                     slots_[active_].state.store(SlotState::Active, std::memory_order_release);
                     appliedListeningCookie_.store(command.listeningCookie, std::memory_order_release);
                     sourcePos_ = command.sourceFrame;
+                    lateSwapFrames = 0;
                     if (playing_ && command.targetFrame > 0 && currentFrame > command.targetFrame &&
                         slots_[active_].frames > 0) {
-                        sourcePos_ += std::min(currentFrame - command.targetFrame,
-                            (std::numeric_limits<std::uint64_t>::max)() - sourcePos_);
+                        lateSwapFrames = currentFrame - command.targetFrame;
                     }
                 } else if (command.type == CommandType::Clear) {
                     if (active_ >= 0) {
@@ -146,6 +146,8 @@ int PreparedTrackSource::mix(
                     sourcePos_ = 0;
                     loopStart_ = 0;
                     loopEnd_ = 0;
+                    timelineEnd_ = 0;
+                    lateSwapFrames = 0;
                     scheduledStartFrame_.store(0, std::memory_order_relaxed);
                     actualStartFrame_.store(0, std::memory_order_relaxed);
                 } else if (command.type == CommandType::Play) {
@@ -158,12 +160,12 @@ int PreparedTrackSource::mix(
                     playing_ = false;
                 } else if (command.type == CommandType::Seek) {
                     sourcePos_ = active_ >= 0 ? command.sourceFrame : 0;
-                    if (loopEnd_ > loopStart_ && sourcePos_ >= loopEnd_)
-                        sourcePos_ = loopStart_ + (sourcePos_ - loopStart_) % (loopEnd_ - loopStart_);
+                    lateSwapFrames = 0;
                 } else if (command.type == CommandType::NudgeSource && active_ >= 0) {
                     const std::int64_t delta = command.levelPpm;
-                    const std::uint64_t slotFrames = slots_[active_].frames;
-                    if (loopEnd_ > loopStart_) {
+                    const std::uint64_t slotFrames = loopEnd_ > loopStart_
+                        ? std::max({slots_[active_].frames, timelineEnd_, loopEnd_}) : slots_[active_].frames;
+                    if (loopEnd_ > loopStart_ && sourcePos_ >= loopStart_ && sourcePos_ < loopEnd_) {
                         const std::int64_t loopFrames = static_cast<std::int64_t>(loopEnd_ - loopStart_);
                         std::int64_t relative = sourcePos_ >= loopStart_
                             ? static_cast<std::int64_t>(sourcePos_ - loopStart_)
@@ -183,6 +185,7 @@ int PreparedTrackSource::mix(
                 } else if (command.type == CommandType::SetLoop) {
                     loopStart_ = command.sourceFrame;
                     loopEnd_ = command.loopEndFrame;
+                    timelineEnd_ = command.timelineEndFrame;
                 } else if (command.type == CommandType::SetLevel) {
                     levelPpm_ = command.levelPpm;
                 }
@@ -203,27 +206,30 @@ int PreparedTrackSource::mix(
         endAtNext(queue_, read_, write_);
         endAtNext(listeningQueue_, listeningRead_, listeningWrite_);
 
+        const auto timelineEnd = std::max({timelineEnd_, loopEnd_, active_ >= 0 ? slots_[active_].frames : std::uint64_t{0}});
+        sourcePos_ = advance_looped_source(sourcePos_, lateSwapFrames, loopStart_, loopEnd_, timelineEnd);
         if (playbackSpanCount_ < playbackSpans_.size()) {
-            const auto first = loopEnd_ > loopStart_ && sourcePos_ >= loopEnd_ ? loopStart_ : sourcePos_;
             playbackSpans_[playbackSpanCount_++] =
-                {currentFrame, first, loopStart_, loopEnd_, segmentEnd - cursor, playing_ && active_ >= 0};
+                {currentFrame, sourcePos_, loopStart_, loopEnd_, timelineEnd, segmentEnd - cursor, playing_ && active_ >= 0};
         } else spanOverflows_.fetch_add(1, std::memory_order_relaxed);
         if (playing_ && active_ >= 0) {
             Slot& slot = slots_[active_];
             for (std::size_t index = cursor; index < segmentEnd; ++index) {
-                if (loopEnd_ > loopStart_ && sourcePos_ >= loopEnd_) {
-                    sourcePos_ = loopStart_;
-                }
                 if (sourcePos_ >= slot.frames) {
                     if (loopEnd_ > loopStart_) {
-                        ++sourcePos_; // Silent section tail; wrap only at the musical loop end.
+                        sourcePos_ = advance_looped_source(sourcePos_, 1, loopStart_, loopEnd_, timelineEnd);
                         continue;
                     } else {
                         playing_ = false;
                         break;
                     }
                 }
-                const std::int64_t sample = static_cast<std::int64_t>(slot.samples[sourcePos_++]) << 16;
+                const auto playedFrame = sourcePos_++;
+                if (loopEnd_ > loopStart_) {
+                    if (playedFrame < loopEnd_ && sourcePos_ == loopEnd_) sourcePos_ = loopStart_;
+                    else if (sourcePos_ == timelineEnd) sourcePos_ = 0;
+                }
+                const std::int64_t sample = static_cast<std::int64_t>(slot.samples[playedFrame]) << 16;
                 const std::int64_t scaled = sample * levelPpm_ / 1000000;
                 const std::uint64_t magnitude = scaled < 0
                     ? static_cast<std::uint64_t>(-(scaled + 1)) + 1ULL

@@ -1,4 +1,5 @@
 #include "ListeningToolsController.hpp"
+#include "playback_loop.hpp"
 
 #include <QFile>
 #include <QJsonArray>
@@ -388,16 +389,18 @@ void ListeningToolsController::maybeCommit() {
         target, previousTempo.position(target)};
     const double secondsAhead = target >= state.position.currentFrame ?
         static_cast<double>(target - state.position.currentFrame) / sampleRate : 0.0;
-    double sourceSeconds = std::max(0.0, state.sourceSeconds + (state.playing ? secondsAhead * applied_.speedPpm / 1000000.0 : 0.0));
+    double sourceSeconds = std::max(0.0, state.sourceSeconds);
     if (prepared_ && prepared_->frames > 0) {
-        const double sourceLength = prepared_->frames * preparing_.speedPpm / 1000000.0 / prepared_->sampleRate;
-        const double start = std::max(0.0, state.loopStartSourceSeconds);
-        const double end = state.loopEndSourceSeconds > start ? state.loopEndSourceSeconds : sourceLength;
-        if (state.loopEnabled && end > start) {
-            if (sourceSeconds >= end)
-                sourceSeconds = start + std::fmod(sourceSeconds - start, end - start);
-        } else sourceSeconds = std::min(sourceSeconds, sourceLength);
-    }
+        const double scale = prepared_->sampleRate / (preparing_.speedPpm / 1000000.0);
+        const auto frameAt = [=](double seconds) { return static_cast<std::uint64_t>(std::max(0.0, seconds * scale)); };
+        const auto timeline = std::max<std::uint64_t>(prepared_->frames, frameAt(state.timelineSourceSeconds));
+        const auto start = frameAt(state.loopStartSourceSeconds);
+        const auto end = state.loopEndSourceSeconds > state.loopStartSourceSeconds ? frameAt(state.loopEndSourceSeconds) : timeline;
+        sourceSeconds = advance_looped_source(frameAt(sourceSeconds),
+            state.playing ? frameAt(secondsAhead * applied_.speedPpm / 1000000.0) : 0,
+            state.loopEnabled ? start : 0, state.loopEnabled ? end : 0, timeline) / scale;
+        if (!state.loopEnabled) sourceSeconds = std::min(sourceSeconds, timeline / scale);
+    } else if (state.playing) sourceSeconds += secondsAhead * applied_.speedPpm / 1000000.0;
     QJsonObject message{{QStringLiteral("type"), type("commit")}, {QStringLiteral("revision"), revision_},
         {QStringLiteral("bank"), bank_}, {QStringLiteral("tempo"), tempoJson(tempo)},
         {QStringLiteral("target_frame"), QString::number(target)},
@@ -444,18 +447,17 @@ bool ListeningToolsController::schedule(const QJsonObject& message) {
     command.update_playback_tempo = coupled_;
     if (prepared_) {
         command.signed_value = static_cast<std::int64_t>(stageCookie_);
-        double sourceSeconds = message.value(QStringLiteral("source_seconds")).toDouble();
+        const double sourceSeconds = message.value(QStringLiteral("source_seconds")).toDouble();
+        double elapsedSeconds = 0;
         if ((joining || sharedLate) && (state.network ? message.value(QStringLiteral("playing")).toBool() : state.playing)) {
             std::uint64_t sentFrame = 0;
             frame(message.value(QStringLiteral("target_frame")), sentFrame);
-            if (target >= sentFrame) sourceSeconds += static_cast<double>(target - sentFrame) /
+            if (target >= sentFrame) elapsedSeconds = static_cast<double>(target - sentFrame) /
                 std::max(1, state.position.sampleRate) * preparing_.speedPpm / 1000000.0;
         }
         const double outputScale = prepared_->sampleRate / (preparing_.speedPpm / 1000000.0);
-        const double timelineFrames = state.loopEnabled && state.loopEndSourceSeconds > 0.0
-            ? state.loopEndSourceSeconds * outputScale : static_cast<double>(prepared_->frames);
-        command.frame_end = static_cast<std::uint64_t>(std::max(0.0, sourceSeconds * outputScale)) %
-            static_cast<std::uint64_t>(std::max(1.0, timelineFrames));
+        const double timelineFrames = std::max(state.timelineSourceSeconds * outputScale, static_cast<double>(prepared_->frames));
+        command.prepared_timeline_end_frame = static_cast<std::uint64_t>(timelineFrames);
         command.prepared_loop_enabled = state.loopEnabled;
         command.prepared_loop_start_frame = static_cast<std::uint64_t>(std::clamp(state.loopStartSourceSeconds * outputScale,
             0.0, std::max(0.0, timelineFrames - 1.0)));
@@ -463,6 +465,10 @@ bool ListeningToolsController::schedule(const QJsonObject& message) {
             static_cast<std::uint64_t>(std::clamp(state.loopEndSourceSeconds * outputScale,
                 static_cast<double>(command.prepared_loop_start_frame + 1),
                 static_cast<double>(prepared_->sampleRate) * 3600.0)) : static_cast<std::uint64_t>(prepared_->frames);
+        command.frame_end = advance_looped_source(static_cast<std::uint64_t>(std::max(0.0, sourceSeconds * outputScale)),
+            static_cast<std::uint64_t>(std::max(0.0, elapsedSeconds * outputScale)),
+            state.loopEnabled ? command.prepared_loop_start_frame : 0,
+            state.loopEnabled ? command.prepared_loop_end_frame : 0, command.prepared_timeline_end_frame);
     }
     if (state.engineRunning && (!callbacks_.submit || !callbacks_.submit(command))) return false;
     committedTempo_ = tempo;
