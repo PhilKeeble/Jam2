@@ -2186,8 +2186,7 @@ int main(int argc, char* argv[])
                                 (peer != 1 || content.value("track_record_frames").toInteger() >
                                     content.value("track_record_loop_frames").toInteger() / 4);
                         }, states, 30s)) return 1;
-                if (!invokeAndReceive(recorder, "stack-new-take-stop", "looper.edit.record", "click") ||
-                    !invokeAndReceive(creator, "stack-new-take-playback-stop", "performance.track-toggle", "click")) return 1;
+                if (!invokeAndReceive(recorder, "stack-new-take-stop", "looper.edit.record", "click")) return 1;
                 if (!waitForAll(coordinator, "new take keeps the previous layers as a silent alternative on four peers",
                         [&](std::size_t, const QJsonObject& state) {
                             const auto content = state.value("content").toObject();
@@ -2196,6 +2195,11 @@ int main(int argc, char* argv[])
                                 content.value("audible_overdub_layer_count").toInt() == 0 &&
                                 content.value("retained_take_count").toInt() >= retainedBeforeNewTake + 2;
                         }, states, 30s)) return 1;
+                waitForControlState(creator, "stack-new-take-finalized", "performance.track-toggle",
+                    [](const QJsonObject& state, const QJsonObject& performance) {
+                        return state.value("enabled").toBool() && performance.value("global_transport_playing").toBool();
+                    }, 30s);
+                if (!invokeAndReceive(creator, "stack-new-take-playback-stop", "performance.track-toggle", "click")) return 1;
                 const auto stackTakes = snapshotAll(recorder, "stack-take-rows");
                 QString stackUse;
                 for (auto it = stackTakes.controls.cbegin(); it != stackTakes.controls.cend(); ++it) {
