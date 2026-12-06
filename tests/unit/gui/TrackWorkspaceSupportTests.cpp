@@ -791,6 +791,42 @@ void testSharedRecordingHistory()
     require(!editor.undo(), "actual timeline modification still protects history from conflicting undo");
 }
 
+void testPendingRecordingItems()
+{
+    LooperProject project;
+    LooperLane root; root.id = "grouped"; root.name = "Guitar";
+    require(project.appendLane(0, root), "pending publication root");
+    TrackEditController editor(project);
+    auto captured = lane("capture", QString(64, 'a'), "capture.wav", "Guitar");
+    captured.sourceFrames = 2500; captured.sampleRate = 48000;
+    TrackRecordingPlan plan; plan.loopEnd = 1000; plan.mode = TrackRecordMode::Overdub;
+    require(editor.attachRecordingPasses(0, 0, captured, plan), "pending publication layer stack");
+    plan.mode = TrackRecordMode::NewTake; captured.assetHash = QString(64, 'b'); captured.sourceFrames = 500;
+    require(editor.attachRecordingPasses(0, 0, captured, plan), "pending publication independent take");
+    int first = -1, second = -1;
+    for (int i = 0; i < project.banks()[0].lanes.size(); ++i)
+        if (project.banks()[0].lanes[i].itemKind == TrackItemKind::Take)
+        {
+            if (project.banks()[0].lanes[i].takeNumber == 1) first = i;
+            if (project.banks()[0].lanes[i].takeNumber == 2) second = i;
+        }
+    require(first >= 0 && second >= 0, "pending publication retains both take rows");
+    const auto saved = project.toJson();
+    auto incoming = QJsonObject{{"looper", saved}};
+    auto incomingLooper = saved; auto pendingBanks = incomingLooper["banks"].toArray();
+    auto pendingBank = pendingBanks[0].toObject(); auto pendingItems = pendingBank["lanes"].toArray();
+    const auto headerId = project.banks()[0].lanes[first].id;
+    pendingItems.removeAt(first); pendingBank["lanes"] = pendingItems; pendingBanks[0] = pendingBank;
+    incomingLooper["banks"] = pendingBanks; incoming["looper"] = incomingLooper;
+    const QSet<QString> pendingRecording{headerId, "grouped", project.banks()[0].lanes[second].id};
+    require(!reconcilePendingRecordedItems(incoming, project, pendingRecording),
+            "a WAV acknowledgement alone does not acknowledge an omitted layer-only take header");
+    LooperProject retained;
+    require(retained.loadJson(incoming["looper"].toObject()) && retained.toJson(true) == project.toJson(true) &&
+                reconcilePendingRecordedItems(incoming, project, pendingRecording),
+            "pending recording reconciliation preserves the complete typed take edit until acknowledgement");
+}
+
 void testLocalOnlyLaneMerge(const QString& root)
 {
     const QString hashA(64, QLatin1Char('a'));
@@ -1064,6 +1100,7 @@ int main(int argc, char** argv)
         testSynchronizedSongStructure();
         testSynchronizedLaneMerge();
         testSharedRecordingHistory();
+        testPendingRecordingItems();
         testLocalOnlyLaneMerge(root.path());
         std::cout << "Track workspace support tests passed\n";
         return 0;

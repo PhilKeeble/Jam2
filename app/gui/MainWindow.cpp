@@ -2665,7 +2665,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         };
     }
     int laneCount = 0;
-    int trackCount = 0, clipCount = 0, retainedTakeCount = 0, overdubLayerCount = 0;
+    int trackCount = 0, clipCount = 0, retainedTakeCount = 0, overdubLayerCount = 0, audibleOverdubLayerCount = 0;
     QJsonArray assetHashes;
     QJsonArray assetAvailable;
     QJsonArray assetBytes;
@@ -2680,8 +2680,10 @@ QJsonObject MainWindow::automationContentSnapshot() const
             else if(lane.itemKind==TrackItemKind::Clip)++clipCount;
             else if (lane.itemKind == TrackItemKind::Take)
                 ++retainedTakeCount;
-            else if (lane.itemKind == TrackItemKind::Layer)
+            else if (lane.itemKind == TrackItemKind::Layer) {
                 ++overdubLayerCount;
+                if (looperLaneAudible(lane, bank.lanes)) ++audibleOverdubLayerCount;
+            }
             assetHashes.append(lane.assetHash.toLower());
             const QFileInfo assetFile(looperAssetAbsolutePath(lane));
             assetAvailable.append(!lane.assetHash.isEmpty() && assetFile.isFile());
@@ -2853,6 +2855,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("clip_count"), clipCount},
         {QStringLiteral("retained_take_count"), retainedTakeCount},
         {QStringLiteral("overdub_layer_count"), overdubLayerCount},
+        {QStringLiteral("audible_overdub_layer_count"), audibleOverdubLayerCount},
         {QStringLiteral("track_edit_undo_steps"), trackWorkspace_.trackEditor.undoCount()},
         {QStringLiteral("track_edit_redo_steps"), trackWorkspace_.trackEditor.redoCount()},
         {QStringLiteral("track_edit_error"), trackWorkspace_.trackEditor.error()},
@@ -10369,6 +10372,7 @@ void MainWindow::importLastCaptureToArmedLane()
             candidate.loopStartFrame = -1;
             candidate.loopEndFrame = -1;
             candidate.loopEnabled = false;
+            const auto beforeRecordingItems = looperProject_.banks()[bankIndex].lanes;
             const bool recovered = laneIndex < 0;
             const bool attached = recovered
                                       ? trackWorkspace_.trackEditor.addTrack(bankIndex, std::move(candidate))
@@ -10413,6 +10417,13 @@ void MainWindow::importLastCaptureToArmedLane()
                 discardObsoleteReferenceWavs(QSet<QString>{replacedPath});
             }
             if (!keepTakeLocal && jamSyncPolicy_.trackLanes && jam2_.isNetworkRunning()) {
+                for (const auto& item : looperProject_.banks()[bankIndex].lanes)
+                {
+                    const auto prior = std::find_if(beforeRecordingItems.cbegin(), beforeRecordingItems.cend(),
+                        [&](const auto& value) { return value.id == item.id; });
+                    if (prior == beforeRecordingItems.cend() || *prior != item)
+                        trackWorkspace_.pendingRecordedItemIds.insert(item.id);
+                }
                 pendingRecordedLaneSyncId_ = lane.id;
                 pendingRecordedLaneSyncHash_ = lane.assetHash;
                 pendingRecordedLaneSyncAttempts_ = 0;
@@ -10424,6 +10435,7 @@ void MainWindow::importLastCaptureToArmedLane()
             if (!keepTakeLocal && sessionController_.isServer()) {
                 pendingRecordedLaneSyncId_.clear();
                 pendingRecordedLaneSyncHash_.clear();
+                trackWorkspace_.pendingRecordedItemIds.clear();
                 pendingRecordedLaneSyncAttempts_ = 0;
             }
             if (!keepTakeLocal && automaticWavSharingEnabled() && jam2_.isNetworkRunning()) {
@@ -13833,86 +13845,12 @@ void MainWindow::handleSongSet(
     const QString pendingRecordingId = pendingRecordedLaneSyncId_;
     const QString pendingRecordingHash = pendingRecordedLaneSyncHash_;
     bool authoritativeContainsPendingRecording = false;
-    if (hostAuthoritative && !pendingRecordingId.isEmpty()) {
-        const QJsonArray pendingBanks = normalizedIncomingSong
-            .value(QStringLiteral("looper")).toObject()
-            .value(QStringLiteral("banks")).toArray();
-        for (const QJsonValue& bankValue : pendingBanks) {
-            for (const QJsonValue& laneValue : bankValue.toObject()
-                     .value(QStringLiteral("lanes")).toArray()) {
-                const QJsonObject lane = laneValue.toObject();
-                const bool matches =
-                    lane.value(QStringLiteral("id")).toString() ==
-                        pendingRecordingId &&
-                    (pendingRecordingHash.isEmpty() ||
-                        lane.value(QStringLiteral("asset_hash")).toString() ==
-                            pendingRecordingHash);
-                if (matches) {
-                    authoritativeContainsPendingRecording = true;
-                    break;
-                }
-            }
-            if (authoritativeContainsPendingRecording) break;
-        }
-    }
-    if (hostAuthoritative && !pendingRecordingId.isEmpty() &&
-        !authoritativeContainsPendingRecording) {
-        const QJsonObject localLooper = looperProject_.toJson(true);
-        const QJsonArray localBanks = localLooper.value(
-            QStringLiteral("banks")).toArray();
-        QString localBankId;
-        QJsonObject localRecordedLane;
-        for (const QJsonValue& bankValue : localBanks) {
-            const QJsonObject bank = bankValue.toObject();
-            for (const QJsonValue& laneValue : bank.value(
-                     QStringLiteral("lanes")).toArray()) {
-                const QJsonObject lane = laneValue.toObject();
-                if (lane.value(QStringLiteral("id")).toString() == pendingRecordingId &&
-                    lane.value(QStringLiteral("asset_hash")).toString() ==
-                        pendingRecordingHash) {
-                    localBankId = bank.value(QStringLiteral("id")).toString();
-                    localRecordedLane = lane;
-                    break;
-                }
-            }
-            if (!localRecordedLane.isEmpty()) break;
-        }
-        if (!localRecordedLane.isEmpty()) {
-            QJsonObject incomingLooper = normalizedIncomingSong.value(
-                QStringLiteral("looper")).toObject();
-            QJsonArray incomingBanks = incomingLooper.value(
-                QStringLiteral("banks")).toArray();
-            bool preserved = false;
-            for (int bankIndex = 0; bankIndex < incomingBanks.size(); ++bankIndex) {
-                QJsonObject bank = incomingBanks.at(bankIndex).toObject();
-                if (bank.value(QStringLiteral("id")).toString() != localBankId) continue;
-                QJsonArray lanes = bank.value(QStringLiteral("lanes")).toArray();
-                for (int laneIndex = 0; laneIndex < lanes.size(); ++laneIndex) {
-                    if (lanes.at(laneIndex).toObject().value(
-                            QStringLiteral("id")).toString() != pendingRecordingId) {
-                        continue;
-                    }
-                    lanes.replace(laneIndex, localRecordedLane);
-                    preserved = true;
-                    break;
-                }
-                if (!preserved) {
-                    lanes.append(localRecordedLane);
-                    preserved = true;
-                }
-                bank.insert(QStringLiteral("lanes"), lanes);
-                incomingBanks.replace(bankIndex, bank);
-                break;
-            }
-            if (preserved) {
-                incomingLooper.insert(QStringLiteral("banks"), incomingBanks);
-                normalizedIncomingSong.insert(
-                    QStringLiteral("looper"), incomingLooper);
-                appendLog(QStringLiteral(
-                    "preserved pending recorded lane %1 while awaiting authoritative hash %2")
-                    .arg(pendingRecordingId, pendingRecordingHash.left(12)));
-            }
-        }
+    if (hostAuthoritative && !pendingRecordingId.isEmpty())
+    {
+        if (trackWorkspace_.pendingRecordedItemIds.isEmpty())
+            trackWorkspace_.pendingRecordedItemIds.insert(pendingRecordingId);
+        authoritativeContainsPendingRecording = reconcilePendingRecordedItems(
+            normalizedIncomingSong, looperProject_, trackWorkspace_.pendingRecordedItemIds);
     }
     if (hostAuthoritative && revision < trackWorkspace_.stagedHostSongRevision) return;
     // Compose scopes immediately, before asynchronous WAV validation. The
@@ -14124,7 +14062,7 @@ void MainWindow::handleSongSet(
         [this, message, song, revision, restartTrack, hostAuthoritative, fromPeerProposal,
          proposalBaseRevision, songScope,
          sourcePeerToken, checkRevision, missing, resolvedPaths, assetFailure,
-         pendingRecordingId, authoritativeContainsPendingRecording] {
+         pendingRecordingId, pendingRecordingHash, authoritativeContainsPendingRecording] {
             if (checkRevision != songAssetCheckRevision_) {
                 return;
             }
@@ -14251,10 +14189,11 @@ void MainWindow::handleSongSet(
                 if (hostAuthoritative) {
                     lastAppliedHostArrangementRevision_ = revision;
                     if (!pendingRecordingId.isEmpty() &&
-                        pendingRecordedLaneSyncId_ == pendingRecordingId) {
+                        pendingRecordedLaneSyncId_ == pendingRecordingId && pendingRecordedLaneSyncHash_ == pendingRecordingHash) {
                         if (authoritativeContainsPendingRecording) {
                             pendingRecordedLaneSyncId_.clear();
                             pendingRecordedLaneSyncHash_.clear();
+                            trackWorkspace_.pendingRecordedItemIds.clear();
                             pendingRecordedLaneSyncAttempts_ = 0;
                         } else if (pendingRecordedLaneSyncAttempts_ < 4) {
                             const int retry = ++pendingRecordedLaneSyncAttempts_;

@@ -71,6 +71,8 @@ bool isValidTrackOffer(const QJsonObject& track)
            (track.value("item_kind").isUndefined() || isBoundedInteger(track.value("item_kind"), 0, 3)) &&
            (track.value("take_number").isUndefined() ||
             isBoundedInteger(track.value("take_number"), 0, 1000000)) &&
+           (track.value("parent_take_number").isUndefined() ||
+            isBoundedInteger(track.value("parent_take_number"), 0, 1000000)) &&
            (track.value("item_kind").toInt() == 0 ? track.value("track_id").toString().isEmpty()
                                                   : !track.value("track_id").toString().isEmpty()) &&
            readJsonFrame(track.value("fade_in_frames"), 0, fadeIn) && fadeIn >= 0 &&
@@ -343,6 +345,8 @@ bool validateRemoteLooper(const QJsonObject& looper, QString& reason)
                  !isBoundedInteger(lane.value("item_kind"), 0, 3)) ||
                 (!lane.value("take_number").isUndefined() &&
                  !isBoundedInteger(lane.value("take_number"), 0, 1000000)) ||
+                (!lane.value("parent_take_number").isUndefined() &&
+                 !isBoundedInteger(lane.value("parent_take_number"), 0, 1000000)) ||
                 !isOptionalBoundedString(lane, QStringLiteral("reference_kind"), 16) ||
                 !isOptionalBoundedString(lane, QStringLiteral("reference_source_signature"), 64) ||
                 !isOptionalBoolean(lane, QStringLiteral("muted")) ||

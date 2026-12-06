@@ -5,6 +5,7 @@
 #include "ControlWire.hpp"
 #include "ControlMessageValidation.hpp"
 #include "ConcurrentLooperMerge.hpp"
+#include "TrackWorkspaceSupport.hpp"
 #include "ContentLimits.hpp"
 #include <QApplication>
 #include <QFile>
@@ -300,7 +301,7 @@ void recordingModes()
     require(edit.attachRecordingPasses(0, 0, source("punch", 'a', 2200), plan),
             "loop punch visits the same window each pass");
     for (const auto& l : p.banks()[0].lanes)
-        if (l.itemKind == TrackItemKind::Take)
+        if (l.itemKind == TrackItemKind::Take && !l.assetHash.isEmpty())
             require(l.startFrame == 200 && TrackEditController::endFrame(l) == 800,
                     "punch excludes outside-window audio");
 }
@@ -876,10 +877,10 @@ void widgetActions()
     require(seek > 45000 && seek < 50000, "real ruler seeks");
     seek=-1;
     click(widget,QPoint(widget.rulerGeometry().right()-30,widget.clipGeometry(1).center().y()));
-    require(seek>80000,"blank lane area places playback marker beyond any WAV");
+    require(seek == -1,"blank lane selection leaves the playback marker unchanged");
     seek=-1;
     click(widget,widget.clipGeometry(0).center());
-    require(seek>=0,"single clip click also positions playback without dragging");
+    require(seek == -1,"single clip selection does not seek playback");
     TrackFrameRange loop;
     widget.onLoopRange = [&](TrackFrameRange r) { loop = r; };
     const auto lr = widget.loopGeometry();
@@ -957,7 +958,8 @@ void widgetActions()
     mouse(widget,QEvent::MouseButtonPress,takeRect.topLeft()+QPoint(20,20));
     mouse(widget,QEvent::MouseMove,takeRect.topLeft()+QPoint(120,20));
     mouse(widget,QEvent::MouseButtonRelease,takeRect.topLeft()+QPoint(120,20));
-    require(p.toJson()==before,"normal selection never comps a take implicitly");
+    require(editor.undoText() == "Move take" && editor.undo() && p.toJson() == before,
+            "normal take dragging moves the take rather than implicitly comping it, and Undo restores it");
     key(widget,Qt::Key_C);
     require(button(widget,"comp")->isChecked() && !button(widget,"select")->isChecked(),"C selects dedicated Comp tool");
     const auto unrelated =
@@ -1301,7 +1303,9 @@ void useTakeWorkflow()
     require(editor.undo() && editor.undo() && project.toJson() == edited, "undo restores edited comp and removes its temporary archive");
     auto layer = root; layer.id = "layer"; layer.trackId = root.id; layer.itemKind = TrackItemKind::Layer;
     require(project.appendLane(0, layer), "append overdub layer");
-    require(editor.useTake(0, 1) && project.banks()[0].lanes.contains(layer), "switching takes preserves audible overdub layers");
+    require(editor.useTake(0, 1) && std::any_of(project.banks()[0].lanes.cbegin(), project.banks()[0].lanes.cend(),
+        [&](const auto& value) { return value.id == layer.id && value.parentTakeNumber > 0; }),
+        "switching takes preserves overdub layers under their original performance");
     project.banks()[0].lanes[3].sampleRateCompatible = false;
     const auto incompatible = project.toJson();
     require(!editor.useTake(0, 2) && !editor.error().isEmpty() && project.toJson() == incompatible,
@@ -1663,6 +1667,166 @@ void loopRecordingPresentation()
     require(widget.recordingPreview().cursorFrame == 192000 && widget.beatMarkerFrame() == 192000,
             "a non-looping capture does not wrap its beat marker at an unrelated selected range");
     widget.setRecordingPreview({}); widget.setInteractionsProtected(false);
+}
+
+void groupedOverdubTakes()
+{
+    QTemporaryDir dir;
+    require(dir.isValid(), "layered take WAV directory");
+    const auto wav = [&](QString name, int frames, qint16 sample) {
+        QByteArray bytes(44 + frames * 2, '\0');
+        bytes.replace(0, 4, "RIFF"); bytes.replace(8, 8, "WAVEfmt "); bytes.replace(36, 4, "data");
+        const auto put16 = [&](int at, quint16 value) { qToLittleEndian(value, bytes.data() + at); };
+        const auto put32 = [&](int at, quint32 value) { qToLittleEndian(value, bytes.data() + at); };
+        put32(4, bytes.size() - 8); put32(16, 16); put16(20, 1); put16(22, 1);
+        put32(24, 48000); put32(28, 96000); put16(32, 2); put16(34, 16); put32(40, frames * 2);
+        for (int i = 0; i < frames; ++i) put16(44 + i * 2, static_cast<quint16>(sample));
+        QFile file(dir.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write layered take PCM");
+        return file.fileName();
+    };
+    LooperProject project;
+    LooperLane root; root.id = "grouped"; root.name = "Track 1";
+    require(project.appendLane(0, root), "create grouped overdub track");
+    TrackEditController editor(project);
+    TrackRecordingPlan plan; plan.mode = TrackRecordMode::Overdub; plan.loopEnd = 48000;
+    auto layers = source("stack", 'a', 240000); layers.assetPath = wav("stack.wav", 240000, 1000);
+    require(editor.attachRecordingPasses(0, 0, layers, plan), "capture five overdub layers");
+    for (const auto& lane : project.banks()[0].lanes)
+        if (lane.itemKind == TrackItemKind::Layer)
+            require(lane.parentTakeNumber == 1 && looperLaneAudible(lane, project.banks()[0].lanes), "each overdub belongs to audible performance one");
+    auto newTake = source("separate", 'b', 48000); newTake.assetPath = wav("separate.wav", 48000, 2500);
+    plan.mode = TrackRecordMode::NewTake;
+    require(editor.attachRecordingPasses(0, 0, newTake, plan) && project.banks()[0].lanes[0].takeNumber == 2,
+            "new recording creates take two instead of another independent backing over the old overdub");
+    int first = -1, second = -1, layer = -1;
+    const auto locate = [&] {
+        first = second = layer = -1;
+        for (int i = 0; i < project.banks()[0].lanes.size(); ++i) {
+            const auto& lane = project.banks()[0].lanes[i];
+            if (lane.itemKind == TrackItemKind::Take && lane.takeNumber == 1) first = i;
+            if (lane.itemKind == TrackItemKind::Take && lane.takeNumber == 2) second = i;
+            if (lane.itemKind == TrackItemKind::Layer && layer < 0) layer = i;
+        }
+    }; locate();
+    require(first >= 0 && second >= 0 && layer >= 0, "both performance rows and the original layers are retained");
+    QJsonObject sharedLayer;
+    TrackItemMetadata::fromLane(project.banks()[0].lanes[layer]).writeTo(sharedLayer);
+    LooperLane shared;
+    TrackItemMetadata::fromJson(sharedLayer).applyTo(shared);
+    require(shared.parentTakeNumber == 1 && shared.itemKind == TrackItemKind::Layer,
+            "shared WAV metadata preserves typed layer ownership");
+    const auto saved = project.toJson();
+    LooperProject loaded;
+    require(loaded.loadJson(saved) && loaded.toJson() == saved &&
+                !looperLaneAudible(project.banks()[0].lanes[layer], project.banks()[0].lanes),
+            "saved project preserves inactive take/layer ownership");
+    auto invalid = saved; auto banks = invalid["banks"].toArray(); auto bank = banks[0].toObject();
+    auto items = bank["lanes"].toArray(); auto item = items[layer].toObject(); item["parent_take_number"] = -1;
+    items[layer] = item; bank["lanes"] = items; banks[0] = bank; invalid["banks"] = banks;
+    require(!loaded.loadJson(invalid), "invalid layer ownership is rejected at the project boundary");
+    const auto render = [&](int expected, const QString& name) {
+        SharedTrackModel track;
+        const auto result = PreparedMixRenderer::render(project, dir.path(), 48000, dir.filePath(name), track, 0, 48000);
+        require(result.error.isEmpty() && result.frames > 0, "render the selected whole performance");
+        QFile file(result.path); require(file.open(QIODevice::ReadOnly), "read performance PCM"); file.seek(44);
+        const auto pcm = file.read(2);
+        require(std::abs(qFromLittleEndian<qint16>(pcm.constData()) -
+            static_cast<int>(std::lrint(std::tanh(expected / 32768.0 * .72) * 32767))) <= 1,
+            "only the chosen performance's PCM is audible");
+    };
+    render(2500, "take2.wav");
+    require(editor.duplicateTimeline(0, 48000), "duplicate only the chosen timeline performance");
+    int copied = 0;
+    for (const auto& lane : project.banks()[0].lanes)
+        if (lane.itemKind == TrackItemKind::Clip && lane.startFrame >= 48000) {
+            ++copied; require(lane.assetHash == newTake.assetHash, "timeline duplication never revives inactive layer audio");
+        }
+    require(copied == 1 && editor.undo(), "timeline duplicate contains only the independent new take");
+    require(editor.useTake(0, first) && editor.isTakeActive(0, first), "Use Take selects the complete layer-only performance");
+    render(5000, "take1.wav");
+    require(editor.undo() && project.toJson() == saved && editor.redo(), "Undo/Redo restores selected performance and owned layers exactly");
+    locate();
+    require(!editor.moveTake(0, first, -1), "moving a complete take before zero is rejected atomically");
+    TrackTimelineWidget widget; widget.bindEditor(editor); widget.resize(1100, 1000);
+    const auto refresh = [&] {
+        QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& lane : project.banks()[0].lanes) views.append({lane, lane.assetPath, lane.sourceFrames, {}});
+        widget.setLanes(views, 0, 0, -1, 48000, 96000, 120, 4, false);
+    };
+    widget.onEdited = refresh; refresh(); widget.show(); QApplication::processEvents();
+    QString text;
+    for (const auto& control : widget.guiVirtualControls()) if (control.id == "looper.lane.0.takes") text = control.state.value("text").toString();
+    require(text == "T2 / L5", "header reflects two takes and all five owned layers");
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    require(widget.takeGeometry(first).top() < widget.takeGeometry(layer).top() && widget.takeGeometry(layer).top() < widget.takeGeometry(second).top(),
+            "expanded layout places take one's layers beneath its composite row and before take two");
+    const QRect mainWave(widget.rulerGeometry().left() + 2, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Arm).top() - 70, 500, 100);
+    const auto mainBefore = widget.grab(mainWave).toImage();
+    const auto beforeDrag = project.toJson();
+    const auto start = widget.takeGeometry(first).center();
+    mouse(widget, QEvent::MouseButtonPress, start);
+    mouse(widget, QEvent::MouseMove, start + QPoint(120, 0));
+    require(widget.grab(mainWave).toImage() == mainBefore && project.toJson() == beforeDrag,
+            "take drag preview stays in the take rows without painting a highlight over the main track");
+    if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-grouped-take-drag.png"));
+    mouse(widget, QEvent::MouseButtonRelease, start + QPoint(120, 0));
+    require(project.banks()[0].lanes[layer].startFrame > 0 && editor.isTakeActive(0, first),
+            "moving an active layered take moves its complete performance and remains active");
+    require(editor.undo(), "undo grouped take drag"); refresh(); locate();
+    const auto layerStart = widget.takeGeometry(layer).center();
+    const auto mainLayerBefore = widget.grab(mainWave).toImage();
+    mouse(widget, QEvent::MouseButtonPress, layerStart);
+    mouse(widget, QEvent::MouseMove, layerStart + QPoint(160, 0));
+    require(widget.grab(mainWave).toImage() == mainLayerBefore, "layer drag highlight stays on its own expanded lane");
+    mouse(widget, QEvent::MouseButtonRelease, layerStart + QPoint(160, 0));
+    require(TrackEditController::endFrame(project.banks()[0].lanes[layer]) > 48000 &&
+                project.sectionPlaybackFrames(0, 1, 48000) >= TrackEditController::endFrame(project.banks()[0].lanes[layer]),
+            "moving an active layer beyond its old edge extends the main audible timeline");
+    require(editor.undo() && editor.useTake(0, second), "return to independent take two");
+    const auto audibleBefore = project.banks()[0].lanes[0];
+    require(editor.moveTake(0, first, 24000) && project.banks()[0].lanes[0] == audibleBefore,
+            "moving an inactive take edits its own performance without shifting the main take");
+    require(editor.undo(), "undo inactive take move");
+    const auto beforeRemove = project.toJson();
+    require(editor.removeWav(0, first, TrackEditController::WavRemovalScope::Take) &&
+        std::none_of(project.banks()[0].lanes.cbegin(), project.banks()[0].lanes.cend(), [](const auto& value) {
+            return value.itemKind == TrackItemKind::Layer && value.parentTakeNumber == 1;
+        }) && editor.undo() && project.toJson() == beforeRemove,
+        "deleting a complete layered take removes all of its layers and Undo restores the whole group");
+    if (!artifactFolder.isEmpty()) { refresh(); widget.grab().save(QDir(artifactFolder).filePath("track-grouped-takes.png")); }
+}
+
+void pinnedRulerSeeking()
+{
+    LooperProject project;
+    for (int i = 0; i < 20; ++i) require(project.appendLane(0, source(QStringLiteral("Track %1").arg(i + 1))), "append scrolling track");
+    TrackEditController editor(project);
+    QScrollArea area; area.setWidgetResizable(true); area.resize(1120, 700);
+    auto* widget = new TrackTimelineWidget; widget->bindEditor(editor); area.setWidget(widget);
+    QVector<LooperLaneStackWidget::LaneView> views;
+    for (const auto& lane : project.banks()[0].lanes) views.append({lane, lane.assetPath, lane.sourceFrames, {}});
+    widget->setLanes(views, 0, 0, -1, 48000, 96000, 120, 4, false);
+    area.show(); QApplication::processEvents();
+    int seeks = 0; qint64 sought = -1;
+    widget->onSeek = [&](qint64 frame) { ++seeks; sought = frame; };
+    const auto rulerY = widget->mapTo(area.viewport(), widget->rulerGeometry().topLeft()).y();
+    const auto toolbarY = button(*widget, "record")->mapTo(area.viewport(), QPoint()).y();
+    area.verticalScrollBar()->setValue(area.verticalScrollBar()->maximum()); QApplication::processEvents();
+    require(widget->mapTo(area.viewport(), widget->rulerGeometry().topLeft()).y() == rulerY &&
+                button(*widget, "record")->mapTo(area.viewport(), QPoint()).y() == toolbarY,
+            "toolbar, loop bar and bars/beats ruler stay pinned when scrolling to track twenty");
+    click(*widget, widget->rulerGeometry().center());
+    require(seeks == 1 && sought > 45000 && sought < 50000, "pinned bars/beats line remains a real seek target far down the track list");
+    click(*widget, widget->clipGeometry(19).center());
+    click(*widget, QPoint(widget->rulerGeometry().right() - 10, widget->clipGeometry(19).center().y()));
+    click(*widget, QPoint(50, widget->clipGeometry(19).top() - 6));
+    require(seeks == 1 && widget->selectedTrackIds() == QSet<QString>{project.banks()[0].lanes[19].id},
+            "waveform, empty lane and header selection leave playback untouched after vertical scrolling");
+    if (!artifactFolder.isEmpty()) area.grab().save(QDir(artifactFolder).filePath("track-pinned-ruler.png"));
+    area.verticalScrollBar()->setValue(0); QApplication::processEvents();
+    require(widget->mapTo(area.viewport(), widget->rulerGeometry().topLeft()).y() == rulerY,
+            "returning to the first track keeps the same seeking surface without duplicate header controls");
 }
 
 void punchRangeValidation()
@@ -2159,6 +2323,8 @@ int main(int argc, char** argv)
         useTakeWorkflow();
         scopedWavRemoval();
         loopRecordingPresentation();
+        groupedOverdubTakes();
+        pinnedRulerSeeking();
         punchRangeValidation();
         punchSchedule();
         emptyTimelinePlayback();

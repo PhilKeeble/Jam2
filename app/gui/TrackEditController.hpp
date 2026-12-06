@@ -48,6 +48,7 @@ public:
     void clearHistory();
     bool split(int bank, int item, qint64 frame);
     bool move(int bank, int item, int targetTrack, qint64 frame);
+    bool moveTake(int bank, int take, qint64 delta);
     bool trim(int bank, int item, qint64 start, qint64 sourceStart, qint64 sourceEnd);
     bool setFades(int bank, int item, qint64 inFrames, qint64 outFrames);
     enum class WavRemovalScope { Item, Take, Track };

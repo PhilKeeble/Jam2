@@ -35,6 +35,38 @@ void emptyAsset(LooperLane& lane)
     lane.fadeInFrames = lane.fadeOutFrames = 0;
     lane.loopEnabled = false;
 }
+// Bind legacy overdubs before starting another performance, and retain an
+// explicit take row when the performance consists entirely of layers.
+void retainLayerPerformance(QVector<LooperLane>& lanes, const QString& owner)
+{
+    const int root = findItem(lanes, owner);
+    if (root < 0) return;
+    bool layers = false, main = false, retained = false;
+    const int number = qMax(1, lanes[root].takeNumber);
+    for (auto& lane : lanes)
+    {
+        if (TrackEditController::ownerId(lane) != owner) continue;
+        if (lane.itemKind == TrackItemKind::Layer &&
+            (lane.parentTakeNumber == 0 || lane.parentTakeNumber == number))
+        {
+            lane.parentTakeNumber = number;
+            layers = true;
+        }
+        if (lane.itemKind == TrackItemKind::Take && lane.takeNumber == number) retained = true;
+        if ((lane.itemKind == TrackItemKind::Track || lane.itemKind == TrackItemKind::Clip) &&
+            !lane.assetHash.isEmpty()) main = true;
+    }
+    if (!layers) return;
+    lanes[root].takeNumber = number;
+    if (!main && !retained)
+    {
+        auto take = lanes[root];
+        emptyAsset(take);
+        take.id = freshId(); take.trackId = owner; take.itemKind = TrackItemKind::Take;
+        take.takeNumber = number;
+        lanes.append(take);
+    }
+}
 } // namespace
 
 QString TrackEditController::ownerId(const LooperLane& lane)
@@ -278,6 +310,30 @@ bool TrackEditController::move(int bank, int item, int target, qint64 frame)
         return true;
     });
 }
+bool TrackEditController::moveTake(int bank, int item, qint64 delta)
+{
+    if (!validIndex(project_, bank, item) || delta == 0) return false;
+    const auto source = project_.banks()[bank].lanes[item];
+    if (source.itemKind != TrackItemKind::Take) return false;
+    const auto owner = ownerId(source);
+    const bool active = isTakeActive(bank, item);
+    return change(bank, QStringLiteral("Move take"), [&](auto& lanes) {
+        for (auto& lane : lanes)
+        {
+            if (ownerId(lane) != owner) continue;
+            const bool selected = (lane.itemKind == TrackItemKind::Take &&
+                (source.takeNumber > 0 ? lane.takeNumber == source.takeNumber : lane.id == source.id)) ||
+                (lane.itemKind == TrackItemKind::Layer && source.takeNumber > 0 && lane.parentTakeNumber == source.takeNumber) ||
+                (active && (lane.itemKind == TrackItemKind::Track || lane.itemKind == TrackItemKind::Clip));
+            if (!selected || lane.assetHash.isEmpty()) continue;
+            if (lane.startFrame + delta < 0 || (delta > 0 && endFrame(lane) >
+                (std::numeric_limits<qint64>::max)() - delta)) return false;
+            lane.stopFrame = endFrame(lane) + delta;
+            lane.startFrame += delta;
+        }
+        return true;
+    });
+}
 bool TrackEditController::trim(int bank, int item, qint64 start, qint64 first, qint64 last)
 {
     if (!validIndex(project_, bank, item) || start < 0 || first < 0 || last <= first)
@@ -337,8 +393,10 @@ bool TrackEditController::removeWav(int bank, int item, WavRemovalScope scope)
             }
             else if (scope == WavRemovalScope::Take)
                 lanes.erase(std::remove_if(lanes.begin(), lanes.end(), [&](const auto& lane) {
-                    return lane.itemKind == TrackItemKind::Take && ownerId(lane) == owner &&
-                        (target.takeNumber > 0 ? lane.takeNumber == target.takeNumber : lane.id == target.id);
+                    return ownerId(lane) == owner &&
+                        ((lane.itemKind == TrackItemKind::Take &&
+                          (target.takeNumber > 0 ? lane.takeNumber == target.takeNumber : lane.id == target.id)) ||
+                         (target.takeNumber > 0 && lane.itemKind == TrackItemKind::Layer && lane.parentTakeNumber == target.takeNumber));
                 }), lanes.end());
             else if (target.itemKind == TrackItemKind::Track)
                 emptyAsset(lanes[item]);
@@ -457,7 +515,7 @@ bool TrackEditController::copyTracks(int bank, const QSet<QString>& tracks)
     QVector<LooperLane> copied;
     qint64 first = (std::numeric_limits<qint64>::max)();
     for (const auto& lane : lanes)
-        if (tracks.contains(ownerId(lane)) && lane.itemKind != TrackItemKind::Take &&
+        if (tracks.contains(ownerId(lane)) && looperLaneAudible(lane, lanes) &&
             !lane.assetHash.isEmpty())
         {
             copied.append(lane);
@@ -507,7 +565,7 @@ bool TrackEditController::editTracks(int bank, const QSet<QString>& tracks, Grou
         }
         const auto chosen = [&](const LooperLane& lane)
         {
-            return tracks.contains(ownerId(lane)) && lane.itemKind != TrackItemKind::Take &&
+            return tracks.contains(ownerId(lane)) && looperLaneAudible(lane, lanes) &&
                    !lane.assetHash.isEmpty();
         };
         qint64 first = (std::numeric_limits<qint64>::max)(), last = 0;
@@ -556,7 +614,7 @@ bool TrackEditController::duplicateTimeline(int bank, qint64 duration)
                   {
         const auto originals = lanes;
         for (auto l : originals)
-            if (l.itemKind != TrackItemKind::Take && !l.assetHash.isEmpty())
+            if (looperLaneAudible(l, originals) && !l.assetHash.isEmpty())
             {
                 const auto length = endFrame(l) - l.startFrame;
                 l.trackId = ownerId(l);
@@ -649,7 +707,7 @@ bool TrackEditController::isTakeActive(int bank, int take) const
         return false;
     const auto& lanes = project_.banks()[bank].lanes;
     const auto& source = lanes[take];
-    if (source.itemKind != TrackItemKind::Take || source.assetHash.isEmpty())
+    if (source.itemKind != TrackItemKind::Take)
         return false;
     const auto owner = ownerId(source);
     QVector<int> active;
@@ -657,6 +715,15 @@ bool TrackEditController::isTakeActive(int bank, int take) const
         if (ownerId(lanes[i]) == owner && lanes[i].itemKind != TrackItemKind::Take &&
             lanes[i].itemKind != TrackItemKind::Layer && !lanes[i].assetHash.isEmpty())
             active.append(i);
+    if (source.assetHash.isEmpty())
+    {
+        const int root = findItem(lanes, owner);
+        return root >= 0 && qMax(1, lanes[root].takeNumber) == source.takeNumber && active.isEmpty() &&
+            std::any_of(lanes.cbegin(), lanes.cend(), [&](const auto& lane) {
+                return lane.itemKind == TrackItemKind::Layer && ownerId(lane) == owner &&
+                    lane.parentTakeNumber == source.takeNumber && !lane.assetHash.isEmpty();
+            });
+    }
     int sections = 0;
     for (const auto& section : lanes)
     {
@@ -704,6 +771,14 @@ bool TrackEditController::useTake(int bank, int take)
         retainedActive = retainedActive || isTakeActive(bank, i);
         if (source.takeNumber > 0 ? item.takeNumber != source.takeNumber : item.id != source.id)
             continue;
+        if (item.assetHash.isEmpty())
+        {
+            const bool layered = std::any_of(current.cbegin(), current.cend(), [&](const auto& layer) {
+                return layer.itemKind == TrackItemKind::Layer && ownerId(layer) == owner &&
+                    layer.parentTakeNumber == item.takeNumber && !layer.assetHash.isEmpty();
+            });
+            if (layered) { sections.append(item); continue; }
+        }
         if (item.assetHash.isEmpty() || item.assetPath.isEmpty() || !item.sampleRateCompatible ||
             item.sampleRate <= 0 || endFrame(item) <= item.startFrame)
         {
@@ -714,11 +789,20 @@ bool TrackEditController::useTake(int bank, int take)
     }
     if (sections.isEmpty())
         return false;
+    for (const auto& layer : current)
+        if (layer.itemKind == TrackItemKind::Layer && ownerId(layer) == owner &&
+            layer.parentTakeNumber == source.takeNumber &&
+            (layer.assetHash.isEmpty() || layer.assetPath.isEmpty() || !layer.sampleRateCompatible))
+        {
+            error_ = QStringLiteral("This take contains an unavailable or incompatible layer.");
+            return false;
+        }
     std::stable_sort(sections.begin(), sections.end(),
                      [](const auto& a, const auto& b) { return a.startFrame < b.startFrame; });
     return change(bank, QStringLiteral("Use take"),
                   [&](auto& lanes)
                   {
+        retainLayerPerformance(lanes, owner);
         const auto original = lanes;
         const auto track = original[root];
         // Keep an edited/comped performance as a complete alternative before replacing it.
@@ -756,6 +840,9 @@ bool TrackEditController::useTake(int bank, int take)
                 clip.muted = track.muted;
                 clip.solo = track.solo;
                 clip.localOnly = track.localOnly;
+                // Empty tracks use the first performance implicitly. Asset-only
+                // contribution batches do not change an empty root's metadata.
+                if (clip.assetHash.isEmpty() && clip.takeNumber == 1) clip.takeNumber = 0;
                 lanes[anchor] = clip;
             }
             else
@@ -799,6 +886,7 @@ bool TrackEditController::attachPass(int bank, const QString& owner, LooperLane 
         const int anchor = findItem(lanes, owner);
         if (anchor < 0 || lanes[anchor].itemKind != TrackItemKind::Track)
             return false;
+        if (mode != TrackRecordMode::Overdub) retainLayerPerformance(lanes, owner);
         const auto track = lanes[anchor];
         const TrackFrameRange range{pass.startFrame, endFrame(pass)};
         if (!range.valid())
@@ -817,6 +905,7 @@ bool TrackEditController::attachPass(int bank, const QString& owner, LooperLane 
             pass.id = freshId();
             pass.itemKind = TrackItemKind::Layer;
             pass.takeNumber = layer + 1;
+            pass.parentTakeNumber = qMax(1, track.takeNumber);
             lastRecordedItemId_ = pass.id;
             lanes.append(pass);
             return true;
@@ -1038,19 +1127,20 @@ bool TrackEditController::attachRecording(int bank, int track, LooperLane record
         const int anchor = findItem(lanes, owner);
         if (anchor < 0)
             return false;
+        retainLayerPerformance(lanes, owner);
         int number = 0;
         bool hadAudio = false;
         for (const auto& l : lanes)
             if (ownerId(l) == owner)
             {
-                number = qMax(number, l.takeNumber);
+                if (l.itemKind != TrackItemKind::Layer) number = qMax(number, l.takeNumber);
                 hadAudio = hadAudio || !l.assetHash.isEmpty();
             }
         const auto active = lanes;
         // Archive each active source once. These are regular assets, included
         // in project save/load and mesh transfer, but never in the audible mix.
         for (auto l : active)
-            if (ownerId(l) == owner && l.itemKind != TrackItemKind::Take && !l.assetHash.isEmpty())
+            if (ownerId(l) == owner && l.itemKind != TrackItemKind::Take && l.itemKind != TrackItemKind::Layer && !l.assetHash.isEmpty())
             {
                 const bool retained = std::any_of(lanes.cbegin(), lanes.cend(),
                                                   [&](const auto& t) {

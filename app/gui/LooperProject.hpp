@@ -35,10 +35,14 @@ struct LooperLane {
     TrackItemKind itemKind = TrackItemKind::Track;
     QString trackId;
     int takeNumber = 0;
+    // Layers belong to a complete performance; zero retains legacy shared-layer behaviour.
+    int parentTakeNumber = 0;
     qint64 fadeInFrames = 0;
     qint64 fadeOutFrames = 0;
     bool operator==(const LooperLane&) const = default;
 };
+
+bool looperLaneAudible(const LooperLane& lane, const QVector<LooperLane>& lanes) noexcept;
 
 struct LooperLaneRegion {
     qint64 startFrame = 0;

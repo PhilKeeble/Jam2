@@ -338,6 +338,7 @@ public:
                 {QStringLiteral("item_kind"), static_cast<int>(view.lane.itemKind)},
                 {QStringLiteral("track_id"), view.lane.trackId},
                 {QStringLiteral("take_number"), view.lane.takeNumber},
+                {QStringLiteral("parent_take_number"), view.lane.parentTakeNumber},
                 {QStringLiteral("fade_in_frames"), view.lane.fadeInFrames},
                 {QStringLiteral("fade_out_frames"), view.lane.fadeOutFrames},
                 {QStringLiteral("selected"), lane == selectedLane_},

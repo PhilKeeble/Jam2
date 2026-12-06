@@ -157,7 +157,7 @@ bool PreparedMixRenderer::hasRenderableSources(const LooperProject& project, int
     return std::any_of(
         bank.lanes.cbegin(), bank.lanes.cend(), [anySolo, &bank](const LooperLane& item) {
             const auto lane = audibleLane(bank, item);
-            return lane.itemKind != TrackItemKind::Take && lane.sampleRateCompatible && !lane.muted &&
+            return looperLaneAudible(item, bank.lanes) && lane.sampleRateCompatible && !lane.muted &&
                 (!anySolo || lane.solo) && !lane.assetPath.trimmed().isEmpty();
         });
 }
@@ -221,7 +221,7 @@ PreparedMixResult PreparedMixRenderer::render(
 
     for (const LooperLane& item : bank.lanes) {
         const auto lane = audibleLane(bank, item);
-        if (lane.itemKind == TrackItemKind::Take || !lane.sampleRateCompatible || lane.muted || (anySolo && !lane.solo) ||
+        if (!looperLaneAudible(item, bank.lanes) || !lane.sampleRateCompatible || lane.muted || (anySolo && !lane.solo) ||
             lane.assetPath.trimmed().isEmpty()) {
             continue;
         }

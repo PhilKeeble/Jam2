@@ -76,8 +76,18 @@ void controlWireRefinementFixtures()
         const QJsonObject stop{{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","128"}};
         check(!jam2::application::evaluateControlMessage(stop,jam2::application::ControlMessageSource::AuthenticatedPeer).accepted &&
               jam2::application::evaluateControlMessage(stop,jam2::application::ControlMessageSource::Coordinator).accepted,"only coordinator can commit group stop");
-        auto layer=snapshot(1); auto entries=lanes(layer); auto item=entries[0].toObject(); item["item_kind"]=3; item["track_id"]="root"; item["take_number"]=1; entries[0]=item;
+        auto layer=snapshot(1); auto entries=lanes(layer); auto item=entries[0].toObject(); item["item_kind"]=3; item["track_id"]="root"; item["take_number"]=1; item["parent_take_number"]=2; entries[0]=item;
         roundTrip(a,b,replace(layer,entries),encoded);
+        auto transfer = offer(1); auto tracks = transfer["tracks"].toArray();
+        auto shared = tracks[0].toObject(); shared["item_kind"] = 3; shared["track_id"] = "root";
+        shared["take_number"] = 1; shared["parent_take_number"] = 2; tracks[0] = shared; transfer["tracks"] = tracks;
+        roundTrip(a,b,transfer,encoded);
+        for (const auto& invalid : {QJsonValue(-1), QJsonValue(1.5), QJsonValue(1000001), QJsonValue(QStringLiteral("2"))}) {
+            item["parent_take_number"] = invalid; entries[0] = item;
+            check(!jam2::application::validateControlMessage(replace(layer,entries),error), "invalid song layer ownership rejected");
+            shared["parent_take_number"] = invalid; tracks[0] = shared; transfer["tracks"] = tracks;
+            check(!jam2::application::validateControlMessage(transfer,error), "invalid shared WAV layer ownership rejected");
+        }
     }
     {
         wire::Codec sender,receiver,fresh; wire::Codec::Encoded first,second; wire::Codec::Decoded decoded; QString error;

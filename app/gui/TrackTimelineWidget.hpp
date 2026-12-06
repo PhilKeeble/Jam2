@@ -296,6 +296,9 @@ private:
     QString takeListText(int root) const;
     void rebuildRows();
     void layoutToolbar();
+    int headerOffset() const;
+    void syncHeaderVisibility();
+    void drawPinnedHeader(QPainter&);
     bool recordActionAvailable() const;
     void syncRecordingControls();
     void syncGainControls();
@@ -314,7 +317,7 @@ private:
     void menu(int item, const QPoint&, TrackEditController::WavRemovalScope scope);
     bool removalAvailable(int item, TrackEditController::WavRemovalScope scope) const;
     void removeWav(int item, TrackEditController::WavRemovalScope scope);
-    void drawWave(QPainter&, int, const QRect&, bool);
+    void drawWave(QPainter&, int, const QRect&, bool, bool label = true);
     LooperLane displayedLane(int item) const;
     void syncInputControls();
     void selectTrack(int item, bool toggle, TrackEditController::WavRemovalScope scope = TrackEditController::WavRemovalScope::Item);

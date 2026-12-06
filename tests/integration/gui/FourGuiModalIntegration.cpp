@@ -600,6 +600,10 @@ bool waitForAll(
             << " engine=" << performance.value(QStringLiteral("engine_running")).toBool()
             << " callbacks=" << performance.value(QStringLiteral("callbacks")).toInteger()
             << " layers=" << states[peer].value("content").toObject().value("overdub_layer_count").toInt()
+            << " audible_layers=" << states[peer].value("content").toObject().value("audible_overdub_layer_count").toInt()
+            << " takes=" << states[peer].value("content").toObject().value("retained_take_count").toInt()
+            << " recording=" << states[peer].value("content").toObject().value("lane_recording_protected").toBool()
+            << " mode=" << states[peer].value("content").toObject().value("track_record_mode").toInt()
             << " undo_steps="
             << states[peer].value("content").toObject().value("track_edit_undo_steps").toInt()
             << " undo_error="
@@ -2171,6 +2175,51 @@ int main(int argc, char* argv[])
                             const auto content = state.value("content").toObject();
                             return content.value("overdub_layer_count").toInt() == layers - 1 &&
                                 content.value("lane_ids").toArray().contains(layerId);
+                        }, states, 30s)) return 1;
+                const int retainedBeforeNewTake = states[1].value("content").toObject().value("retained_take_count").toInt();
+                if (!invokeAndReceive(recorder, "stack-new-take-mode", "looper.edit.new-take", "click") ||
+                    !invokeAndReceive(recorder, "stack-new-take-record", "looper.edit.record", "click")) return 1;
+                if (!waitForAll(coordinator, "new independent take records over the retained layer stack",
+                        [](std::size_t peer, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("lane_recording_protected").toBool() &&
+                                (peer != 1 || content.value("track_record_frames").toInteger() >
+                                    content.value("track_record_loop_frames").toInteger() / 4);
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "stack-new-take-stop", "looper.edit.record", "click") ||
+                    !invokeAndReceive(creator, "stack-new-take-playback-stop", "performance.track-toggle", "click")) return 1;
+                if (!waitForAll(coordinator, "new take keeps the previous layers as a silent alternative on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return !content.value("lane_recording_protected").toBool() &&
+                                content.value("overdub_layer_count").toInt() == layers - 1 &&
+                                content.value("audible_overdub_layer_count").toInt() == 0 &&
+                                content.value("retained_take_count").toInt() >= retainedBeforeNewTake + 2;
+                        }, states, 30s)) return 1;
+                const auto stackTakes = snapshotAll(recorder, "stack-take-rows");
+                QString stackUse;
+                for (auto it = stackTakes.controls.cbegin(); it != stackTakes.controls.cend(); ++it) {
+                    const auto value = it.value().value("state").toObject();
+                    if (it.key().endsWith(".select") && value.value("item_kind").toInt() == 2 &&
+                        value.value("track_id").toString() == addedIds[target].toString() && value.value("take_number").toInt() == 1)
+                        stackUse = "looper.take." + value.value("item_id").toString() + ".use";
+                }
+                if (stackUse.isEmpty() || !invokeAndReceive(recorder, "stack-use-take-one", stackUse, "click")) return 1;
+                if (!waitForAll(coordinator, "Use Take restores every owned overdub layer on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            return state.value("content").toObject().value("audible_overdub_layer_count").toInt() == layers - 1;
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "stack-use-undo", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "Undo returns to the separate new take on four peers",
+                        [](std::size_t, const QJsonObject& state) {
+                            return state.value("content").toObject().value("audible_overdub_layer_count").toInt() == 0;
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "stack-recording-undo", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "Undo new take restores the original layer stack on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("retained_take_count").toInt() == retainedBeforeNewTake &&
+                                content.value("audible_overdub_layer_count").toInt() == layers - 1;
                         }, states, 30s)) return 1;
                 const auto retainedTakes = states[1].value("content").toObject().value("retained_take_count").toInt();
                 const auto layerTrackId = addedIds[target];

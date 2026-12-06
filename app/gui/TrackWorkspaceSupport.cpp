@@ -827,3 +827,52 @@ bool reconcileSynchronizedSongStructure(
     localSong.insert("looper", looper);
     return true;
 }
+
+bool reconcilePendingRecordedItems(QJsonObject& song, const LooperProject& local,
+                                   const QSet<QString>& pendingIds)
+{
+    if (pendingIds.isEmpty()) return true;
+    LooperProject received;
+    if (!received.loadJson(song.value(QStringLiteral("looper")).toObject())) return false;
+    auto incoming = received.toJson(true);
+    auto banks = incoming.value("banks").toArray();
+    const auto expectedBanks = local.toJson(true).value("banks").toArray();
+    bool complete = true;
+    for (const auto& bankValue : expectedBanks)
+    {
+        const auto expectedBank = bankValue.toObject();
+        for (int bankIndex = 0; bankIndex < banks.size(); ++bankIndex)
+        {
+            auto bank = banks[bankIndex].toObject();
+            if (bank.value("id") != expectedBank.value("id")) continue;
+            auto items = bank.value("lanes").toArray();
+            const auto expectedItems = expectedBank.value("lanes").toArray();
+            for (int expectedIndex = 0; expectedIndex < expectedItems.size(); ++expectedIndex)
+            {
+                const auto expected = expectedItems[expectedIndex].toObject();
+                if (!pendingIds.contains(expected.value("id").toString())) continue;
+                int found = -1;
+                for (int i = 0; i < items.size(); ++i)
+                    if (items[i].toObject().value("id") == expected.value("id")) { found = i; break; }
+                bool matches = found >= 0;
+                const auto actual = found >= 0 ? items[found].toObject() : QJsonObject{};
+                for (const auto* key : {"asset_hash", "item_kind", "track_id", "take_number", "parent_take_number",
+                        "source_frames", "start_frame", "stop_frame", "loop_start_frame", "loop_end_frame",
+                        "loop_enabled", "fade_in_frames", "fade_out_frames"})
+                    matches = matches && actual.value(key) == expected.value(key);
+                if (matches) continue;
+                complete = false;
+                if (found >= 0) items[found] = expected;
+                else items.insert(qMin(expectedIndex, static_cast<int>(items.size())), expected);
+            }
+            bank.insert("lanes", items); banks[bankIndex] = bank;
+            break;
+        }
+    }
+    if (!complete)
+    {
+        incoming.insert("banks", banks);
+        song.insert("looper", incoming);
+    }
+    return complete;
+}

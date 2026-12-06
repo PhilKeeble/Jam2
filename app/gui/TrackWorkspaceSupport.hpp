@@ -25,21 +25,23 @@ struct TrackItemMetadata {
     QString trackId;
     int takeNumber = 0;
     qint64 fadeInFrames = 0, fadeOutFrames = 0;
+    int parentTakeNumber = 0;
     static TrackItemMetadata fromLane(const LooperLane& lane) {
-        return {lane.itemKind,lane.trackId,lane.takeNumber,lane.fadeInFrames,lane.fadeOutFrames};
+        return {lane.itemKind,lane.trackId,lane.takeNumber,lane.fadeInFrames,lane.fadeOutFrames,lane.parentTakeNumber};
     }
     static TrackItemMetadata fromJson(const QJsonObject& object) {
         const auto frame=[](const QJsonValue& value){return value.isString()?value.toString().toLongLong():value.toInteger();};
         return {static_cast<TrackItemKind>(object.value("item_kind").toInt()),object.value("track_id").toString(),
-            object.value("take_number").toInt(),frame(object.value("fade_in_frames")),frame(object.value("fade_out_frames"))};
+            object.value("take_number").toInt(),frame(object.value("fade_in_frames")),frame(object.value("fade_out_frames")),object.value("parent_take_number").toInt()};
     }
     void writeTo(QJsonObject& object) const {
-        if(kind==TrackItemKind::Track&&takeNumber==0&&fadeInFrames==0&&fadeOutFrames==0)return;
+        if(kind==TrackItemKind::Track&&takeNumber==0&&fadeInFrames==0&&fadeOutFrames==0&&parentTakeNumber==0)return;
         object.insert("item_kind",static_cast<int>(kind));object.insert("track_id",trackId);object.insert("take_number",takeNumber);
+        object.insert("parent_take_number",parentTakeNumber);
         object.insert("fade_in_frames",QString::number(fadeInFrames));object.insert("fade_out_frames",QString::number(fadeOutFrames));
     }
     void applyTo(LooperLane& lane) const {
-        lane.itemKind=kind;lane.trackId=trackId;lane.takeNumber=takeNumber;lane.fadeInFrames=fadeInFrames;lane.fadeOutFrames=fadeOutFrames;
+        lane.itemKind=kind;lane.trackId=trackId;lane.takeNumber=takeNumber;lane.fadeInFrames=fadeInFrames;lane.fadeOutFrames=fadeOutFrames;lane.parentTakeNumber=parentTakeNumber;
     }
 };
 
@@ -146,3 +148,8 @@ private:
     struct Proposal { QString source; QJsonObject song; };
     QVector<Proposal> proposals_;
 };
+
+// Keep every item created/changed by a recording until the coordinator has
+// acknowledged the complete edit, including metadata-only layer take headers.
+bool reconcilePendingRecordedItems(QJsonObject& song, const LooperProject& local,
+                                   const QSet<QString>& pendingIds);

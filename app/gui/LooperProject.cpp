@@ -33,6 +33,7 @@ bool validLaneState(const LooperLane& lane)
         static_cast<int>(lane.itemKind) >= 0 && static_cast<int>(lane.itemKind) <= 3 &&
         (lane.itemKind == TrackItemKind::Track ? lane.trackId.isEmpty() : !lane.trackId.isEmpty()) &&
         lane.takeNumber >= 0 && lane.takeNumber <= 1000000 &&
+        lane.parentTakeNumber >= 0 && lane.parentTakeNumber <= 1000000 &&
         lane.fadeInFrames >= 0 && lane.fadeOutFrames >= 0 &&
         lane.fadeInFrames <= jam2::application::limits::kMaximumAssetFrames &&
         lane.fadeOutFrames <= jam2::application::limits::kMaximumAssetFrames &&
@@ -261,13 +262,23 @@ bool LooperProject::setTiming(int bankIndex, LooperBankTiming timing)
     hasSerializedTiming_ = true;
     return true;
 }
+bool looperLaneAudible(const LooperLane& lane, const QVector<LooperLane>& lanes) noexcept
+{
+    if (lane.itemKind == TrackItemKind::Take) return false;
+    if (lane.itemKind != TrackItemKind::Layer || lane.parentTakeNumber == 0) return true;
+    for (const auto& root : lanes)
+        if (root.itemKind == TrackItemKind::Track && root.id == lane.trackId)
+            return qMax(1, root.takeNumber) == lane.parentTakeNumber;
+    return false;
+}
+
 int LooperProject::sectionPlaybackBeats(int bankIndex, int minimumBeats, int sampleRate) const noexcept
 {
     if (bankIndex < 0 || bankIndex >= banks_.size() || sampleRate <= 0) return 0;
     const auto timing = resolvedTiming(bankIndex);
     qint64 end = 0;
     for (const auto& lane : banks_.at(bankIndex).lanes)
-        if (lane.itemKind != TrackItemKind::Take)
+        if (looperLaneAudible(lane, banks_.at(bankIndex).lanes))
             end = qMax(end, jam2::gui::looperLaneTimelineEnd(lane, lane.sourceFrames, sampleRate));
     return qMax(qMax(1, minimumBeats), jam2::gui::sectionBeatCountForTimelineEnd(
         end, sampleRate, timing.bpm, timing.tempoPulseUnits, timing.beatsPerBar));
@@ -566,7 +577,7 @@ QJsonObject LooperProject::toJson(bool syncCompatibleOnly) const
             }
             QJsonObject laneObject{{"id", lane.id}, {"asset_hash", lane.assetHash},
                 {"item_kind", static_cast<int>(lane.itemKind)}, {"track_id", lane.trackId},
-                {"take_number", lane.takeNumber},
+                {"take_number", lane.takeNumber}, {"parent_take_number", lane.parentTakeNumber},
                 {"fade_in_frames", QString::number(lane.fadeInFrames)},
                 {"fade_out_frames", QString::number(lane.fadeOutFrames)},
                 {"name", lane.name}, {"sample_rate", lane.sampleRate},
@@ -734,14 +745,17 @@ bool LooperProject::loadJson(const QJsonObject& object)
             lane.originKind = laneObject.value(QStringLiteral("origin_kind")).toString();
             const auto kind = laneObject.value("item_kind");
             const auto take = laneObject.value("take_number");
+            const auto parentTake = laneObject.value("parent_take_number");
             if ((!kind.isUndefined() && (!kind.isDouble() || kind.toDouble() != kind.toInt() || kind.toInt() < 0 || kind.toInt() > 3)) ||
                 (!take.isUndefined() && (!take.isDouble() || take.toDouble() != take.toInt() || take.toInt() < 0 || take.toInt() > 1000000)) ||
+                (!parentTake.isUndefined() && (!parentTake.isDouble() || parentTake.toDouble() != parentTake.toInt() || parentTake.toInt() < 0 || parentTake.toInt() > 1000000)) ||
                 (!laneObject.value("track_id").isUndefined() && !laneObject.value("track_id").isString()) ||
                 !validJsonFrameValue(laneObject.value("fade_in_frames")) ||
                 !validJsonFrameValue(laneObject.value("fade_out_frames"))) return false;
             lane.itemKind = static_cast<TrackItemKind>(kind.toInt());
             lane.trackId = laneObject.value("track_id").toString();
             lane.takeNumber = take.toInt();
+            lane.parentTakeNumber = parentTake.toInt();
             lane.fadeInFrames = jsonFrame(laneObject, "fade_in_frames", 0);
             lane.fadeOutFrames = jsonFrame(laneObject, "fade_out_frames", 0);
             if (lane.trackId.size() > kMaxIdCharacters ||

@@ -119,6 +119,7 @@ public:
     jam2::gui::ListeningToolsController listeningTools;
     LooperProject looperProject;
     TrackEditController trackEditor{looperProject};
+    QSet<QString> pendingRecordedItemIds;
     std::optional<TrackFrameRange> punchRecordingRange;
     TrackRecordMode recordingMode = TrackRecordMode::NewTake;
     QMap<QString, TrackRecordingInput> recordingInputs;
