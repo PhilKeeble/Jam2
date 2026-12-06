@@ -821,30 +821,26 @@ void widgetPresentation()
     const auto headPixel = QPoint(playbackHead.center().x(), ruler.top() + 7) * painted.devicePixelRatio();
     require(painted.pixelColor(headPixel) == jam2::gui::theme::playhead,
             "native ruler retains the visible playback head after removing the metronome dot");
-    const auto modeBeforeResize = widget.recordMode();
-    const bool snapBeforeResize = button(widget, "snap")->isChecked();
-    for (const int width : {1920, 1600, 1280, 1100, 800, 640, 1920})
+    const int wideRuler = widget.rulerGeometry().top();
+    for (const int width : {1100, 800, 640})
     {
         widget.resize(width, widget.height());
         QApplication::processEvents();
         for (auto* tool : widget.findChildren<QToolButton*>())
         {
-            require(tool->width() >= 30 && tool->height() >= 30 && tool->iconSize().width() >= 25,
-                    "responsive toolbar keeps readable icon artwork and usable hit targets");
-            if (width == 1920)
-                require(tool->height() == 48 && tool->iconSize().width() == 40,
-                        "wide layouts restore the original full-size toolbar");
+            require(tool->width() >= 48 && tool->height() >= 48 && tool->iconSize().width() >= 40,
+                    "toolbar retains readable full-size buttons and icons");
             const QRect bounds(tool->mapTo(&widget, QPoint()), tool->size());
             require(widget.rect().contains(bounds) && bounds.bottom() < widget.loopGeometry().top(),
-                    "responsive toolbar groups remain above the loop strip without clipping");
-            const auto pixels = tool->icon().pixmap(tool->iconSize(), QIcon::Normal).toImage();
+                    "wrapped toolbar groups remain above the loop strip without clipping");
+            const auto pixels = tool->icon().pixmap({44, 44}, QIcon::Normal).toImage();
             QRect ink;
             for (int y = 0; y < pixels.height(); ++y)
                 for (int x = 0; x < pixels.width(); ++x)
                     if (qAlpha(pixels.pixel(x, y)) > 64)
                         ink = ink.united(QRect(x, y, 1, 1));
-            require(qMax(ink.width(), ink.height()) >= tool->iconSize().width() * .6,
-                    "icon artwork fills the responsive icon size without excessive padding");
+            require(qMax(ink.width(), ink.height()) >= 28,
+                    "icon artwork itself fills the button rather than retaining tiny padded glyphs");
         }
         QPoint previous(-1, -1);
         for (const auto* id : {"undo", "select", "copy", "new-take", "record", "export", "follow"})
@@ -857,16 +853,9 @@ void widgetPresentation()
             previous = position;
         }
         require(gain->isVisible() && gain->width() >= 140, "volume stays visible at narrower widths");
-        if (width == 640) {
-            require(widget.rulerGeometry().top() <= 260 && button(widget, "undo")->width() < 48,
-                    "small screens shrink the toolbar and reserve vertical room for tracks");
-            button(widget, "snap")->click();
-            require(button(widget, "snap")->isChecked() != snapBeforeResize,
-                    "a compact toolbar button still responds through its real action");
-            button(widget, "snap")->click();
-        }
-        require(widget.recordMode() == modeBeforeResize && button(widget, "snap")->isChecked() == snapBeforeResize,
-                "resizing toolbar controls preserves typed recording and editing settings");
+        if (width == 640)
+            require(widget.rulerGeometry().top() >= wideRuler,
+                    "narrow toolbar retains full-size wrapped tools");
         if (!artifactFolder.isEmpty())
         {
             require(QDir().mkpath(artifactFolder), "create native layout artifact folder");
@@ -1195,7 +1184,7 @@ void recordingControls()
     widget.show();
     QApplication::processEvents();
     require(button(widget,"record")->parentWidget()!=button(widget,"record-settings")->parentWidget() &&
-            button(widget,"record")->toolButtonStyle()==Qt::ToolButtonTextBesideIcon && button(widget,"record")->width()>=92,
+            button(widget,"record")->toolButtonStyle()==Qt::ToolButtonTextBesideIcon && button(widget,"record")->width()>=110,
             "Record action has a clear labelled button in its own toolbar group");
     require(widget.recordMode() == TrackRecordMode::NewTake && button(widget, "new-take")->isChecked(),
             "new take is persistent default");

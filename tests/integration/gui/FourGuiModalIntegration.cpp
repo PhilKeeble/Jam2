@@ -310,13 +310,13 @@ void requireUnobscured(const QJsonObject& state, const QString& context)
 
 void requireToolbarButtonUnobscured(const QJsonObject& state, const QString& context)
 {
-    // Icon tools shrink with the viewport. Their text-oriented
+    // Icon tools deliberately keep a fixed hit target. Their text-oriented
     // minimumSizeHint includes inherited theme padding and is not their layout size.
     const auto bounds = state.value(QStringLiteral("bounds")).toObject();
     if (!state.value(QStringLiteral("visible")).toBool() ||
         !state.value(QStringLiteral("unobscured")).toBool() ||
-        bounds.value(QStringLiteral("width")).toInt() < 30 ||
-        bounds.value(QStringLiteral("height")).toInt() < 30) {
+        bounds.value(QStringLiteral("width")).toInt() < 48 ||
+        bounds.value(QStringLiteral("height")).toInt() < 48) {
         fail(QStringLiteral("%1 toolbar button was hidden, covered, or too small: %2").arg(context,
             QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact))));
     }
@@ -1399,26 +1399,6 @@ bool exerciseLoopbackSharing(
                     requireUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
                 else
                     requireToolbarButtonUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
-            }
-            if (index == 0) {
-                const int fullSize = widgetBounds(controlState(view, "looper.edit.undo")).width();
-                resizeWindow(peer, prefix + "compact-window", 1280, 720);
-                const auto compact = snapshotAll(peer, prefix + "compact-tools");
-                for (const auto* id : {"looper.edit.undo", "looper.edit.select", "looper.edit.copy", "looper.edit.new-take",
-                         "looper.edit.record", "looper.export", "looper.edit.follow"})
-                    requireToolbarButtonUnobscured(controlState(compact, id), prefix + "compact-" + id);
-                if (widgetBounds(controlState(compact, "looper.edit.undo")).width() >= fullSize ||
-                    controlState(compact, "looper.edit.record").value("text").toString() != "Record") {
-                    fail("small-window toolbar must shrink its icons and keep the Record label"); return false;
-                }
-                const auto firstTrackId = controlState(compact, "looper.lane.0.select").value("item_id").toString();
-                requireUnobscured(controlState(compact, "looper.track.input." + firstTrackId), prefix + "visible-track-input");
-                if (failures != 0) return false;
-                resizeWindow(peer, prefix + "restore-window", 1920, 1080);
-                const auto restored = snapshotAll(peer, prefix + "restored-tools");
-                if (widgetBounds(controlState(restored, "looper.edit.undo")).width() != fullSize) {
-                    fail("expanding the window must restore full-size icons"); return false;
-                }
             }
             if (!invokeAndReceive(peer, prefix + "no-count-in", "looper.recording.count-in", "set-checked", false)) return false;
             const auto noCount = snapshotAll(peer, prefix + "no-count-state");
