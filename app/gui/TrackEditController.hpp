@@ -50,6 +50,8 @@ public:
     bool move(int bank, int item, int targetTrack, qint64 frame);
     bool trim(int bank, int item, qint64 start, qint64 sourceStart, qint64 sourceEnd);
     bool setFades(int bank, int item, qint64 inFrames, qint64 outFrames);
+    enum class WavRemovalScope { Item, Take, Track };
+    bool removeWav(int bank, int item, WavRemovalScope scope);
     bool removeClip(int bank, int item);
     bool removeTrack(int bank, int track);
     bool setMix(int bank, int track, double gain, bool muted, bool solo);

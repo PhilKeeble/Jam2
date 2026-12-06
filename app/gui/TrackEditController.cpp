@@ -141,11 +141,14 @@ bool TrackEditController::apply(const Edit& edit, bool reverse)
         if (project_.banks()[bank].id != edit.bankId)
             continue;
         auto lanes = project_.banks()[bank].lanes;
-        QSet<QString> ids;
+        // Remove obsolete items first, then restore items in their timeline-list
+        // order. Hash iteration can reorder a take's sections when undoing a clear.
+        QVector<QString> ids;
         for (const auto& lane : expected)
-            ids.insert(lane.id);
+            if (findItem(desired, lane.id) < 0)
+                ids.append(lane.id);
         for (const auto& lane : desired)
-            ids.insert(lane.id);
+            ids.append(lane.id);
         for (const auto& id : ids)
         {
             const int a = findItem(expected, id), b = findItem(desired, id), c = findItem(lanes, id);
@@ -311,19 +314,41 @@ bool TrackEditController::setFades(int bank, int item, qint64 in, qint64 out)
         return true;
     });
 }
-bool TrackEditController::removeClip(int bank, int item)
+bool TrackEditController::removeWav(int bank, int item, WavRemovalScope scope)
 {
     if (!validIndex(project_, bank, item))
         return false;
-    return change(bank, QStringLiteral("Remove WAV"),
-                  [=](auto& lanes)
-                  {
-        if (lanes[item].itemKind == TrackItemKind::Track)
-            emptyAsset(lanes[item]);
-        else
-            lanes.removeAt(item);
-        return true;
-    });
+    const auto target = project_.banks()[bank].lanes[item];
+    const auto owner = ownerId(target);
+    if (scope == WavRemovalScope::Take && target.itemKind != TrackItemKind::Take)
+        return false;
+    return change(bank, scope == WavRemovalScope::Track ? QStringLiteral("Clear track audio") :
+        scope == WavRemovalScope::Take ? QStringLiteral("Remove take") : QStringLiteral("Remove WAV"),
+        [=](auto& lanes) {
+            if (scope == WavRemovalScope::Track)
+            {
+                const int root = findItem(lanes, owner);
+                if (root < 0 || lanes[root].itemKind != TrackItemKind::Track) return false;
+                emptyAsset(lanes[root]);
+                lanes[root].takeNumber = 0;
+                lanes.erase(std::remove_if(lanes.begin(), lanes.end(), [&](const auto& lane) {
+                    return ownerId(lane) == owner && lane.id != owner;
+                }), lanes.end());
+            }
+            else if (scope == WavRemovalScope::Take)
+                lanes.erase(std::remove_if(lanes.begin(), lanes.end(), [&](const auto& lane) {
+                    return lane.itemKind == TrackItemKind::Take && ownerId(lane) == owner &&
+                        (target.takeNumber > 0 ? lane.takeNumber == target.takeNumber : lane.id == target.id);
+                }), lanes.end());
+            else if (target.itemKind == TrackItemKind::Track)
+                emptyAsset(lanes[item]);
+            else lanes.removeAt(item);
+            return true;
+        });
+}
+bool TrackEditController::removeClip(int bank, int item)
+{
+    return removeWav(bank, item, WavRemovalScope::Item);
 }
 bool TrackEditController::removeTrack(int bank, int track)
 {
@@ -466,6 +491,20 @@ bool TrackEditController::editTracks(int bank, const QSet<QString>& tracks, Grou
             if (row < 0 || lanes[row].itemKind != TrackItemKind::Track)
                 return false;
         }
+        if (edit == GroupEdit::RemoveWavs)
+        {
+            for (int i = lanes.size() - 1; i >= 0; --i)
+                if (tracks.contains(ownerId(lanes[i])))
+                {
+                    if (lanes[i].itemKind == TrackItemKind::Track)
+                    {
+                        emptyAsset(lanes[i]);
+                        lanes[i].takeNumber = 0;
+                    }
+                    else lanes.removeAt(i);
+                }
+            return true;
+        }
         const auto chosen = [&](const LooperLane& lane)
         {
             return tracks.contains(ownerId(lane)) && lane.itemKind != TrackItemKind::Take &&
@@ -488,32 +527,21 @@ bool TrackEditController::editTracks(int bank, const QSet<QString>& tracks, Grou
         for (const auto& lane : originals)
             if (chosen(lane))
             {
-                if (edit != GroupEdit::RemoveWavs && delta > 0 &&
-                    endFrame(lane) > (std::numeric_limits<qint64>::max)() - delta)
+                if (delta > 0 && endFrame(lane) > (std::numeric_limits<qint64>::max)() - delta)
                     return false;
                 const int row = findItem(lanes, lane.id);
-                if (edit == GroupEdit::RemoveWavs)
+                auto updated = lane;
+                updated.startFrame += delta;
+                updated.stopFrame = endFrame(lane) + delta;
+                if (edit == GroupEdit::Duplicate)
                 {
-                    if (lane.itemKind == TrackItemKind::Track)
-                        emptyAsset(lanes[row]);
-                    else
-                        lanes.removeAt(row);
+                    updated.trackId = ownerId(lane);
+                    updated.itemKind = TrackItemKind::Clip;
+                    updated.id = freshId();
+                    lanes.append(updated);
                 }
                 else
-                {
-                    auto updated = lane;
-                    updated.startFrame += delta;
-                    updated.stopFrame = endFrame(lane) + delta;
-                    if (edit == GroupEdit::Duplicate)
-                    {
-                        updated.trackId = ownerId(lane);
-                        updated.itemKind = TrackItemKind::Clip;
-                        updated.id = freshId();
-                        lanes.append(updated);
-                    }
-                    else
-                        lanes[row] = updated;
-                }
+                    lanes[row] = updated;
             }
         return true;
     });

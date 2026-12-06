@@ -1356,7 +1356,123 @@ void useTakeWorkflow()
     click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     require(collapsed.isNull(), "collapsed take controls are hidden and cleaned up");
+    require(editor.removeWav(0, 0, TrackEditController::WavRemovalScope::Track) &&
+                QFileInfo::exists(root.assetPath) && QFileInfo::exists(take2.assetPath) && editor.undo(),
+            "clearing track audio preserves the real WAV files and Undo source references");
 }
+void scopedWavRemoval()
+{
+    using Scope = TrackEditController::WavRemovalScope;
+    auto project = ::project();
+    project.banks()[0].lanes[0].stopFrame = 24000;
+    project.banks()[0].lanes[0].loopStartFrame = 0;
+    project.banks()[0].lanes[0].loopEndFrame = 24000;
+    project.banks()[0].lanes[0].takeNumber = 1;
+    project.banks()[0].lanes[0].gainDb = -6;
+    project.banks()[0].lanes[0].muted = true;
+    auto clip = source("comp-part", 'c', 24000); clip.itemKind = TrackItemKind::Clip;
+    clip.trackId = "guitar"; clip.startFrame = 24000; clip.stopFrame = 48000; clip.takeNumber = 2;
+    require(project.appendLane(0, clip), "append comp segment");
+    auto first = source("take-a", 'a', 48000); first.itemKind = TrackItemKind::Take;
+    first.assetPath = project.banks()[0].lanes[0].assetPath;
+    first.trackId = "guitar"; first.takeNumber = 1; first.loopStartFrame = 0;
+    first.stopFrame = first.loopEndFrame = 24000;
+    require(project.appendLane(0, first), "append take first part");
+    auto second = first; second.id = "take-b"; second.startFrame = second.loopStartFrame = 24000;
+    second.stopFrame = second.loopEndFrame = 48000;
+    require(project.appendLane(0, second), "append take second part");
+    auto alternative = first; alternative.id = "alternative"; alternative.takeNumber = 2;
+    require(project.appendLane(0, alternative), "append different take");
+    auto layer = source("layer", 'd', 48000); layer.itemKind = TrackItemKind::Layer;
+    layer.trackId = "guitar"; layer.takeNumber = 1;
+    require(project.appendLane(0, layer), "append layer with matching take number");
+    const auto original = project.toJson();
+    TrackEditController editor(project);
+    const auto index = [&](const QString& id) { for (int i = 0; i < project.banks()[0].lanes.size(); ++i)
+        if (project.banks()[0].lanes[i].id == id) return i; return -1; };
+    require(!editor.removeWav(-1, 0, Scope::Track) && !editor.removeWav(0, index("layer"), Scope::Take) && project.toJson() == original,
+            "invalid removal scopes leave the project unchanged");
+    require(editor.removeWav(0, 0, Scope::Item) && project.banks()[0].lanes[0].assetHash.isEmpty() && index("comp-part") >= 0 && index("take-a") >= 0 && index("layer") >= 0,
+            "removing the root waveform part does not clear the rest of the track");
+    require(editor.undo() && project.toJson() == original, "root part removal undo restores exact source");
+    require(editor.removeWav(0, index("take-b"), Scope::Item) && index("take-a") >= 0 && index("take-b") < 0 && index("layer") >= 0,
+            "a specific take section removes only that section");
+    require(editor.undo() && editor.removeWav(0, index("take-a"), Scope::Take) && index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 && index("layer") >= 0 && !project.banks()[0].lanes[0].assetHash.isEmpty(),
+            "whole-take removal removes all its sections and preserves main audio, other takes, and layers");
+    require(editor.undo() && editor.removeWav(0, 0, Scope::Track) && project.banks()[0].lanes.size() == 2 &&
+                project.banks()[0].lanes[0].assetHash.isEmpty() && project.banks()[0].lanes[0].takeNumber == 0 &&
+                project.banks()[0].lanes[0].gainDb == -6 && project.banks()[0].lanes[0].muted && project.banks()[0].lanes[1].id == "bass",
+            "clearing the track removes every child while keeping lane identity and mix controls");
+    require(editor.undo() && project.toJson() == original && editor.redo() && editor.undo(), "whole-track clear undo/redo restores every take and part exactly");
+    require(editor.removeClip(0, 0), "empty the primary clip only");
+    const auto emptyRoot = project.toJson();
+    require(editor.removeWav(0, 0, Scope::Track) && project.banks()[0].lanes.size() == 2 && editor.undo() && project.toJson() == emptyRoot,
+            "a track with an empty primary clip can still clear and restore its takes and layers");
+    require(editor.editTracks(0, {"guitar", "bass"}, TrackEditController::GroupEdit::RemoveWavs) &&
+                project.banks()[0].lanes.size() == 2 && editor.undo() && project.toJson() == emptyRoot,
+            "multi-track audio removal uses the same complete-track scope");
+    require(project.loadJson(original), "reset WAV removal GUI fixture"); editor.clearHistory();
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor); widget.resize(1100, 1000);
+    const auto refresh = [&] { QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& lane : project.banks()[0].lanes) views.append({lane, lane.assetPath, lane.sourceFrames, {}});
+        widget.setLanes(views, 0, 0, -1, 48000, 96000, 120, 4, false); };
+    widget.onEdited = refresh; refresh(); widget.show(); QApplication::processEvents();
+    const auto removeMenu = [&](QPoint point, bool cancel = false, bool disabled = false, bool optionsButton = false) {
+        bool seen = false;
+        QTimer::singleShot(0, [&] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                seen = menu->actions()[0]->text() == "Remove WAV" && menu->actions()[0]->isEnabled() != disabled;
+                if (cancel || disabled) menu->close();
+                else { menu->setActiveAction(menu->actions()[0]); QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier); QApplication::sendEvent(menu, &enter); }
+            }
+        });
+        mouse(widget, QEvent::MouseButtonPress, point, optionsButton ? Qt::LeftButton : Qt::RightButton);
+        require(seen, "real WAV popup exposes the correctly gated scoped action");
+    };
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    removeMenu(widget.clipGeometry(0).center());
+    require(project.banks()[0].lanes[0].assetHash.isEmpty() && index("comp-part") >= 0 && index("take-a") >= 0,
+            "root comp waveform context menu removes only that part");
+    button(widget, "undo")->click();
+    const auto headerPoint = [&] { return QPoint(40, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Arm).top() - 80); };
+    removeMenu(headerPoint(), true);
+    require(project.toJson() == original, "cancelling track audio removal preserves all takes");
+    removeMenu(widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Menu).center(), false, false, true);
+    require(project.banks()[0].lanes.size() == 2 && project.banks()[0].lanes[0].assetHash.isEmpty(), "track options button clears all audio and keeps lane");
+    button(widget, "undo")->click();
+    removeMenu(QPoint(40, widget.takeGeometry(index("take-a")).center().y()));
+    require(index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 && index("layer") >= 0,
+            "take header context menu removes only that complete take");
+    button(widget, "undo")->click();
+    removeMenu(widget.takeGeometry(index("take-b")).center());
+    require(index("take-a") >= 0 && index("take-b") < 0, "take waveform context menu targets the clicked section rather than the row's first section");
+    button(widget, "undo")->click();
+    removeMenu(QPoint(40, widget.takeGeometry(index("layer")).center().y()));
+    require(index("layer") < 0 && index("take-a") >= 0 && index("comp-part") >= 0, "layer header removal preserves takes and comp parts");
+    button(widget, "undo")->click();
+    click(widget, widget.clipGeometry(0).center()); refresh();
+    key(widget, Qt::Key_Delete);
+    require(project.banks()[0].lanes[0].assetHash.isEmpty() && index("take-a") >= 0 && index("layer") >= 0,
+            "Delete preserves specific root-part selection across routine snapshot refresh");
+    button(widget, "undo")->click();
+    auto pending = widget.laneViews(); pending[index("take-b")].transfer.availability = TrackWavAvailability::Receiving;
+    widget.setLanes(pending, 0, 0, -1, 48000, 96000, 120, 4, false);
+    removeMenu(headerPoint(), false, true);
+    require(project.toJson() == original, "pending child WAV prevents a partial whole-track clear");
+    refresh();
+    click(widget, headerPoint());
+    key(widget, Qt::Key_Delete);
+    require(project.banks()[0].lanes.size() == 2, "Delete after track header selection clears all its audio");
+    button(widget, "undo")->click();
+    click(widget, QPoint(widget.rulerGeometry().right() - 8, widget.clipGeometry(0).center().y()));
+    button(widget, "delete")->click();
+    require(project.banks()[0].lanes.size() == 2, "toolbar removal from empty track-lane space uses track scope");
+    button(widget, "undo")->click();
+    widget.setInteractionsProtected(true); key(widget, Qt::Key_Delete);
+    require(project.toJson() == original, "recording protection blocks scoped removals");
+}
+
 void punchRangeValidation()
 {
     LooperProject project;
@@ -1849,6 +1965,7 @@ int main(int argc, char** argv)
         widgetActions();
         recordingControls();
         useTakeWorkflow();
+        scopedWavRemoval();
         punchRangeValidation();
         punchSchedule();
         emptyTimelinePlayback();

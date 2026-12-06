@@ -394,7 +394,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
     add("Timeline", QStringLiteral("Duplicate the entire timeline after its end"), "timeline");
     add("Remove WAV",
-        QStringLiteral("Remove selected WAV only \u00b7 Delete \u00b7 keep track and source file"), "delete");
+        QStringLiteral("Remove selected audio \u00b7 Delete \u00b7 a track selection clears all its clips, takes and layers; a part selection removes only that part"), "delete");
     group(QStringLiteral("RECORDING SETTINGS"));
     auto* modes = new QButtonGroup(this);
     modes->setExclusive(true);
@@ -596,7 +596,9 @@ bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QStri
         const int item = id.section('.', 2, 2).toInt(&ok);
         if (ok)
         {
-            selectTrack(item, false);
+            const auto kind = laneViews()[item].lane.itemKind;
+            selectTrack(item, false, kind == TrackItemKind::Track ? TrackEditController::WavRemovalScope::Track :
+                kind == TrackItemKind::Take ? TrackEditController::WavRemovalScope::Take : TrackEditController::WavRemovalScope::Item);
             update();
         }
     }
@@ -606,6 +608,7 @@ bool TrackTimelineWidget::invokeGuiVirtualControl(const QString& id, const QStri
 void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int bank, int armed, int rate,
                                    qint64 frames, double bpm, int pulses, bool snap)
 {
+    const QString previousSelection = selected_ >= 0 && selected_ < laneViews().size() ? laneViews()[selected_].lane.id : QString{};
     const int previousHeight = height();
     if (gesture_.kind == Drag::Move && multiSelection_ && selectedTracks_.size() > 1)
     {
@@ -654,6 +657,12 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
     LooperLaneStackWidget::setLanes(std::move(lanes), selected, bank, armed, rate, frames, bpm, pulses, snap);
     bank_ = bank;
     selected_ = selected;
+    if (selected_ >= 0 && selected_ < laneViews().size() && previousSelection != laneViews()[selected_].lane.id)
+    {
+        const auto kind = laneViews()[selected_].lane.itemKind;
+        selectedRemovalScope_ = kind == TrackItemKind::Track ? TrackEditController::WavRemovalScope::Track :
+            kind == TrackItemKind::Take ? TrackEditController::WavRemovalScope::Take : TrackEditController::WavRemovalScope::Item;
+    }
     armed_ = armed;
     recordButton_->setEnabled(recordActionAvailable());
     rate_ = qMax(1, rate);
@@ -756,7 +765,11 @@ bool TrackTimelineWidget::takeReady(int item) const
 void TrackTimelineWidget::useTake(int item)
 {
     if (takeReady(item))
+    {
+        selectTrack(item, false, TrackEditController::WavRemovalScope::Take);
+        if (onSelected) onSelected(item);
         commit(editor_->useTake(bank_, item));
+    }
     syncTakeControls();
 }
 void TrackTimelineWidget::syncTakeControls()
@@ -1398,7 +1411,7 @@ LooperLane TrackTimelineWidget::displayedLane(int item) const
     return lane;
 }
 
-void TrackTimelineWidget::selectTrack(int item, bool toggle)
+void TrackTimelineWidget::selectTrack(int item, bool toggle, TrackEditController::WavRemovalScope scope)
 {
     const int root = rootFor(item);
     if (root < 0)
@@ -1418,6 +1431,7 @@ void TrackTimelineWidget::selectTrack(int item, bool toggle)
         selectedTracks_ = {id};
     }
     selected_ = item;
+    selectedRemovalScope_ = scope;
     updateSelectionSpan();
     update();
 }
@@ -2204,7 +2218,7 @@ void TrackTimelineWidget::action(const QString& name)
     }
     if (name == "delete")
     {
-        commit(editor_->removeClip(bank_, selected_));
+        removeWav(selected_, selectedRemovalScope_);
         return;
     }
 }
@@ -2240,15 +2254,21 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
             update();
             return;
         }
-        int item = selected_;
-        for (int i = 0; i < laneViews().size(); ++i)
-            if (!laneViews()[i].lane.assetHash.isEmpty() && clipGeometry(i).contains(pos))
-                item = i;
         const int r = rowAt(pos.y());
-        if (pos.x() < header && r >= 0)
-            item = rows_[r].root;
-        if (item >= 0)
-            menu(item, e->globalPosition().toPoint());
+        if (r < 0) return;
+        int item = rows_[r].take >= 0 ? rows_[r].take : rows_[r].root;
+        auto scope = rows_[r].take < 0 ? TrackEditController::WavRemovalScope::Track :
+            laneViews()[item].lane.itemKind == TrackItemKind::Take ? TrackEditController::WavRemovalScope::Take :
+                TrackEditController::WavRemovalScope::Item;
+        if (pos.x() >= header)
+            for (int i = laneViews().size() - 1; i >= 0; --i)
+                if (!laneViews()[i].lane.assetHash.isEmpty() && clipGeometry(i).contains(pos))
+                {
+                    item = i;
+                    scope = TrackEditController::WavRemovalScope::Item;
+                    break;
+                }
+        menu(item, e->globalPosition().toPoint(), scope);
         return;
     }
     if (e->button() != Qt::LeftButton || protected_)
@@ -2303,7 +2323,7 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     }
     if (e->modifiers() & Qt::ControlModifier)
     {
-        selectTrack(r.root, true);
+        selectTrack(r.root, true, TrackEditController::WavRemovalScope::Track);
         gesture_ = {};
         if (onSelected)
             onSelected(selected_);
@@ -2312,7 +2332,10 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
     }
     if (pos.x() < header)
     {
-        selectTrack(r.root, false);
+        const int target = r.take >= 0 ? r.take : r.root;
+        selectTrack(target, false, r.take < 0 ? TrackEditController::WavRemovalScope::Track :
+            laneViews()[target].lane.itemKind == TrackItemKind::Take ? TrackEditController::WavRemovalScope::Take :
+                TrackEditController::WavRemovalScope::Item);
         if (onSelected)
             onSelected(selected_);
         if (r.take < 0)
@@ -2349,26 +2372,29 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
                     requestRemoveTrack(r.root);
             }
             else if (headerActionGeometry(r.root, HeaderAction::Menu).contains(pos))
-                menu(r.root, e->globalPosition().toPoint());
+                menu(r.root, e->globalPosition().toPoint(), TrackEditController::WavRemovalScope::Track);
         }
         update();
         return;
     }
     if (r.take >= 0 && laneViews()[r.take].lane.itemKind == TrackItemKind::Take)
     {
+        int source = r.take;
+        bool hitPart = false;
+        for (int i = 0; i < laneViews().size(); ++i)
+            if (laneViews()[i].lane.itemKind == TrackItemKind::Take && takeGeometry(i).contains(pos))
+            {
+                source = i;
+                hitPart = true;
+            }
+        selectTrack(source, false, hitPart ? TrackEditController::WavRemovalScope::Item : TrackEditController::WavRemovalScope::Take);
+        if (onSelected) onSelected(selected_);
         if (tool_ != Tool::Comp)
         {
-            selected_ = r.take;
-            if (onSelected)
-                onSelected(selected_);
             gesture_ = {};
             update();
             return;
         }
-        int source = r.take;
-        for (int i = 0; i < laneViews().size(); ++i)
-            if (laneViews()[i].lane.itemKind == TrackItemKind::Take && takeGeometry(i).contains(pos))
-                source = i;
         gesture_.item = source;
         gesture_.original = laneViews()[gesture_.item].lane;
         gesture_.kind = Drag::Comp;
@@ -2418,6 +2444,10 @@ void TrackTimelineWidget::mousePressEvent(QMouseEvent* e)
         return;
     }
     gesture_ = {};
+    selectTrack(r.take >= 0 ? r.take : r.root, false, r.take < 0 ? TrackEditController::WavRemovalScope::Track :
+        laneViews()[r.take].lane.itemKind == TrackItemKind::Take ? TrackEditController::WavRemovalScope::Take :
+            TrackEditController::WavRemovalScope::Item);
+    if (onSelected) onSelected(selected_);
     if (pos.x() >= header && onSeek)
         onSeek(frameAt(pos.x(), false));
 }
@@ -2614,7 +2644,35 @@ void TrackTimelineWidget::dropEvent(QDropEvent* event)
     onWavDropped(item, event->mimeData()->urls().first().toLocalFile());
     event->acceptProposedAction();
 }
-void TrackTimelineWidget::menu(int item, const QPoint& point)
+bool TrackTimelineWidget::removalAvailable(int item, TrackEditController::WavRemovalScope scope) const
+{
+    if (protected_ || !editor_ || item < 0 || item >= laneViews().size()) return false;
+    const auto& target = laneViews()[item].lane;
+    for (const auto& view : laneViews())
+    {
+        const auto& lane = view.lane;
+        const bool matches = scope == TrackEditController::WavRemovalScope::Track
+            ? TrackEditController::ownerId(lane) == TrackEditController::ownerId(target)
+            : scope == TrackEditController::WavRemovalScope::Take
+                ? lane.itemKind == TrackItemKind::Take && lane.trackId == target.trackId &&
+                    (target.takeNumber > 0 ? lane.takeNumber == target.takeNumber : lane.id == target.id)
+                : lane.id == target.id;
+        if (matches && view.transfer.pending()) return false;
+    }
+    return true;
+}
+void TrackTimelineWidget::removeWav(int item, TrackEditController::WavRemovalScope scope)
+{
+    if (removalAvailable(item, scope)) commit(editor_->removeWav(bank_, item, scope));
+}
+void TrackTimelineWidget::requestRemoveWav(int item)
+{
+    if (item < 0 || item >= laneViews().size()) return;
+    const auto kind = laneViews()[item].lane.itemKind;
+    removeWav(item, kind == TrackItemKind::Track ? TrackEditController::WavRemovalScope::Track :
+        kind == TrackItemKind::Take ? TrackEditController::WavRemovalScope::Take : TrackEditController::WavRemovalScope::Item);
+}
+void TrackTimelineWidget::menu(int item, const QPoint& point, TrackEditController::WavRemovalScope scope)
 {
     if (protected_ || item < 0 || item >= laneViews().size() || laneViews()[item].transfer.pending())
         return;
@@ -2624,13 +2682,20 @@ void TrackTimelineWidget::menu(int item, const QPoint& point)
     auto* analyze = menu.addAction(QStringLiteral("Analyze WAV"));
     auto* reveal = menu.addAction(QStringLiteral("Reveal WAV"));
     const bool hasWav = !laneViews()[item].lane.assetHash.isEmpty();
-    for (auto* entry : {remove, analyze, reveal})
-        entry->setEnabled(hasWav);
+    analyze->setEnabled(hasWav);
+    reveal->setEnabled(hasWav);
+    bool removable = hasWav;
+    if (scope == TrackEditController::WavRemovalScope::Track)
+        for (const auto& view : laneViews())
+            if (TrackEditController::ownerId(view.lane) == id && (view.lane.id != id || !view.lane.assetHash.isEmpty()))
+                removable = true;
+    remove->setEnabled(removable && removalAvailable(item, scope));
     auto* chosen = menu.exec(point);
     item = findId(id);
     if (item < 0 || protected_ || laneViews()[item].transfer.pending())
         return;
-    selectTrack(item, false);
+    if (!chosen) return;
+    selectTrack(item, false, scope);
     if (onSelected)
         onSelected(item);
     if (chosen == remove)

@@ -2127,6 +2127,26 @@ int main(int argc, char* argv[])
                         },
                         states, 30s))
                     return 1;
+                const auto retainedTakes = states[1].value("content").toObject().value("retained_take_count").toInt();
+                const auto layerTrackId = addedIds[target];
+                if (!invokeAndReceive(recorder, "clear-layer-track-select", targetControl + ".select", "click") ||
+                    !invokeAndReceive(recorder, "clear-layer-track-audio", "looper.edit.delete", "click"))
+                    return 1;
+                if (!waitForAll(coordinator, "whole-track removal clears layers and retains the empty lane on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("overdub_layer_count").toInt() == 0 &&
+                                content.value("retained_take_count").toInt() == retainedTakes &&
+                                content.value("active_bank_lane_ids").toArray().contains(layerTrackId);
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "undo-clear-layer-track", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "Undo restores every removed layer on four peers",
+                        [&](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return content.value("overdub_layer_count").toInt() == layers - 1 &&
+                                content.value("retained_take_count").toInt() == retainedTakes &&
+                                content.value("active_bank_lane_ids").toArray().contains(layerTrackId);
+                        }, states, 30s)) return 1;
                 if(!invokeAndReceive(recorder,"park-timeline-marker","looper.playback-cursor","set-value",9000)) return 1;
                 if(!waitForAll(coordinator,"stopped marker is shared across empty timeline space",[](std::size_t,const QJsonObject& state) {
                     return state.value("content").toObject().value("track_playhead_ms").toInteger()==9000;

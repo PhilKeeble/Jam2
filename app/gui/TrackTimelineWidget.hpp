@@ -150,6 +150,7 @@ public:
     QSlider* trackGainSlider(int item) const;
     bool invokeGuiVirtualControl(const QString&, const QString&, const QVariant&, QString&) override;
     void requestRemoveTrack(int item);
+    void requestRemoveWav(int item);
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -241,6 +242,7 @@ private:
     QSet<QString> expanded_;
     QSet<QString> selectedTracks_;
     bool multiSelection_ = false;
+    TrackEditController::WavRemovalScope selectedRemovalScope_ = TrackEditController::WavRemovalScope::Track;
     struct LivePeak
     {
         qint64 endFrame = 0;
@@ -286,11 +288,13 @@ private:
     }
     void commit(bool changed);
     void action(const QString&);
-    void menu(int item, const QPoint&);
+    void menu(int item, const QPoint&, TrackEditController::WavRemovalScope scope);
+    bool removalAvailable(int item, TrackEditController::WavRemovalScope scope) const;
+    void removeWav(int item, TrackEditController::WavRemovalScope scope);
     void drawWave(QPainter&, int, const QRect&, bool);
     LooperLane displayedLane(int item) const;
     void syncInputControls();
-    void selectTrack(int item, bool toggle);
+    void selectTrack(int item, bool toggle, TrackEditController::WavRemovalScope scope = TrackEditController::WavRemovalScope::Item);
     void updateSelectionSpan();
     QRect fadeHandleGeometry(int item, bool in) const;
     Drag clipDragAt(int item, QPoint pos) const;

@@ -1763,11 +1763,7 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         w.regeneratePreparedMix();
         w.syncLooperArrangement();
     };
-    w.looperStack_->onRemoveWav = [&w](int item) {
-        if (!w.sharedRecordingProtected() &&
-            w.trackWorkspace_.trackEditor.removeClip(w.viewedBankIndex_, item))
-            w.looperStack_->onEdited();
-    };
+    w.looperStack_->onRemoveWav = [&w](int item) { w.looperStack_->requestRemoveWav(item); };
     w.looperStack_->onRegionCommitted = [&w](int item, qint64 start, qint64 first, qint64 last) {
         if (!w.sharedRecordingProtected() &&
             w.trackWorkspace_.trackEditor.trim(w.viewedBankIndex_, item, start, first, last))
