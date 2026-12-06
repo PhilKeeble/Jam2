@@ -1884,7 +1884,7 @@ int main(int argc, char* argv[])
                                 const auto lane = it.value().value("state").toObject();
                                 if (!it.key().endsWith(".select") || !lane.value("has_wav").toBool()) continue;
                                 const auto frames = lane.value("source_frames").toInteger();
-                                if (frames <= 0 || lane.value("waveform_peak_bins").toInteger() != std::min<qint64>(65536, frames)) return false;
+                                if (frames <= 0 || lane.value("waveform_peak_bins").toInteger() != std::min<qint64>(16384, frames)) return false;
                                 found = true;
                             }
                             return found;
@@ -2165,12 +2165,12 @@ int main(int argc, char* argv[])
                                 content.value("file_tasks_active").toInt() == 0 &&
                                 !content.value("prepared_mix_worker_running").toBool();
                         }, states, 30s)) return 1;
-                if (!waitForAll(coordinator, "long recorded WAVs retain all 65536 preview bins on four peers",
+                if (!waitForAll(coordinator, "long recorded WAVs retain all 16384 preview bins on four peers",
                         [&](std::size_t peer, const QJsonObject&) {
                             const auto view = snapshotAll(coordinator.peer(peer), QStringLiteral("continuous-detail-%1").arg(peer));
                             const auto lane = controlState(view, targetControl + ".select");
-                            return lane.value("source_frames").toInteger() > 65536 &&
-                                lane.value("waveform_peak_bins").toInteger() == 65536;
+                            return lane.value("source_frames").toInteger() > 16384 &&
+                                lane.value("waveform_peak_bins").toInteger() == 16384;
                         }, states, 15s)) return 1;
                 if (!invokeAndReceive(recorder, "continuous-undo", "looper.edit.undo", "click")) return 1;
                 if (!waitForAll(coordinator, "Undo removes the continuous capture in one step on four peers",

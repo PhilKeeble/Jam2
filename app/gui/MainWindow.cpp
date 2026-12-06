@@ -7679,7 +7679,7 @@ void MainWindow::refreshLooperLanes()
         [missingWaveforms, previews] {
             for (const QString& path : missingWaveforms) {
                 LooperWaveformPreview preview;
-                constexpr int peakCount = 65536;
+                constexpr int peakCount = 16384;
                 preview.valid = readPcm16WaveformPeaks(
                     path,
                     peakCount,

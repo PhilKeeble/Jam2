@@ -1724,7 +1724,7 @@ void highResolutionWaveformPreview()
     TrackTimelineWidget widget;
     widget.bindEditor(editor); widget.resize(1400, 600);
     LooperLaneStackWidget::LaneView view{lane, lane.assetPath, lane.sourceFrames, {}};
-    view.peaks.assign(65536, 0);
+    view.peaks.assign(16384, 0);
     const auto refresh = [&] { widget.setLanes({view}, 0, 0, -1, 48000, 192000, 120, 1, false); };
     refresh(); widget.setPlaybackMarkers(-1, -1, -1);
     widget.show(); QApplication::processEvents();
@@ -1738,12 +1738,12 @@ void highResolutionWaveformPreview()
     refresh();
     const auto detailed = widget.grab().toImage();
     require(detailed.pixelColor(transientPixel) != silent.pixelColor(transientPixel),
-            "zoomed-out rendering preserves an impulse between screen-column sample positions in a 65536-bin preview");
+            "zoomed-out rendering preserves an impulse between screen-column sample positions in a 16384-bin preview");
     require(detailed.pixelColor(transientPixel + QPoint(3, 0)) == silent.pixelColor(transientPixel + QPoint(3, 0)),
             "fine waveform detail remains confined to the correct source position");
     bool reported = false;
     for (const auto& control : widget.guiVirtualControls())
-        if (control.id == "looper.lane.0.select") reported = control.state.value("waveform_peak_bins").toInt() == 65536;
+        if (control.id == "looper.lane.0.select") reported = control.state.value("waveform_peak_bins").toInt() == 16384;
     require(reported, "waveform detail is observable in the real track control state");
 }
 
@@ -1760,7 +1760,7 @@ void trimWaveformStability()
     const auto refresh = [&] {
         const auto& lane = project.banks()[0].lanes[0];
         LooperLaneStackWidget::LaneView view{lane, lane.assetPath, lane.sourceFrames, {}};
-        for (int bin = 0; bin < 65536; ++bin) view.peaks.push_back(.08f + (bin * 37 % 97) / 120.0f);
+        for (int bin = 0; bin < 16384; ++bin) view.peaks.push_back(.08f + (bin * 37 % 97) / 120.0f);
         widget.setLanes({view}, 0, 0, -1, 48000, 384000, 120, 1, false);
     };
     widget.onEdited = refresh; refresh(); widget.setPlaybackMarkers(-1, -1, -1);
