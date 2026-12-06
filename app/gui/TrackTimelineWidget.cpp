@@ -958,6 +958,38 @@ void TrackTimelineWidget::layoutToolbar()
     auto* scroll = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
     const int available = scroll ? scroll->viewport()->width() : width();
     const int offset = scroll ? scroll->horizontalScrollBar()->value() : 0;
+    // Keep the full-size measurement stable while resized controls change their hints.
+    if (toolbarPreferredWidth_ == 0) {
+        toolbarPreferredWidth_ = 16;
+        for (auto* group : toolbarGroups_) toolbarPreferredWidth_ += group->sizeHint().width() + 16;
+        toolbarPreferredWidth_ -= 16;
+    }
+    const int buttonSize = qBound(30, 48 * available / qMax(1, toolbarPreferredWidth_), 48);
+    const int groupGap = buttonSize == 48 ? 16 : buttonSize == 30 ? 6 : 8;
+    const int rowGap = buttonSize == 48 ? 10 : 6;
+    if (toolbarButtonSize_ != buttonSize) {
+        toolbarButtonSize_ = buttonSize;
+        const double scale = buttonSize / 48.0;
+        for (auto* button : toolbar_->findChildren<QToolButton*>()) {
+            button->setIconSize(QSize(qRound(40 * scale), qRound(40 * scale)));
+            button->setFixedSize(button == recordButton_ ? qMax(92, qRound(116 * scale)) : buttonSize,
+                                 button == recordButton_ ? qMax(36, buttonSize) : buttonSize);
+        }
+        for (auto* spin : {recordingControls_.countInBars, recordingControls_.durationBars})
+            spin->setFixedSize(80, qBound(28, buttonSize, 36));
+        for (auto* group : toolbarGroups_) {
+            auto* column = qobject_cast<QVBoxLayout*>(group->layout());
+            if (!column) continue;
+            column->setSpacing(buttonSize == 48 ? 3 : 2);
+            if (auto* tools = column->itemAt(0)->layout())
+                tools->setSpacing(buttonSize == 48 ? 4 : buttonSize == 30 ? 1 : 2);
+            if (auto* label = group->findChild<QLabel*>())
+                label->setStyleSheet(QStringLiteral("color:#9ca9ab;font:%1px 'Bahnschrift';")
+                    .arg(qMax(10, qRound(12 * scale))));
+            column->invalidate();
+            column->activate();
+        }
+    }
     int x = 8, y = 6, rowHeight = 0;
     for (auto* group : toolbarGroups_)
     {
@@ -965,16 +997,16 @@ void TrackTimelineWidget::layoutToolbar()
         if (x > 8 && x + size.width() > available - 8)
         {
             x = 8;
-            y += rowHeight + 10;
+            y += rowHeight + rowGap;
             rowHeight = 0;
         }
         if (group == toolbarGroups_[toolbarGroups_.size() - 2])
         {
-            const int clusterWidth = size.width() + 16 + toolbarGroups_.back()->sizeHint().width();
+            const int clusterWidth = size.width() + groupGap + toolbarGroups_.back()->sizeHint().width();
             if (x > 8 && x + clusterWidth > available - 8)
             {
                 x = 8;
-                y += rowHeight + 10;
+                y += rowHeight + rowGap;
                 rowHeight = 0;
             }
             x = qMax(x, available - clusterWidth - 8);
@@ -982,7 +1014,7 @@ void TrackTimelineWidget::layoutToolbar()
         else if (group == toolbarGroups_.back())
             x = qMax(x, available - size.width() - 8);
         group->setGeometry(x, y, size.width(), size.height());
-        x += size.width() + 16;
+        x += size.width() + groupGap;
         rowHeight = qMax(rowHeight, size.height());
     }
     toolbarHeight_ = y + rowHeight + 8;
