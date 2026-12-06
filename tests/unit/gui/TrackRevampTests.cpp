@@ -700,41 +700,25 @@ void widgetPresentation()
             "view zoom remains usable while recording protects edits");
     widget.setInteractionsProtected(false);
     widget.resize(1100, widget.height());
-    widget.setGridPosition(0, true, 120, 4, 1);
-    const QRect firstBeat = widget.beatMarkerGeometry();
+    widget.setPlaybackRunning(true);
     widget.setPlaybackMarkers(1500, -1, -1);
     widget.setQueuedSeek(500, 2);
-    require(firstBeat.isValid() && widget.beatMarkerGeometry() == firstBeat &&
-                firstBeat.bottom() < widget.rulerGeometry().top() + 16,
-            "independent metronome dot occupies the ruler above numbers without following playback or queued "
-            "seeking");
-    widget.setGridPosition(499, true, 120, 4, 1);
-    require(widget.beatMarkerGeometry() == firstBeat, "beat dot holds its position between beats");
-    widget.setGridPosition(500, true, 120, 4, 1);
-    const auto secondBeat = widget.beatMarkerGeometry();
-    require(
-        std::abs(secondBeat.center().x() - firstBeat.center().x() - widget.rulerGeometry().width() / 4.0) < 2,
-        "beat dot steps to the next ruler beat on the metronome boundary");
-    widget.setInteractionsProtected(true);
-    widget.setGridPosition(1000, true, 120, 4, 1);
-    require(widget.beatMarkerGeometry().center().x() > secondBeat.center().x(),
-            "beat dot keeps advancing while recording protects editing controls");
-    widget.setInteractionsProtected(false);
-    widget.setGridPosition(500, true, 120, 4, 1);
-    const auto painted = widget.grab().toImage();
-    const QPoint dotPixel = secondBeat.center() * painted.devicePixelRatio();
-    require(painted.pixelColor(dotPixel) == jam2::gui::theme::accent,
-            "native ruler paints the separate teal beat dot");
-    widget.setGridPosition(2000, true, 120, 4, 1);
-    require(widget.beatMarkerGeometry() == firstBeat, "beat dot wraps at the timeline extent");
-    widget.setGridPosition(500, true, 60, 4, 1);
-    require(widget.beatMarkerGeometry() == firstBeat, "beat dot follows tempo changes");
-    widget.setGridPosition(167, true, 120, 6, 3);
-    require(widget.beatMarkerGeometry().center().x() > firstBeat.center().x(),
-            "compound-meter pulse units affect beat dot timing");
+    widget.setGridPosition(0, false, 120, 4, 1);
+    const auto ruler = widget.rulerGeometry();
+    const auto baselineRuler = widget.grab(ruler).toImage();
+    const auto playbackHead = widget.playheadGeometry();
+    for (const auto ms : {0, 499, 500, 1000, 2000})
+    {
+        widget.setGridPosition(ms, true, 120, 4, 1);
+        require(widget.grab(ruler).toImage() == baselineRuler && widget.playheadGeometry() == playbackHead,
+                "running metronome does not paint a second position marker or move the playback head");
+    }
     widget.setGridPosition(500, false, 120, 4, 1);
-    require(!widget.beatMarkerGeometry().isValid(), "stopping the metronome hides its beat dot");
-    widget.setGridPosition(500, true, 120, 4, 1);
+    require(widget.grab(ruler).toImage() == baselineRuler, "stopping the metronome leaves the single timeline position indicator unchanged");
+    const auto painted = widget.grab().toImage();
+    const auto headPixel = QPoint(playbackHead.center().x(), ruler.top() + 7) * painted.devicePixelRatio();
+    require(painted.pixelColor(headPixel) == jam2::gui::theme::playhead,
+            "native ruler retains the visible playback head after removing the metronome dot");
     const int wideRuler = widget.rulerGeometry().top();
     for (const int width : {1100, 800, 640})
     {
@@ -1618,25 +1602,25 @@ void loopRecordingPresentation()
         widget.setRecordingPreview(TrackTimelineWidget::capturePreview("guitar", plan, frames, peak, true));
     };
     preview(12000);
-    require(widget.recordingPreview().cursorFrame == 132000 && widget.beatMarkerFrame() == 120000,
-            "recording beat dot uses the offset loop's actual timeline beat rather than elapsed epoch time");
+    require(widget.recordingPreview().cursorFrame == 132000 && widget.playheadGeometry().isValid(),
+            "recording head uses the offset loop's actual timeline position");
     preview(36000);
-    require(widget.beatMarkerFrame() == 144000, "beat marker reaches the last beat of a three-beat loop");
+    require(widget.recordingPreview().cursorFrame == 156000, "recording head reaches the final beat of a three-beat loop");
     const auto live = widget.liveRecordingGeometry();
     const auto lowerBand = QRect(live.left() + 4, live.top() + 98, live.width() - 8, 12);
     const auto beforeCompleted = widget.grab(lowerBand).toImage();
     preview(48000, 0);
-    require(widget.recordingPreview().cursorFrame == 96000 && widget.beatMarkerFrame() == 96000 &&
+    require(widget.recordingPreview().cursorFrame == 96000 && widget.playheadGeometry().isValid() &&
                 widget.liveOverdubPassCount() == 1 && !widget.liveRecordingGeometry().isValid(),
-            "exact loop wrap retains the completed overdub and resets only the incoming pass and beat dot");
+            "exact loop wrap retains the completed overdub and wraps the incoming pass and playback head");
     require(widget.grab(lowerBand).toImage() != beforeCompleted,
             "completed live layer is visibly painted in the lower band even at the empty start of the next pass");
     preview(60000);
     require(widget.liveOverdubPassCount() == 1 && widget.livePeakCount() == 1 && widget.liveRecordingGeometry().isValid(),
             "incoming pass grows independently over the retained earlier waveform");
     preview(108000, 300000); preview(120000, 0);
-    require(widget.liveOverdubPassCount() == 2 && widget.beatMarkerFrame() == 96000,
-            "successive loop passes accumulate visible layers and wrap the beat display again");
+    require(widget.liveOverdubPassCount() == 2 && widget.recordingPreview().cursorFrame == 96000,
+            "successive loop passes accumulate visible layers and wrap the recording head again");
     preview(156000, 500000);
     if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-live-overdub-layers.png"));
     for (int pass = 2; pass < 80; ++pass)
@@ -1659,13 +1643,13 @@ void loopRecordingPresentation()
             "punch waveform is clipped to the capture window while the loop cursor remains independent");
     preview(48000);
     require(widget.recordingPreview().cursorFrame == 96000 && widget.recordingPreview().frames == 0 &&
-                widget.beatMarkerFrame() == 96000,
-            "punch pre-roll on a later loop keeps the metronome inside the loop rather than resetting to timeline zero");
+                widget.playheadGeometry().isValid(),
+            "punch pre-roll on a later loop keeps the playback head inside the loop rather than resetting to timeline zero");
     widget.setRecordingPreview({});
     plan.loopEnd = 0; plan.punchStart = plan.punchEnd = -1;
     preview(72000);
-    require(widget.recordingPreview().cursorFrame == 192000 && widget.beatMarkerFrame() == 192000,
-            "a non-looping capture does not wrap its beat marker at an unrelated selected range");
+    require(widget.recordingPreview().cursorFrame == 192000 && widget.playheadGeometry().isValid(),
+            "a non-looping capture does not wrap its playback head at an unrelated selected range");
     widget.setRecordingPreview({}); widget.setInteractionsProtected(false);
 }
 

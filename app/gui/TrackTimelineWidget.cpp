@@ -1162,28 +1162,6 @@ void TrackTimelineWidget::setGridLockEnabled(bool enabled)
     snapButton_->setChecked(enabled);
 }
 
-qint64 TrackTimelineWidget::beatMarkerFrame() const
-{
-    if (!gridRunning_)
-        return -1;
-    const double beatFrames = rate_ * 60.0 / bpm_ / pulses_;
-    double frame = recording_.active && recording_.cursorFrame >= 0
-        ? recording_.cursorFrame : gridMs_ * (rate_ / 1000.0);
-    const auto range = recording_.active ? recording_.loop : loop_;
-    if (range.valid() && (loopEnabled_ || recording_.active))
-    {
-        const double period = range.end - range.start;
-        frame = range.start + std::fmod(std::fmod(frame - range.start, period) + period, period);
-    }
-    const double beatStart = std::floor(frame / beatFrames) * beatFrames;
-    const auto wrapped = static_cast<qint64>(std::floor(std::fmod(beatStart, static_cast<double>(extent()))));
-    return range.valid() && (loopEnabled_ || recording_.active) ? qMax(range.start, wrapped) : wrapped;
-}
-QRect TrackTimelineWidget::beatMarkerGeometry() const
-{
-    const auto frame = beatMarkerFrame();
-    return frame < 0 ? QRect{} : QRect{xAt(frame) - 4, rulerGeometry().top() + 3, 9, 9};
-}
 qint64 TrackTimelineWidget::frameAt(int x, bool snap) const
 {
     const auto r = rulerGeometry();
@@ -1285,8 +1263,6 @@ void TrackTimelineWidget::setPlaybackMarkers(qint64 ms, qint64 start, qint64 end
 void TrackTimelineWidget::setGridPosition(qint64 ms, bool running, double bpm, int beats, int pulses)
 {
     LooperLaneStackWidget::setGridPosition(ms, running, bpm, beats, pulses);
-    gridMs_ = qMax<qint64>(0, ms);
-    gridRunning_ = running;
     bpm_ = qMax(1.0, bpm);
     beats_ = qMax(1, beats);
     pulses_ = qMax(1, pulses);
@@ -2069,10 +2045,6 @@ void TrackTimelineWidget::drawPinnedHeader(QPainter& p)
         p.setPen(QPen(theme::warning, 2, Qt::DashLine));
         p.drawLine(xAt(queuedMs_ * rate_ / 1000), rulerGeometry().top(), xAt(queuedMs_ * rate_ / 1000), rulerGeometry().bottom());
     }
-    if (const auto beat = beatMarkerGeometry(); beat.isValid())
-    {
-        p.setPen(QPen(theme::panelRaised, 2)); p.setBrush(theme::accent); p.drawEllipse(beat);
-    }
     p.restore();
 }
 void TrackTimelineWidget::paintEvent(QPaintEvent*)
@@ -2389,12 +2361,6 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
         p.setPen(QPen(theme::warning, 2, Qt::DashLine));
         const int x = xAt(queuedMs_ * rate_ / 1000);
         p.drawLine(x, rulerGeometry().top(), x, height() - footerHeight);
-    }
-    if (const auto beat = beatMarkerGeometry(); beat.isValid())
-    {
-        p.setPen(QPen(theme::panelRaised, 2));
-        p.setBrush(theme::accent);
-        p.drawEllipse(beat);
     }
     p.fillRect(QRect(0, height() - footerHeight, width(), footerHeight), theme::panelBg);
     const auto footerButton = [&](const QRect& box, const QString& label, QColor color)

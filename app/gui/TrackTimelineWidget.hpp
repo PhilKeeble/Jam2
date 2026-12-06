@@ -111,8 +111,6 @@ public:
     QRect rulerGeometry() const;
     QRect loopGeometry() const;
     QRect takeGeometry(int item) const;
-    QRect beatMarkerGeometry() const;
-    qint64 beatMarkerFrame() const;
     void setGridLockEnabled(bool enabled);
     struct RecordingPreview
     {
@@ -271,8 +269,6 @@ private:
     QMap<QString, QString> remote_;
     int bank_ = 0, selected_ = -1, armed_ = -1, rate_ = 48000, beats_ = 4, pulses_ = 1;
     qint64 minimumFrames_ = 1, liveEnd_ = 0, playheadMs_ = -1, queuedMs_ = -1;
-    qint64 gridMs_ = 0;
-    bool gridRunning_ = false;
     bool playbackRunning_ = false;
     quint64 queuedBeat_ = 0;
     double bpm_ = 80;

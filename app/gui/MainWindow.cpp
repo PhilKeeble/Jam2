@@ -2874,7 +2874,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_live_recording_peak_bins"), looperStack_ ? looperStack_->livePeakCount() : 0},
         {QStringLiteral("track_live_overdub_completed_passes"), looperStack_ ? looperStack_->liveOverdubPassCount() : 0},
         {QStringLiteral("track_live_overdub_pass_limit"), TrackTimelineWidget::liveOverdubPassLimit()},
-        {QStringLiteral("track_live_beat_frame"), looperStack_ ? looperStack_->beatMarkerFrame() : -1},
+        {QStringLiteral("track_live_recording_cursor_frame"), looperStack_ ? looperStack_->recordingPreview().cursorFrame : -1},
         {QStringLiteral("track_live_recording_active"),
          looperStack_ && looperStack_->recordingPreview().active},
         {QStringLiteral("track_seek_pending_source_ms"), trackWorkspace_.trackSeek.pending().sourceMs},
