@@ -594,6 +594,8 @@ add_executable(jam2 MACOSX_BUNDLE
     gui/TrackTimelineWidget.hpp
     gui/TrackSeekController.cpp
     gui/TrackSeekController.hpp
+    gui/TrackLoopController.cpp
+    gui/TrackLoopController.hpp
     gui/MainWindowPages.hpp
     gui/ActionTileRow.cpp
     gui/IdeaHeaderRow.cpp

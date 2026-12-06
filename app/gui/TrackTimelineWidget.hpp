@@ -220,6 +220,7 @@ private:
     QWidget* toolbar_ = nullptr;
     QVector<QWidget*> toolbarGroups_;
     int toolbarHeight_ = 80;
+    int toolbarAvailableWidth_ = -1;
     int zoomViewportWidth_ = 0;
     struct GainControl
     {

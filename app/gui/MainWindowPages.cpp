@@ -1230,8 +1230,7 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
         "QFrame#RecordingContext { background: #15130f; border: 1px solid #986d36; border-radius: 3px; }"
         "QLabel#RecordingContextTitle { color: #fff1d5; font-size: 15px; font-weight: 600; }"
         "QLabel#RecordingContextDetail { color: #bdc5c3; font-size: 12px; }"
-        "QLabel#RecordingPeerStates { color: #f0dfbe; font-size: 12px; padding-top: 5px; border-top: 1px solid #5f482b; }"
-        "QLabel#RecordingPhase { color: #e8a44a; font-size: 12px; font-weight: 600; letter-spacing: 1px; }"));
+        "QLabel#RecordingPeerStates { color: #f0dfbe; font-size: 12px; padding-top: 5px; border-top: 1px solid #5f482b; }"));
     auto* recordingContextLayout = new QVBoxLayout(w.recordingContextFrame_);
     recordingContextLayout->setContentsMargins(12, 9, 12, 9);
     recordingContextLayout->setSpacing(6);
@@ -1268,11 +1267,6 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
     w.recordingPeerStatesLabel_->setObjectName(QStringLiteral("RecordingPeerStates"));
     w.recordingPeerStatesLabel_->setWordWrap(true);
     recordingContextLayout->addWidget(w.recordingPeerStatesLabel_);
-    w.recordingCountdownLabel_ = new QLabel(
-        QStringLiteral("ARMED  ›  WAITING FOR BAR  ›  COUNT-IN  ›  RECORDING"),
-        w.recordingContextFrame_);
-    w.recordingCountdownLabel_->setObjectName(QStringLiteral("RecordingPhase"));
-    recordingContextLayout->addWidget(w.recordingCountdownLabel_);
     w.recordingContextFrame_->hide();
 
     w.looperStack_ = new TrackTimelineWidget(page);
@@ -1794,23 +1788,18 @@ QWidget* MainWindowPages::buildTrackPage(MainWindow& w)
                                                  !lane.solo))
             w.looperStack_->onEdited();
     };
+    w.trackWorkspace_.trackLoop.context = [&w] {
+        return TrackLoopController::Context{w.jam2_.isNetworkRunning(), w.jamSyncPolicy_.globalPlayback,
+            w.sessionController_.isServer(), w.sharedRecordingProtected(), w.looperProject_.activeBankIndex(),
+            w.currentTrackLoopRange()};
+    };
+    w.trackWorkspace_.trackLoop.apply = [&w](TrackLoopRange range) { w.applyTrackLoopRange(range); };
+    w.trackWorkspace_.trackLoop.send = [&w](const QJsonObject& message, const QString& peer) {
+        return peer.isEmpty() ? w.sessionController_.send(message) : w.sessionController_.sendTo(peer, message);
+    };
     w.looperStack_->onLoopRange = [&w](TrackFrameRange range) {
-        if (w.sharedRecordingProtected())
-            return;
-        const int rate = w.activeTrackSampleRate();
-        const double speed = qBound(0.1, w.trackController_.model().speed, 2.0);
-        auto &model = w.trackController_.model();
-        model.loopEnabled = true;
-        model.loopStartSeconds = range.start / static_cast<double>(qMax(1, rate)) / speed;
-        model.loopEndSeconds = range.end / static_cast<double>(qMax(1, rate)) / speed;
-        if (w.looperStack_->punchEnabled())
-        {
-            w.trackWorkspace_.punchRecordingRange = range;
-            w.trackRecordingWorkflow_.setPunchRecording(range.start, range.end);
-        }
-        w.updateTrackControls();
-        w.updateTrackTimeline();
-        w.loadPreparedMixIntoEngine();
+        w.trackWorkspace_.trackLoop.request({range.start * 1000 / w.activeTrackSampleRate(),
+                                            range.end * 1000 / w.activeTrackSampleRate()});
     };
     w.looperStack_->onClearLoop = [&w] { w.clearTrackLoop(); };
     w.looperStack_->onPunchChanged = [&w](bool enabled) {

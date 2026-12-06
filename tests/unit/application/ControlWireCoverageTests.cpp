@@ -71,6 +71,8 @@ std::vector<Fixture> fixtures()
     add(BankPrepare,"bank.prepare",{{"bank",0},{"switch_id",uuid},{"target_abs_beat","4"}});
     add(BankReady,"bank.ready",{{"bank",0},{"switch_id",uuid}}); add(BankCancel,"bank.cancel",{{"bank",0},{"switch_id",uuid}});
     add(BankSwitch,"bank.switch",{{"bank",0},{"switch_id",uuid},{"target_abs_beat","4"},{"arrangement_revision",7},{"authority_token",peer}});
+    add(TrackLoopRequest,"track.loop.request",{{"bank",0},{"start_ms",1000},{"end_ms",4000}});
+    add(TrackLoopSet,"track.loop.set",{{"bank",0},{"start_ms",-1},{"end_ms",-1},{"loop_revision","1"}});
     add(ShareRequest,"looper.track.share.request",{{"batch_id",uuid}});
     add(ShareOffer,"looper.track.batch.offer",{{"batch_id",uuid},{"tracks",QJsonArray{track}}});
     add(ShareComplete,"looper.track.batch.complete",{{"batch_id",uuid},{"tracks",1},{"applied",true},{"reason",""}});
@@ -96,11 +98,11 @@ void controlWireCoverageFixtures()
     const auto all=fixtures(); QSet<quint16> seen; const QByteArray key(32,'k');
     const QSet<QString> coordinator{
         "session.udp.introduce","session.connection.failure","session.contract","session.membership","session.heartbeat","session.end",
-        "jam.sync.set","jam.metronome.state.set","jam.listening.cancel","jam.listening.state",
+        "track.loop.set","jam.sync.set","jam.metronome.state.set","jam.listening.cancel","jam.listening.state",
         "jam.listening.reset","bank.prepare","bank.cancel","bank.switch","looper.recording.group.start","looper.recording.group.finish",
         "looper.recording.group.recover","looper.recording.resync.state"};
     const QSet<QString> peerOnly{
-        "jam.listening.applied","session.udp.recover","session.heartbeat.ack","session.endpoint.update","jam.sync.request","jam.metronome.state.request",
+        "track.loop.request","jam.listening.applied","session.udp.recover","session.heartbeat.ack","session.endpoint.update","jam.sync.request","jam.metronome.state.request",
         "jam.listening.request","jam.listening.failed","bank.ready","bank.request","looper.recording.group.recover.request",
         "looper.recording.resync.request"};
     for (const auto& f : all) {
@@ -159,7 +161,7 @@ void controlWireCoverageFixtures()
             } else check(!optionalA.encode(wrong,encoded,error),name+" accepted wrong field type: "+field.key());
         }
     }
-    check(all.size()==48 && seen.size()==48,"named operation fixture register incomplete");
+    check(all.size()==50 && seen.size()==50,"named operation fixture register incomplete");
     wire::Codec a,b; bind(a,b); wire::Codec::Encoded encoded; wire::Codec::Decoded decoded; QString error;
     {
         auto membership=all[1].message;

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <array>
 #include <stdexcept>
 #include <string>
 
@@ -667,6 +668,49 @@ const LooperLane* findHash(const LooperProject& project, const QString& hash)
     return found == lanes.cend() ? nullptr : &*found;
 }
 
+void testFourPeerReturnedTake()
+{
+    LooperProject recorded;
+    auto first = lane("guitar", QString(64, 'a'), "first.wav", "Guitar"); first.takeNumber = 1;
+    require(recorded.appendLane(0, first), "initial shared track");
+    SharedTrackContribution stale;
+    stale.contributionId = "echo-one"; stale.targetLaneId = first.id; stale.assetHash = first.assetHash;
+    stale.sampleRate = first.sampleRate; stale.sourceFrames = first.sourceFrames; stale.name = first.name;
+    stale.item = TrackItemMetadata::fromLane(first);
+    TrackEditController editor(recorded);
+    auto second = first; second.id = "second"; second.assetHash = QString(64, 'b'); second.assetPath = "second.wav";
+    require(editor.attachRecording(0, 0, second), "new take retains the former main WAV");
+    std::array<LooperProject, 4> peers{recorded, recorded, recorded, recorded};
+    for (int i = 0; i < 4; ++i) {
+        const auto before = peers[i].toJson();
+        for (int delivery = 0; delivery < 3; ++delivery) {
+            stale.contributionId = QString("echo-%1-%2").arg(i).arg(delivery);
+            require(applySharedTrackContribution(peers[i], stale, "received-first.wav", true, true) == SharedTrackContributionResult::Unchanged &&
+                peers[i].toJson() == before, "delayed or repeated old main offers cannot create lanes or replace the new take on any peer");
+        }
+        auto annotated = stale; annotated.reference.kind = "drums";
+        require(applySharedTrackContribution(peers[i], annotated, "received-first.wav", true, true) == SharedTrackContributionResult::Changed,
+            "retained source can acquire legitimate reference metadata");
+        const int match = matchingSharedTrackItem(peers[i].banks()[0].lanes, first.id, first.assetHash, stale.item);
+        require(match >= 0 && peers[i].banks()[0].lanes[match].itemKind == TrackItemKind::Take &&
+            peers[i].banks()[0].lanes[match].trackId == first.id, "a returned main offer cannot promote its retained take to a root lane");
+        const auto active = peers[i].banks()[0].lanes.front();
+        const auto origin = peers[i].banks()[0].lanes[match].originKind;
+        require(applySharedTrackContribution(peers[i], stale, "repaired-first.wav", false, false) == SharedTrackContributionResult::Changed &&
+            peers[i].banks()[0].lanes[match].assetPath == "repaired-first.wav" &&
+            peers[i].banks()[0].lanes[match].itemKind == TrackItemKind::Take &&
+            peers[i].banks()[0].lanes[match].originKind == origin && peers[i].banks()[0].lanes.front().assetHash == active.assetHash,
+            "missing retained WAV is repaired without changing the active take or recording ownership");
+    }
+    auto distinct = stale; distinct.targetLaneId = "other-track"; distinct.contributionId = "different-recording";
+    const int count = peers[0].banks()[0].lanes.size();
+    require(applySharedTrackContribution(peers[0], distinct, "first.wav", false, true) == SharedTrackContributionResult::Changed &&
+        peers[0].banks()[0].lanes.size() == count + 1, "same audio on a genuinely different numbered track is retained");
+    const auto beforeInvalid = peers[0].toJson(); distinct.bankIndex = -1;
+    require(applySharedTrackContribution(peers[0], distinct, "first.wav", false, true) == SharedTrackContributionResult::Rejected &&
+        peers[0].toJson() == beforeInvalid, "invalid returned contribution leaves the model intact");
+}
+
 void testSynchronizedLaneMerge()
 {
     const QString hashA(64, QLatin1Char('a'));
@@ -1099,6 +1143,7 @@ int main(int argc, char** argv)
         testTransactionalAssetMaterialization(root.path());
         testSynchronizedSongStructure();
         testSynchronizedLaneMerge();
+        testFourPeerReturnedTake();
         testSharedRecordingHistory();
         testPendingRecordingItems();
         testLocalOnlyLaneMerge(root.path());

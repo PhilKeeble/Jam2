@@ -12,6 +12,7 @@
 #include "TrackWorkspaceSupport.hpp"
 #include "TrackEditController.hpp"
 #include "TrackSeekController.hpp"
+#include "TrackLoopController.hpp"
 #include "ListeningToolsController.hpp"
 
 #include <QJsonObject>
@@ -49,25 +50,7 @@ public:
         bool valid = false;
     };
 
-    struct PendingTrackContribution {
-        QString sourcePeerToken;
-        QString batchId;
-        int batchSize = 0;
-        QString contributionId;
-        int bankIndex = 0;
-        QString targetLaneId;
-        QString assetHash;
-        QString name;
-        int sampleRate = 0;
-        qint64 sourceFrames = 0;
-        qint64 startFrame = 0;
-        qint64 stopFrame = -1;
-        qint64 loopStartFrame = -1;
-        qint64 loopEndFrame = -1;
-        bool loopEnabled = false;
-        TrackReferenceMetadata reference;
-        TrackItemMetadata item;
-    };
+    using PendingTrackContribution = SharedTrackContribution;
 
     enum class IncomingAssetWorkflow {
         None,
@@ -126,6 +109,7 @@ public:
     QString stoppingRecordingGroupId;
     TrackRecordingWorkflow recordingWorkflow;
     TrackSeekController trackSeek{recordingWorkflow};
+    TrackLoopController trackLoop;
     BeatGridModel songModel;
     ProjectPersistenceCoordinator persistence;
     jam2::gui::PreparedMixLifecycle preparedMixLifecycle;

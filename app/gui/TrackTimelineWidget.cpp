@@ -24,6 +24,15 @@
 namespace
 {
 constexpr int header = 332, trackHeight = 184, takeHeight = 72, footerHeight = 52;
+QString toolbarButtonStyle(int horizontalPadding = 11, int verticalPadding = 7)
+{
+    return QStringLiteral(
+        "QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;padding:%1px %2px;}"
+        "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
+        "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
+        "QToolButton:focus{border-color:#e8a44a;}"
+        "QToolButton:disabled{background:#0b1011;border-color:#253033;}").arg(verticalPadding).arg(horizontalPadding);
+}
 QCursor makeTrimCursor(bool left)
 {
     QPixmap pixmap(32, 32);
@@ -321,7 +330,20 @@ QIcon editIcon(const QString& action)
         p.setPen(Qt::NoPen);
         p.drawEllipse(QPointF(10, 10), 8.5, 8.5);
     }
-    return QIcon(bitmap);
+    p.end();
+    // Fit the visible strokes, rather than the transparent drawing canvas, into
+    // the button's icon area. Narrow glyphs keep their natural aspect ratio.
+    const auto pixels = bitmap.toImage();
+    QRect ink;
+    for (int y = 0; y < pixels.height(); ++y)
+        for (int x = 0; x < pixels.width(); ++x)
+            if (qAlpha(pixels.pixel(x, y)) > 0) ink |= QRect(x, y, 1, 1);
+    if (ink.isEmpty()) return QIcon(bitmap);
+    auto glyph = bitmap.copy(ink);
+    glyph.setDevicePixelRatio(1);
+    glyph = glyph.scaled(96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    glyph.setDevicePixelRatio(2);
+    return QIcon(glyph);
 }
 } // namespace
 
@@ -363,12 +385,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         button->setAccessibleName(tip);
         button->setFixedSize(48, 48);
         button->setCheckable(check);
-        button->setStyleSheet(
-            QStringLiteral("QToolButton{background:#121b1d;border:1px solid #354247;border-radius:6px;}"
-                           "QToolButton:hover{background:#1c282b;border-color:#66d4cf;}"
-                           "QToolButton:checked{background:#193031;border:2px solid #66d4cf;}"
-                           "QToolButton:focus{border-color:#e8a44a;}"
-                           "QToolButton:disabled{background:#0b1011;border-color:#253033;}"));
+        button->setStyleSheet(toolbarButtonStyle());
         jam2::gui::registerGuiControl(*button, QStringLiteral("looper.edit.") + id,
                                       QStringLiteral("looper.clip-edit"),
                                       jam2::gui::GuiControlAvailability::StateGated);
@@ -555,7 +572,9 @@ QVector<jam2::gui::GuiVirtualControl> TrackTimelineWidget::guiVirtualControls() 
         QStringLiteral("looper.timeline"),
         {{QStringLiteral("enabled"), !protected_},
          {QStringLiteral("value"), playheadMs_},
-         {QStringLiteral("timeline_frames"), extent()}},
+         {QStringLiteral("timeline_frames"), extent()},
+         {QStringLiteral("loop_start_frame"), loop_.valid() ? loop_.start : -1},
+         {QStringLiteral("loop_end_frame"), loop_.valid() ? loop_.end : -1}},
         QStringLiteral("timeline-cursor")));
     for (int item = 0; item < laneViews().size(); ++item)
         if (laneViews()[item].lane.itemKind == TrackItemKind::Track && trackContents(item).expandable())
@@ -958,6 +977,68 @@ void TrackTimelineWidget::layoutToolbar()
     auto* scroll = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
     const int available = scroll ? scroll->viewport()->width() : width();
     const int offset = scroll ? scroll->horizontalScrollBar()->value() : 0;
+    struct Sizing { int icon = 40, width = 48, height = 48, spacing = 4, gap = 16, record = 116; };
+    Sizing sizing;
+    struct GroupSize { int buttons = 0, fields = 0, caption = 0; bool record = false; };
+    QVector<GroupSize> groups;
+    for (auto* group : toolbarGroups_) {
+        GroupSize size;
+        size.buttons = group->findChildren<QToolButton*>(QString{}, Qt::FindDirectChildrenOnly).size();
+        size.fields = group->findChildren<QSpinBox*>(QString{}, Qt::FindDirectChildrenOnly).size();
+        size.record = recordButton_->parentWidget() == group;
+        if (auto* caption = group->findChild<QLabel*>()) {
+            caption->ensurePolished();
+            size.caption = caption->fontMetrics().horizontalAdvance(caption->text()) + 2;
+        }
+        groups.append(size);
+    }
+    const auto fits = [&] {
+        int needed = 16 + qMax(0, static_cast<int>(groups.size()) - 1) * sizing.gap;
+        for (const auto& group : groups) {
+            const int controls = group.buttons + group.fields;
+            const int row = group.buttons * sizing.width + group.fields * 80 +
+                (group.record ? sizing.record - sizing.width : 0) + qMax(0, controls - 1) * sizing.spacing;
+            needed += qMax(row, group.caption);
+        }
+        return needed <= available;
+    };
+    // Spend gaps, then horizontal button padding, before reducing icon artwork.
+    for (int step = 1; !fits() && step <= 4; ++step) {
+        sizing.spacing = 4 - step;
+        sizing.gap = 16 - 3 * step;
+    }
+    recordButton_->ensurePolished();
+    const int recordMinimum = 40 + qMax(recordButton_->fontMetrics().horizontalAdvance(QStringLiteral("Record")),
+        recordButton_->fontMetrics().horizontalAdvance(QStringLiteral("Stop"))) + 14;
+    while (!fits() && sizing.width > 42) {
+        --sizing.width;
+        sizing.record = qMax(recordMinimum, sizing.record - 2);
+    }
+    while (!fits() && sizing.icon > 28) {
+        --sizing.icon;
+        sizing.width = sizing.icon + 2;
+        sizing.height = sizing.icon + 8;
+        sizing.record = qMax(88, recordMinimum - (40 - sizing.icon));
+    }
+    if (toolbarAvailableWidth_ != available) {
+        toolbarAvailableWidth_ = available;
+        const int horizontalPadding = qMax(2, (sizing.width - 26) / 2);
+        const int verticalPadding = 2 + qRound((sizing.width - 30) * 5.0 / 18.0);
+        for (auto* button : toolbar_->findChildren<QToolButton*>()) {
+            button->setIconSize({sizing.icon, sizing.icon});
+            button->setFixedSize(button == recordButton_ ? sizing.record : sizing.width, sizing.height);
+            if (button != recordButton_) button->setStyleSheet(toolbarButtonStyle(horizontalPadding, verticalPadding));
+        }
+        for (auto* group : toolbarGroups_) {
+            auto* column = qobject_cast<QVBoxLayout*>(group->layout());
+            if (column && column->itemAt(0)->layout()) {
+                column->itemAt(0)->layout()->setSpacing(sizing.spacing);
+                column->invalidate();
+                column->activate();
+            }
+        }
+    }
+    const int rowGap = sizing.gap == 16 ? 10 : 6;
     int x = 8, y = 6, rowHeight = 0;
     for (auto* group : toolbarGroups_)
     {
@@ -965,16 +1046,16 @@ void TrackTimelineWidget::layoutToolbar()
         if (x > 8 && x + size.width() > available - 8)
         {
             x = 8;
-            y += rowHeight + 10;
+            y += rowHeight + rowGap;
             rowHeight = 0;
         }
         if (group == toolbarGroups_[toolbarGroups_.size() - 2])
         {
-            const int clusterWidth = size.width() + 16 + toolbarGroups_.back()->sizeHint().width();
+            const int clusterWidth = size.width() + sizing.gap + toolbarGroups_.back()->sizeHint().width();
             if (x > 8 && x + clusterWidth > available - 8)
             {
                 x = 8;
-                y += rowHeight + 10;
+                y += rowHeight + rowGap;
                 rowHeight = 0;
             }
             x = qMax(x, available - clusterWidth - 8);
@@ -982,7 +1063,7 @@ void TrackTimelineWidget::layoutToolbar()
         else if (group == toolbarGroups_.back())
             x = qMax(x, available - size.width() - 8);
         group->setGeometry(x, y, size.width(), size.height());
-        x += size.width() + 16;
+        x += size.width() + sizing.gap;
         rowHeight = qMax(rowHeight, size.height());
     }
     toolbarHeight_ = y + rowHeight + 8;

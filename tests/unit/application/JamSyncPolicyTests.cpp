@@ -190,6 +190,13 @@ int main(int argc, char* argv[])
     expect(!jam2JamSyncAllowsControlMessage(routes,
         {{QStringLiteral("type"), QStringLiteral("bank.switch")}}),
         "bank switching follows playback policy");
+    for (const char* type : {"track.loop.request", "track.loop.set"}) {
+        const QJsonObject message{{"type", type}};
+        expect(!jam2JamSyncAllowsControlMessage(routes, message),
+            "loop range remains local when playback synchronization is disabled");
+        expect(jam2JamSyncAllowsControlMessage(defaults, message),
+            "shared loop ranges follow global playback synchronization");
+    }
     expect(!jam2JamSyncAllowsControlMessage(routes,
         {{QStringLiteral("type"), QStringLiteral("song.set")},
          {QStringLiteral("sync_scope"), QStringLiteral("unknown")}}),

@@ -413,6 +413,8 @@ private:
     void setLoopStartAtCurrentPosition();
     void setLoopEndAtCurrentPosition();
     void clearTrackLoop();
+    TrackLoopRange currentTrackLoopRange() const;
+    void applyTrackLoopRange(TrackLoopRange range);
     qint64 currentAudibleTrackPositionMs() const;
     void updateTrackTimeline();
     void startTrackMetronome();
@@ -648,7 +650,6 @@ private:
     QLabel* trackNameLabel_ = nullptr;
     QLabel* gridPositionLabel_ = nullptr;
     QLabel* gridScheduleLabel_ = nullptr;
-    QLabel* recordingCountdownLabel_ = nullptr;
     QFrame* recordingContextFrame_ = nullptr;
     QLabel* recordingContextTitle_ = nullptr;
     QLabel* recordingContextDetail_ = nullptr;

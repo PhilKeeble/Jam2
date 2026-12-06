@@ -45,6 +45,31 @@ struct TrackItemMetadata {
     }
 };
 
+struct SharedTrackContribution {
+    QString sourcePeerToken;
+    QString batchId;
+    int batchSize = 0;
+    QString contributionId;
+    int bankIndex = 0;
+    QString targetLaneId;
+    QString assetHash;
+    QString name;
+    int sampleRate = 0;
+    qint64 sourceFrames = 0;
+    qint64 startFrame = 0;
+    qint64 stopFrame = -1;
+    qint64 loopStartFrame = -1;
+    qint64 loopEndFrame = -1;
+    bool loopEnabled = false;
+    TrackReferenceMetadata reference;
+    TrackItemMetadata item;
+};
+enum class SharedTrackContributionResult { Rejected, Unchanged, Changed };
+SharedTrackContributionResult applySharedTrackContribution(LooperProject& project,
+    const SharedTrackContribution& contribution, const QString& assetPath,
+    bool targetReserved, bool matchingAssetAvailable);
+bool isDefaultEmptyTrackName(const QString& name);
+
 // A presentation overlay only: pending bytes never enter the playing project.
 struct PendingTrackLane {
     LooperLane lane;
@@ -114,6 +139,8 @@ StagedPcm16Asset stagePcm16Asset(
 int mergeSynchronizedLooperLanes(
     QJsonObject& song,
     const LooperProject& localProject);
+int matchingSharedTrackItem(const QVector<LooperLane>& lanes, const QString& targetId,
+    const QString& hash, const TrackItemMetadata& item);
 int mergeLocalOnlyLooperLanes(
     QJsonObject& song,
     const LooperProject& localProject);

@@ -310,13 +310,13 @@ void requireUnobscured(const QJsonObject& state, const QString& context)
 
 void requireToolbarButtonUnobscured(const QJsonObject& state, const QString& context)
 {
-    // Icon tools deliberately keep a fixed hit target. Their text-oriented
+    // Icon tools use bounded hit targets. Their text-oriented
     // minimumSizeHint includes inherited theme padding and is not their layout size.
     const auto bounds = state.value(QStringLiteral("bounds")).toObject();
     if (!state.value(QStringLiteral("visible")).toBool() ||
         !state.value(QStringLiteral("unobscured")).toBool() ||
-        bounds.value(QStringLiteral("width")).toInt() < 48 ||
-        bounds.value(QStringLiteral("height")).toInt() < 48) {
+        bounds.value(QStringLiteral("width")).toInt() < 30 ||
+        bounds.value(QStringLiteral("height")).toInt() < 36) {
         fail(QStringLiteral("%1 toolbar button was hidden, covered, or too small: %2").arg(context,
             QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact))));
     }
@@ -1382,6 +1382,9 @@ bool exerciseLoopbackSharing(
             if (!invokeAndReceive(peer, prefix + "open", "workspace.open.looper", "click")) return false;
             if (!invokeAndReceive(peer, prefix + "select-unarmed", "looper.lane.0.select", "click") ||
                 !invokeAndReceive(peer, prefix + "record-shortcut-unarmed", "looper.recording.keep-metronome", "key-press", "Ctrl+R")) return false;
+            QJsonObject removedPhase;
+            if (!send(peer, {{"type", "widget.inspect"}, {"id", prefix + "phase-absent"}, {"object_name", "RecordingPhase"}}) ||
+                !receive(peer, "command_rejected", removedPhase)) return false;
             const auto view = snapshotAll(peer, prefix + "initial");
             if (view.controls.contains(QStringLiteral("looper.sharing-tools")) ||
                 !controlState(view, QStringLiteral("looper.share-now")).value("enabled").toBool() ||
@@ -1399,6 +1402,27 @@ bool exerciseLoopbackSharing(
                     requireUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
                 else
                     requireToolbarButtonUnobscured(controlState(view, QString::fromLatin1(id)), prefix + id);
+            }
+            if (index == 0) {
+                for (int width : {1440, 1280}) {
+                    const auto compactId = prefix + QString::number(width);
+                    resizeWindow(peer, compactId, width, 720);
+                    const auto compact = snapshotAll(peer, compactId + "-controls");
+                    const int top = widgetBounds(controlState(compact, "looper.edit.undo")).top();
+                    for (const char* id : {"looper.edit.undo", "looper.edit.comp", "looper.edit.copy",
+                             "looper.edit.record-settings", "looper.edit.punch", "looper.edit.record",
+                             "looper.export", "looper.share-now", "looper.grid-lock", "looper.timeline.zoom-in"}) {
+                        const auto control = controlState(compact, QString::fromLatin1(id));
+                        requireToolbarButtonUnobscured(control, compactId + id);
+                        if (widgetBounds(control).top() != top) {
+                            fail(compactId + " toolbar should fit on one row");
+                            return false;
+                        }
+                    }
+                    for (const char* id : {"looper.recording.count-in-bars", "looper.recording.duration"})
+                        requireUnobscured(controlState(compact, QString::fromLatin1(id)), compactId + id);
+                }
+                resizeWindow(peer, prefix + "restore-size", view.window.value("width").toInt(), view.window.value("height").toInt());
             }
             if (!invokeAndReceive(peer, prefix + "no-count-in", "looper.recording.count-in", "set-checked", false)) return false;
             const auto noCount = snapshotAll(peer, prefix + "no-count-state");
@@ -2097,9 +2121,11 @@ int main(int argc, char* argv[])
                 const int initialLanes = added->value("content").toObject().value("lane_count").toInt();
                 const int initialTakes = added->value("content").toObject().value("retained_take_count").toInt();
                 if (initialTimeline <= 0) return 1;
-                for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
-                    if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("continuous-clear-loop-%1").arg(peer),
-                            "looper.loop.clear", "click")) return 1;
+                if (!invokeAndReceive(creator, "continuous-clear-shared-loop", "looper.loop.clear", "click")) return 1;
+                if (!waitForAll(coordinator, "loop clear propagates to every peer", [](std::size_t, const QJsonObject& state) {
+                        const auto c = state.value("content").toObject();
+                        return c.value("track_loop_start_seconds").toDouble() < 0 && c.value("track_loop_end_seconds").toDouble() < 0;
+                    }, states, 15s)) return 1;
                 if (!invokeAndReceive(recorder, "continuous-select", targetControl + ".select", "click") ||
                     !invokeAndReceive(recorder, "continuous-arm", targetControl + ".arm", "click")) return 1;
                 QJsonObject missingCounter;
@@ -2199,9 +2225,14 @@ int main(int argc, char* argv[])
                             [=](std::size_t, const QJsonObject& state) {
                                 return state.value("content").toObject().value("track_playhead_ms").toInteger() == ms;
                             }, states, 15s)) return 1;
-                    for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
-                        if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("overdub-loop-boundary-%1-%2").arg(ms).arg(peer),
-                                control, "click")) return 1;
+                    if (!invokeAndReceive(recorder, QStringLiteral("overdub-shared-loop-boundary-%1").arg(ms), control, "click")) return 1;
+                    if (!waitForAll(coordinator, "a joiner's loop edit updates every peer's markers",
+                            [&](std::size_t peer, const QJsonObject& state) {
+                                if (ms == 0) return state.value("content").toObject().value("track_loop_start_seconds").toDouble(-1) == 0;
+                                const auto view = snapshotAll(coordinator.peer(peer), QStringLiteral("shared-loop-view-%1").arg(peer));
+                                const auto cursor = controlState(view, "looper.playback-cursor");
+                                return cursor.value("loop_start_frame").toInteger(-1) == 0 && cursor.value("loop_end_frame").toInteger() == ms * 48;
+                            }, states, 15s)) return 1;
                 }
                 if (!added->value("performance").toObject().value("metronome_enabled").toBool() &&
                     !invokeAndReceive(recorder, "recording-global-click-on", "performance.metronome-toggle", "click")) return 1;
@@ -2408,6 +2439,13 @@ int main(int argc, char* argv[])
                         return state.value("enabled").toBool() && performance.value("global_transport_playing").toBool();
                     }, 30s);
                 if (!invokeAndReceive(creator, "stack-new-take-playback-stop", "performance.track-toggle", "click")) return 1;
+                if (!waitForAll(coordinator, "shared Stop commits before editing the retained take stack",
+                        [](std::size_t, const QJsonObject& state) {
+                            const auto performance = state.value("performance").toObject();
+                            return !performance.value("global_transport_requested_playing").toBool() &&
+                                !performance.value("global_transport_playing").toBool() &&
+                                !performance.value("transport_pending").toBool();
+                        }, states, 15s)) return 1;
                 const auto stackTakes = snapshotAll(recorder, "stack-take-rows");
                 QString stackUse;
                 for (auto it = stackTakes.controls.cbegin(); it != stackTakes.controls.cend(); ++it) {
@@ -2469,9 +2507,14 @@ int main(int argc, char* argv[])
                             [=](std::size_t, const QJsonObject& state) {
                                 return state.value("content").toObject().value("track_playhead_ms").toInteger() == ms;
                             }, states, 15s)) return 1;
-                    for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
-                        if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("seek-loop-boundary-%1-%2").arg(ms).arg(peer),
-                                control, "click")) return 1;
+                    if (!invokeAndReceive(creator, QStringLiteral("seek-shared-loop-boundary-%1").arg(ms), control, "click")) return 1;
+                    if (!waitForAll(coordinator, "creator loop edits are visible on every peer",
+                            [&](std::size_t peer, const QJsonObject& state) {
+                                if (ms == 2000) return state.value("content").toObject().value("track_loop_start_seconds").toDouble(-1) == 2;
+                                const auto view = snapshotAll(coordinator.peer(peer), QStringLiteral("creator-loop-view-%1").arg(peer));
+                                const auto cursor = controlState(view, "looper.playback-cursor");
+                                return cursor.value("loop_start_frame").toInteger() == 96000 && cursor.value("loop_end_frame").toInteger() == ms * 48;
+                            }, states, 15s)) return 1;
                 }
                 if (!invokeAndReceive(recorder, "seek-snap-off", "looper.grid-lock", "set-checked", false) ||
                     !invokeAndReceive(recorder, "park-unsnapped-marker", "looper.playback-cursor", "set-value", 9325)) return 1;
@@ -4078,7 +4121,7 @@ int main(int argc, char* argv[])
             requireUnobscured(controlState(armed, QString::fromLatin1(id)), peerPrefix + id);
         }
         for (const char* name : {"RecordingContextTitle", "RecordingContextDetail",
-                 "RecordingPeerStates", "RecordingPhase"}) {
+                 "RecordingPeerStates"}) {
             const QString id = peerPrefix + QStringLiteral("inspect-") + name;
             QJsonObject inspected;
             if (send(peer, {

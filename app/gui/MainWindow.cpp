@@ -352,22 +352,6 @@ QString safeFileName(QString name)
     }
     return name;
 }
-
-bool isDefaultEmptyTrackName(const QString& name)
-{
-    const QString trimmed = name.trimmed();
-    if (trimmed == QStringLiteral("Empty Track") || trimmed == QStringLiteral("Empty Lane")) {
-        return true;
-    }
-    const QString prefix = QStringLiteral("Empty Track ");
-    if (!trimmed.startsWith(prefix)) {
-        return false;
-    }
-    bool ok = false;
-    const int number = trimmed.mid(prefix.size()).toInt(&ok);
-    return ok && number > 0;
-}
-
 struct LooperLaneLocation {
     int bank = -1;
     int lane = -1;
@@ -991,6 +975,10 @@ MainWindow::MainWindow(
                 switchId == sharedBankLaunch_.snapshot().switchId) {
                 cancelSharedBankLaunch(false, QStringLiteral("cancelled by the jam creator"));
             }
+            return;
+        }
+        if (type == QStringLiteral("track.loop.request") || type == QStringLiteral("track.loop.set")) {
+            trackWorkspace_.trackLoop.receive(message);
             return;
         }
         if (type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set")) {
@@ -2235,6 +2223,7 @@ void MainWindow::startLocalPerform()
 void MainWindow::resetTrackSyncSessionState()
 {
     trackWorkspace_.trackSeek.reset();
+    trackWorkspace_.trackLoop.reset();
     ++songAssetCheckRevision_;
     songAssetCheckRetryTimer_.stop();
     pendingTrackContributions_.clear();
@@ -4436,7 +4425,6 @@ void MainWindow::stopJam(bool returnToLocal)
     publishStoppedTrackStateWhenApplied_ = false;
     trackRecordingWorkflow_.clearSessionSchedule();
     trackWorkspace_.listeningTools.reset();
-    if (recordingCountdownLabel_) recordingCountdownLabel_->hide();
     metronomeTransport_.setLocalState(false);
     if (startTrackMetronomeButton_) {
         startTrackMetronomeButton_->setEnabled(true);
@@ -5821,6 +5809,7 @@ void MainWindow::handleMeshPeerAuthenticated(const QString& token, const Control
         sendSongSnapshot(std::nullopt, scope);
     }
     trackWorkspace_.listeningTools.sendCurrent(token);
+    trackWorkspace_.trackLoop.sendCurrent(token);
     if (syncedRecordingsEnabled() && trackRecordingWorkflow_.laneArmed()) {
         publishLocalTrackRecordingState(
             localTrackRecordingPhase_,
@@ -6063,6 +6052,7 @@ void MainWindow::applyJamSyncPolicy(JamSyncPolicy policy, bool fromJam)
     jamSyncPolicy_ = policy;
     looperProject_.setTrackSyncEnabled(policy.trackLanes);
     trackController_.model().syncControls = policy.globalPlayback;
+    trackWorkspace_.trackLoop.sendCurrent();
     jam2_.setTrackSyncEnabled(policy.globalPlayback);
     jam2_.setRecordingSyncEnabled(
         policy.recordings && policy.trackLanes && policy.globalPlayback);
@@ -10105,7 +10095,6 @@ void MainWindow::updateSharedRecordingPresentation()
         recordingContextFrame_->setVisible(protectedState || !peerTrackRecordingStates_.isEmpty());
     if (recordingContextDetail_)
         recordingContextDetail_->hide();
-    if (recordingCountdownLabel_) recordingCountdownLabel_->setVisible(visible);
     if (recoverRecordingGroupButton_) {
         recoverRecordingGroupButton_->setVisible(
             visible && !activeRecordingGroupId_.isEmpty() && syncedRecordingsEnabled());
@@ -10187,22 +10176,6 @@ void MainWindow::updateSharedRecordingPresentation()
             : protectedState
             ? QStringLiteral("Shared playback and Track edits are protected until the take stops.")
             : QStringLiteral("Starting recording restarts playback for participating peers."));
-    }
-    if (recordingCountdownLabel_ && visible) {
-        if (strongestPhase == QStringLiteral("recording")) {
-            recordingCountdownLabel_->setText(
-                QStringLiteral("ARMED  ✓  WAITING FOR BEAT  ✓  COUNT-IN  ✓  RECORDING  ●"));
-        } else if (strongestPhase == QStringLiteral("count-in")) {
-            recordingCountdownLabel_->setText(QStringLiteral(
-                "ARMED  ✓  WAITING FOR BEAT  ✓  COUNT-IN  %1  ●  RECORDING")
-                .arg(qMax(1, strongestCount)));
-        } else if (strongestPhase == QStringLiteral("waiting")) {
-            recordingCountdownLabel_->setText(
-                QStringLiteral("ARMED  ✓  WAITING FOR BEAT  ●  COUNT-IN  ›  RECORDING"));
-        } else {
-            recordingCountdownLabel_->setText(
-                QStringLiteral("ARMED  ●  WAITING FOR BEAT  ›  COUNT-IN  ›  RECORDING"));
-        }
     }
     if (looperStack_) {
         looperStack_->setRecordingSettingsLocked(localTrackRecordingPhase_ == QStringLiteral("ready"));
@@ -11440,10 +11413,6 @@ void MainWindow::startInputCapture(std::uint64_t targetFrame, int countInBars)
         updateLaneRecordingIsolation();
         return;
     }
-    if (countInBars >= 0 && recordingCountdownLabel_) {
-        recordingCountdownLabel_->setText(
-            QStringLiteral("ARMED  ✓  WAITING FOR BEAT  ●  COUNT-IN  ›  RECORDING"));
-    }
     const QString limitText = durationBars > 0
         ? QStringLiteral(" duration_bars=%1 duration_frames=%2").arg(durationBars).arg(durationFrames)
         : QStringLiteral(" duration_bars=manual");
@@ -11738,10 +11707,6 @@ bool MainWindow::updateLoopbackCountIn(
 {
     if (loopbackRecordingStartFrame_ == 0) return false;
     if (position.rawCurrentFrame < loopbackCountdownStartFrame_) {
-        if (recordingCountdownLabel_) {
-            recordingCountdownLabel_->setText(QStringLiteral(
-                "ARMED - WAITING FOR BEAT - COUNT-IN - RECORDING"));
-        }
         publishLocalTrackRecordingState(QStringLiteral("waiting"));
         return true;
     }
@@ -11756,11 +11721,6 @@ bool MainWindow::updateLoopbackCountIn(
             loopbackRecordingStartFrame_ - position.rawCurrentFrame;
         const int remaining = static_cast<int>(qMin<std::uint64_t>(
             4096, (remainingFrames + beatFrames - 1ULL) / beatFrames));
-        if (recordingCountdownLabel_) {
-            recordingCountdownLabel_->setText(QStringLiteral(
-                "ARMED - WAITING FOR BEAT - COUNT-IN %1 - RECORDING")
-                .arg(remaining));
-        }
         publishLocalTrackRecordingState(QStringLiteral("count-in"), remaining);
         return true;
     }
@@ -12013,9 +11973,7 @@ void MainWindow::setLoopStartAtCurrentPosition()
     if (sharedRecordingProtected()) return;
     if (!trackController_.setLoopStartAtMilliseconds(
             currentAudibleTrackPositionMs())) return;
-    updateTrackControls();
-    updateTrackTimeline();
-    loadPreparedMixIntoEngine();
+    trackWorkspace_.trackLoop.request(currentTrackLoopRange());
 }
 
 void MainWindow::setLoopEndAtCurrentPosition()
@@ -12023,18 +11981,44 @@ void MainWindow::setLoopEndAtCurrentPosition()
     if (sharedRecordingProtected()) return;
     if (!trackController_.setLoopEndAtMilliseconds(
             currentAudibleTrackPositionMs())) return;
+    trackWorkspace_.trackLoop.request(currentTrackLoopRange());
+}
+
+TrackLoopRange MainWindow::currentTrackLoopRange() const
+{
+    const auto& model = trackController_.model();
+    if (model.loopStartSeconds < 0 && model.loopEndSeconds < 0) return {};
+    const double speed = qBound(0.1, preparedMixLifecycle_.active().path.isEmpty() ? model.speed :
+        preparedMixLifecycle_.active().listeningSpeed, 2.0);
+    return {model.loopStartSeconds < 0 ? -1 : qRound64(model.loopStartSeconds * speed * 1000),
+            model.loopEndSeconds < 0 ? -1 : qRound64(model.loopEndSeconds * speed * 1000)};
+}
+
+void MainWindow::applyTrackLoopRange(TrackLoopRange range)
+{
+    auto& model = trackController_.model();
+    const double speed = qBound(0.1, preparedMixLifecycle_.active().path.isEmpty() ? model.speed :
+        preparedMixLifecycle_.active().listeningSpeed, 2.0);
+    model.loopEnabled = true;
+    model.loopStartSeconds = range.startMs < 0 ? -1 : range.startMs / 1000.0 / speed;
+    model.loopEndSeconds = range.endMs < 0 ? -1 : range.endMs / 1000.0 / speed;
     updateTrackControls();
     updateTrackTimeline();
-    loadPreparedMixIntoEngine();
+    if (looperStack_ && looperStack_->punchEnabled()) {
+        trackWorkspace_.punchRecordingRange = looperStack_->selectedLoopRange();
+        const auto punch = trackWorkspace_.punchRecordingRange;
+        trackRecordingWorkflow_.setPunchRecording(punch ? punch->start : 0, punch ? punch->end : 0);
+    }
+    if (jam2_.isRunning()) {
+        const auto frames = qRound64(bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()) / speed);
+        const auto loop = trackController_.effectiveLoop(activeTrackSampleRate(), frames);
+        setPreparedTrackLoop(loop.enabled, loop.startFrame, loop.endFrame);
+    }
 }
 
 void MainWindow::clearTrackLoop()
 {
-    if (sharedRecordingProtected()) return;
-    trackController_.clearLoop();
-    updateTrackControls();
-    updateTrackTimeline();
-    loadPreparedMixIntoEngine();
+    trackWorkspace_.trackLoop.request({});
 }
 
 qint64 MainWindow::currentAudibleTrackPositionMs() const
@@ -12052,6 +12036,7 @@ qint64 MainWindow::currentAudibleTrackPositionMs() const
 void MainWindow::updateTrackTimeline()
 
 {
+    trackWorkspace_.trackLoop.update();
     auto& model = trackController_.model();
     qint64 position = currentAudibleTrackPositionMs();
     if (looperStack_) {
@@ -13502,111 +13487,15 @@ void MainWindow::applyPendingTrackContributions()
                 if(!stagedProject.appendLane(contribution.bankIndex,root))continue;}
         }
         int targetIndex = -1;
-        for (int index = 0; index < lanes.size(); ++index) {
-            if (lanes.at(index).id == contribution.targetLaneId) {
-                targetIndex = index;
-                break;
-            }
-        }
-        int existingContributionIndex = -1;
-        for (int index = 0; index < lanes.size(); ++index) {
-            if (lanes.at(index).id == contribution.contributionId) {
-                existingContributionIndex = index;
-                break;
-            }
-        }
-        const bool targetReservedForLocalRecording =
-            trackRecordingWorkflow_.laneArmedAt(contribution.bankIndex, targetIndex);
-        bool applied = false;
-        int matchingHashIndex = -1;
-        for (int index = 0; index < lanes.size(); ++index) {
-            if (lanes.at(index).assetHash == contribution.assetHash &&
-                (lanes.at(index).id==contribution.targetLaneId ||
-                 (contribution.item.kind==TrackItemKind::Track && lanes.at(index).itemKind==TrackItemKind::Track))) {
-                matchingHashIndex = index;
-                break;
-            }
-        }
-        if (matchingHashIndex >= 0) {
-            LooperLane& lane = lanes[matchingHashIndex];
-            if (lane.assetPath.trimmed().isEmpty() ||
-                !QFileInfo::exists(looperAssetAbsolutePath(lane))) {
-                lane.assetPath = assetPath;
-                lane.sampleRate = contribution.sampleRate;
-                lane.sampleRateCompatible = true;
-                lane.sourceFrames = contribution.sourceFrames;
-                lane.originKind = QStringLiteral("peer");
-                arrangementChanged = true;
-            }
-            if (lane.referenceKind.isEmpty() && !contribution.reference.kind.isEmpty()) {
-                contribution.reference.applyTo(lane);
-                contribution.item.applyTo(lane);
-                arrangementChanged = true;
-            }
-            if (lane.localOnly) {
-                lane.localOnly = false;
-                arrangementChanged = true;
-            }
-            appendLog(QStringLiteral(
-                "reused matching local track for peer contribution: hash=%1 bank=%2")
-                .arg(contribution.assetHash)
-                .arg(contribution.bankIndex + 1));
-            applied = true;
-        } else if ((targetIndex >= 0 && lanes.at(targetIndex).assetHash == contribution.assetHash) ||
-            (existingContributionIndex >= 0 &&
-             lanes.at(existingContributionIndex).assetHash == contribution.assetHash)) {
-            applied = true;
-        } else if (targetIndex >= 0 && !targetReservedForLocalRecording &&
-                   lanes.at(targetIndex).assetHash.isEmpty() && lanes.at(targetIndex).assetPath.isEmpty()) {
-            LooperLane& lane = lanes[targetIndex];
-            lane.assetPath = assetPath;
-            lane.assetHash = contribution.assetHash;
-            lane.sampleRate = contribution.sampleRate;
-            lane.sampleRateCompatible = true;
-            lane.sourceFrames = contribution.sourceFrames;
-            lane.localOnly = false;
-            lane.originKind = QStringLiteral("peer");
-            contribution.reference.applyTo(lane);
-            contribution.item.applyTo(lane);
-            if (!contribution.name.trimmed().isEmpty() &&
-                (lane.name.trimmed().isEmpty() || isDefaultEmptyTrackName(lane.name))) {
-                lane.name = contribution.name;
-            }
-            lane.startFrame = contribution.startFrame;
-            lane.stopFrame = contribution.stopFrame;
-            lane.loopStartFrame = contribution.loopStartFrame;
-            lane.loopEndFrame = contribution.loopEndFrame;
-            lane.loopEnabled = contribution.loopEnabled;
-            arrangementChanged = true;
-            applied = true;
-        } else {
-            LooperLane lane;
-            lane.id = targetIndex < 0
-                ? contribution.targetLaneId : contribution.contributionId;
-            lane.assetPath = assetPath;
-            lane.assetHash = contribution.assetHash;
-            lane.name = contribution.name.trimmed().isEmpty()
-                ? QStringLiteral("Peer track") : contribution.name;
-            lane.sampleRate = contribution.sampleRate;
-            lane.sampleRateCompatible = true;
-            lane.sourceFrames = contribution.sourceFrames;
-            lane.localOnly = false;
-            lane.originKind = QStringLiteral("peer");
-            contribution.reference.applyTo(lane);
-            contribution.item.applyTo(lane);
-            lane.startFrame = contribution.startFrame;
-            lane.stopFrame = contribution.stopFrame;
-            lane.loopStartFrame = contribution.loopStartFrame;
-            lane.loopEndFrame = contribution.loopEndFrame;
-            lane.loopEnabled = contribution.loopEnabled;
-            if (stagedProject.appendLane(contribution.bankIndex, std::move(lane))) {
-                arrangementChanged = true;
-                applied = true;
-            } else {
-                appendLog(QStringLiteral("could not append received peer track to bank %1")
-                    .arg(contribution.bankIndex + 1));
-            }
-        }
+        for (int index = 0; index < lanes.size(); ++index)
+            if (lanes[index].id == contribution.targetLaneId) { targetIndex = index; break; }
+        const int match = matchingSharedTrackItem(lanes, contribution.targetLaneId, contribution.assetHash, contribution.item);
+        const bool available = match >= 0 && !lanes[match].assetPath.trimmed().isEmpty() &&
+            QFileInfo::exists(looperAssetAbsolutePath(lanes[match]));
+        const auto result = applySharedTrackContribution(stagedProject, contribution, assetPath,
+            trackRecordingWorkflow_.laneArmedAt(contribution.bankIndex, targetIndex), available);
+        const bool applied = result != SharedTrackContributionResult::Rejected;
+        arrangementChanged |= result == SharedTrackContributionResult::Changed;
         if (applied) {
             completedIds.append(it.key());
             appendLog(QStringLiteral("merged peer track into Track Sync: %1 hash=%2")
@@ -15873,39 +15762,19 @@ void MainWindow::updatePlaybackGrid()
 
 void MainWindow::updateRecordingCountdown(const PlaybackGrid::Position& position)
 {
-    if (!recordingCountdownLabel_) {
-        return;
-    }
-    if (updateLoopbackCountIn(position)) {
-        return;
-    }
-    const TrackRecordingWorkflow::CountdownPresentation countdown =
-        trackRecordingWorkflow_.countdown(position);
-    if (countdown.phase == TrackRecordingWorkflow::CountdownPhase::Hidden) {
-        recordingCountdownLabel_->setText(
-            QStringLiteral("ARMED  ›  WAITING FOR BEAT  ›  COUNT-IN  ›  RECORDING"));
-        return;
-    }
+    if (updateLoopbackCountIn(position)) return;
+    const auto countdown = trackRecordingWorkflow_.countdown(position);
+    if (countdown.phase == TrackRecordingWorkflow::CountdownPhase::Hidden) return;
     if (countdown.phase == TrackRecordingWorkflow::CountdownPhase::WaitingForBeat) {
-        recordingCountdownLabel_->setText(
-            QStringLiteral("ARMED  ✓  WAITING FOR BEAT  ●  COUNT-IN  ›  RECORDING"));
         publishLocalTrackRecordingState(QStringLiteral("waiting"));
         return;
     }
     if (countdown.phase == TrackRecordingWorkflow::CountdownPhase::Counting) {
-        recordingCountdownLabel_->setText(QStringLiteral(
-            "ARMED  ✓  WAITING FOR BEAT  ✓  COUNT-IN  %1  ●  RECORDING")
-            .arg(countdown.remainingBeats));
-        publishLocalTrackRecordingState(
-            QStringLiteral("count-in"), countdown.remainingBeats);
+        publishLocalTrackRecordingState(QStringLiteral("count-in"), countdown.remainingBeats);
         return;
     }
-    recordingCountdownLabel_->setText(
-        QStringLiteral("ARMED  ✓  WAITING FOR BEAT  ✓  COUNT-IN  ✓  RECORDING  ●"));
     publishLocalTrackRecordingState(QStringLiteral("recording"));
-    if (countdown.stopMetronome) {
-        stopTrackMetronome();
-    }
+    if (countdown.stopMetronome) stopTrackMetronome();
 }
 
 void MainWindow::runGridLockedEngineAction(

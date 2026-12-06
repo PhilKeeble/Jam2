@@ -473,7 +473,8 @@ bool jam2::application::isTrackSyncControlMessageType(const QString& type) noexc
            type == QStringLiteral("looper.asset.done") || type == QStringLiteral("bank.request") ||
            type == QStringLiteral("bank.prepare") || type == QStringLiteral("bank.ready") ||
            type == QStringLiteral("bank.cancel") || type == QStringLiteral("bank.switch") ||
-           type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set");
+           type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set") ||
+           type == QStringLiteral("track.loop.request") || type == QStringLiteral("track.loop.set");
 }
 
 bool jam2::application::isManualTrackShareControlMessageType(const QString& type) noexcept
@@ -739,6 +740,16 @@ bool jam2::application::validateControlMessage(
             isUuid(message.value(QStringLiteral("switch_id")).toString())
             ? true : (reason = QStringLiteral("bank preparation is invalid"), false);
     }
+    if (type == QStringLiteral("track.loop.request") || type == QStringLiteral("track.loop.set")) {
+        qint64 start = -2, end = -2, loopRevision = 0;
+        const bool range = readJsonFrame(message.value("start_ms"), -2, start) &&
+            readJsonFrame(message.value("end_ms"), -2, end) &&
+            start >= -1 && start < 300000 && end >= -1 && end <= 300000 &&
+            (end == -1 || end > qMax<qint64>(0, start));
+        return range && isBoundedInteger(message.value("bank"), 0, limits::kMaximumLooperBankCount - 1) &&
+            (type == "track.loop.request" || (readJsonFrame(message.value("loop_revision"), 0, loopRevision) && loopRevision > 0))
+            ? true : (reason = QStringLiteral("track loop range is invalid"), false);
+    }
     if (type == QStringLiteral("track.seek.request") || type == QStringLiteral("track.seek.set")) {
         qint64 sourceMs=-1;bool targetOk=false;
         const auto target=message.value("target_abs_beat").toString().toULongLong(&targetOk);
@@ -940,6 +951,7 @@ jam2::application::ControlMessageDecision jam2::application::evaluateControlMess
 
     const QString type = message.value(QStringLiteral("type")).toString();
     const bool coordinatorOnly =
+        type == QStringLiteral("track.loop.set") ||
         type == QStringLiteral("track.seek.set") || type == QStringLiteral("session.udp.introduce") ||
         type == QStringLiteral("session.connection.failure") || type == QStringLiteral("session.contract") ||
         type == QStringLiteral("session.membership") || type == QStringLiteral("session.heartbeat") ||
@@ -954,6 +966,7 @@ jam2::application::ControlMessageDecision jam2::application::evaluateControlMess
         type == QStringLiteral("looper.recording.resync.state");
 
     const bool peerOnly =
+        type == QStringLiteral("track.loop.request") ||
         type == QStringLiteral("track.seek.request") || (type == QStringLiteral("jam.listening.applied")) ||
         type == QStringLiteral("session.udp.recover") || type == QStringLiteral("session.heartbeat.ack") ||
         type == QStringLiteral("session.endpoint.update") || type == QStringLiteral("jam.sync.request") ||

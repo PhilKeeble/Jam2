@@ -69,6 +69,8 @@ const std::vector<Schema>& schemas()
             {BankSwitch,"bank.switch",{{"bank",U8},{"switch_id",Hex16},{"target_abs_beat",FrameText}}},
             {TrackSeekRequest,"track.seek.request",{{"bank",U8},{"source_ms",FrameText}}},
             {TrackSeekSet,"track.seek.set",{{"bank",U8},{"source_ms",FrameText},{"target_abs_beat",FrameText},{"seek_id",Hex16}}},
+            {TrackLoopRequest,"track.loop.request",{{"bank",U8},{"start_ms",I64},{"end_ms",I64}}},
+            {TrackLoopSet,"track.loop.set",{{"bank",U8},{"start_ms",I64},{"end_ms",I64},{"loop_revision",FrameText}}},
             {ShareRequest,"looper.track.share.request",{{"batch_id",Hex16}}},
             {ShareOffer,"looper.track.batch.offer",{{"batch_id",Hex16},{"tracks",Document}}},
             {ShareComplete,"looper.track.batch.complete",{{"batch_id",Hex16},{"tracks",U32},{"applied",Bool},{"reason",Text}}},

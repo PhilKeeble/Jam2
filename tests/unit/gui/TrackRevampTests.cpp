@@ -1,6 +1,7 @@
 #include "TrackEditController.hpp"
 #include "TrackTimelineWidget.hpp"
 #include "TrackSeekController.hpp"
+#include "TrackLoopController.hpp"
 #include "PreparedMixRenderer.hpp"
 #include "ControlWire.hpp"
 #include "ControlMessageValidation.hpp"
@@ -665,6 +666,8 @@ void widgetPresentation()
     p.banks()[0].lanes[0].originKind = "recorded";
     TrackEditController editor(p);
     TrackTimelineWidget widget;
+    // Reproduce the application's text-button padding inherited by the toolbar.
+    widget.setStyleSheet("QToolButton { padding:7px 11px; }");
     widget.bindEditor(editor);
     widget.resize(1100, 540);
     const auto refresh = [&]
@@ -821,26 +824,50 @@ void widgetPresentation()
     const auto headPixel = QPoint(playbackHead.center().x(), ruler.top() + 7) * painted.devicePixelRatio();
     require(painted.pixelColor(headPixel) == jam2::gui::theme::playhead,
             "native ruler retains the visible playback head after removing the metronome dot");
-    const int wideRuler = widget.rulerGeometry().top();
-    for (const int width : {1100, 800, 640})
+    bool sawSpacing = false, sawWidth = false, sawIcon = false;
+    int fullEditX = 0;
+    for (const int width : {1920, 1800, 1760, 1720, 1680, 1640, 1600, 1560, 1520, 1480, 1440, 1400, 1360, 1280, 1100, 800, 640, 1920})
     {
         widget.resize(width, widget.height());
         QApplication::processEvents();
+        QVector<QRect> hitTargets;
         for (auto* tool : widget.findChildren<QToolButton*>())
         {
-            require(tool->width() >= 48 && tool->height() >= 48 && tool->iconSize().width() >= 40,
-                    "toolbar retains readable full-size buttons and icons");
+            require(tool->width() >= 30 && tool->height() >= 36 && tool->iconSize().width() >= 28,
+                    "compact toolbar keeps usable buttons and readable artwork");
+            if (width == 1920) require(tool->height() == 48 && tool->iconSize().width() == 40,
+                    "wide layouts restore original icon size");
             const QRect bounds(tool->mapTo(&widget, QPoint()), tool->size());
+            for (const auto& other : hitTargets) require(!bounds.intersects(other), "responsive toolbar hit targets never overlap");
+            hitTargets.append(bounds);
             require(widget.rect().contains(bounds) && bounds.bottom() < widget.loopGeometry().top(),
                     "wrapped toolbar groups remain above the loop strip without clipping");
-            const auto pixels = tool->icon().pixmap({44, 44}, QIcon::Normal).toImage();
+            const auto pixels = tool->icon().pixmap(tool->iconSize(), QIcon::Normal).toImage();
             QRect ink;
             for (int y = 0; y < pixels.height(); ++y)
                 for (int x = 0; x < pixels.width(); ++x)
                     if (qAlpha(pixels.pixel(x, y)) > 64)
                         ink = ink.united(QRect(x, y, 1, 1));
-            require(qMax(ink.width(), ink.height()) >= 28,
+            require(qMax(ink.width(), ink.height()) >= tool->iconSize().width() * .9,
                     "icon artwork itself fills the button rather than retaining tiny padded glyphs");
+            if (tool->isEnabled() && tool != button(widget, "record")) {
+                const auto rendered = tool->grab().toImage();
+                QRect strokes;
+                for (int y = 0; y < rendered.height(); ++y)
+                    for (int x = 0; x < rendered.width(); ++x) {
+                        const auto color = rendered.pixelColor(x, y);
+                        if (color.red() > 200 && color.green() > 200 && color.blue() > 180)
+                            strokes |= QRect(x, y, 1, 1);
+                    }
+                const auto paintedSize = qMax(strokes.width(), strokes.height()) / rendered.devicePixelRatio();
+                require(paintedSize >= 20,
+                        "compact toolbar strokes fill the padded interior under the inherited application theme");
+                if (tool->width() == 30) require(tool->styleSheet().contains("padding:2px 2px"),
+                        "smallest boxes retain two pixels of padding around their artwork");
+                if (tool->width() == 48) require(strokes.width() / rendered.devicePixelRatio() <= 26 &&
+                        strokes.height() / rendered.devicePixelRatio() <= 34,
+                        "full-size toolbar retains its original breathing room around the icons");
+            }
         }
         QPoint previous(-1, -1);
         for (const auto* id : {"undo", "select", "copy", "new-take", "record", "export", "follow"})
@@ -853,9 +880,13 @@ void widgetPresentation()
             previous = position;
         }
         require(gain->isVisible() && gain->width() >= 140, "volume stays visible at narrower widths");
-        if (width == 640)
-            require(widget.rulerGeometry().top() >= wideRuler,
-                    "narrow toolbar retains full-size wrapped tools");
+        const auto* undo = button(widget, "undo");
+        const int editX = button(widget, "select")->parentWidget()->x();
+        if (width == 1920) fullEditX = editX;
+        else if (undo->width() == 48) sawSpacing |= editX < fullEditX && undo->iconSize().width() == 40;
+        else if (undo->iconSize().width() == 40) sawWidth |= undo->height() == 48;
+        else sawIcon = true;
+        if (width == 640) require(widget.rulerGeometry().top() <= 270, "compact rows leave space for tracks");
         if (!artifactFolder.isEmpty())
         {
             require(QDir().mkpath(artifactFolder), "create native layout artifact folder");
@@ -864,6 +895,7 @@ void widgetPresentation()
                     "capture native layout at review widths");
         }
     }
+    require(sawSpacing && sawWidth && sawIcon, "toolbar spends spacing, then width, and finally icon size as the viewport narrows");
     int armed = -1;
     widget.onArm = [&](int item) { armed = item; };
     widget.onMute = [&](int item)
@@ -1184,7 +1216,7 @@ void recordingControls()
     widget.show();
     QApplication::processEvents();
     require(button(widget,"record")->parentWidget()!=button(widget,"record-settings")->parentWidget() &&
-            button(widget,"record")->toolButtonStyle()==Qt::ToolButtonTextBesideIcon && button(widget,"record")->width()>=110,
+            button(widget,"record")->toolButtonStyle()==Qt::ToolButtonTextBesideIcon && button(widget,"record")->width()>=88,
             "Record action has a clear labelled button in its own toolbar group");
     require(widget.recordMode() == TrackRecordMode::NewTake && button(widget, "new-take")->isChecked(),
             "new take is persistent default");
@@ -2337,6 +2369,77 @@ struct Peer
         seek.context = [this] { return context; };
     }
 };
+void sharedLoopRanges()
+{
+    std::array<TrackLoopController, 4> peers;
+    std::array<TrackLoopController::Context, 4> states;
+    std::array<int, 4> applied{};
+    struct Delivery { int from; QJsonObject message; };
+    QVector<Delivery> queued;
+    for (int i = 0; i < 4; ++i) {
+        states[i] = {true, true, i == 0, false, 0, {}};
+        peers[i].context = [&, i] { return states[i]; };
+        peers[i].apply = [&, i](TrackLoopRange range) { states[i].range = range; ++applied[i]; };
+        peers[i].send = [&, i](const QJsonObject& m, const QString&) { queued.append({i, m}); return true; };
+    }
+    const auto flush = [&] {
+        while (!queued.isEmpty()) {
+            const auto d = queued.takeFirst();
+            jam2::application::control_wire::Codec encoder, decoder;
+            jam2::application::control_wire::Codec::Encoded encoded;
+            jam2::application::control_wire::Codec::Decoded decoded;
+            QString error;
+            require(encoder.encode(d.message, encoded, error) && decoder.decode(encoded.operation, encoded.payload, decoded, error),
+                    "loop updates round-trip through the actual compact wire codec");
+            if (d.from == 0) {
+                for (int i = 1; i < 4; ++i) require(peers[i].receive(decoded.message), "coordinator loop reaches every peer");
+            } else require(peers[0].receive(decoded.message), "peer loop request is accepted by coordinator");
+        }
+    };
+    require(peers[2].request({1500, 4500}), "a joiner can select the shared loop"); flush();
+    for (const auto& state : states) require(state.range == TrackLoopRange{1500, 4500}, "all four peers show the same loop markers");
+    require(peers[0].request({2000, 5000}), "creator updates loop");
+    const auto latest = queued.first().message;
+    flush();
+    auto old = latest; old["loop_revision"] = "1"; old["start_ms"] = 0;
+    require(!peers[1].receive(old) && states[1].range == TrackLoopRange{2000, 5000}, "out-of-order loop updates cannot restore old markers");
+    const int before = applied[1];
+    require(peers[1].receive(latest) && applied[1] == before, "duplicate loop updates do not reload the engine");
+    states[1].range = {}; peers[1].update();
+    require(states[1].range == TrackLoopRange{2000, 5000}, "an asynchronous song load cannot erase a newer shared loop");
+    states[3].bank = 1; states[3].range = {};
+    require(peers[3].receive(latest) && states[3].range == TrackLoopRange{}, "loop state waits for the matching active bank");
+    states[3].bank = 0; peers[3].update();
+    require(states[3].range == TrackLoopRange{2000, 5000}, "deferred loop is applied after its bank loads");
+    require(peers[3].request({}), "joiner clears shared loop"); flush();
+    for (const auto& state : states) require(state.range == TrackLoopRange{}, "clearing restores whole-timeline looping on all peers");
+    require(peers[0].request({1000, -1}), "a lone loop start retains the implicit timeline end"); flush();
+    for (const auto& state : states) require(state.range == TrackLoopRange{1000, -1}, "implicit loop end is preserved on all peers");
+    require(peers[1].request({-1, 2000}), "a lone loop end retains the implicit timeline start"); flush();
+    for (const auto& state : states) require(state.range == TrackLoopRange{-1, 2000}, "implicit loop start is preserved on all peers");
+    peers[3].reset(); states[3].range = {};
+    require(peers[0].sendCurrent("late-peer"), "creator supplies current loop markers when a peer joins"); flush();
+    require(states[3].range == TrackLoopRange{-1, 2000}, "new peer receives the already-selected loop");
+    const auto beforeFailedSend = states[1].range;
+    auto send = peers[1].send; peers[1].send = [](const QJsonObject&, const QString&) { return false; };
+    require(!peers[1].request({3000, 4000}) && states[1].range == beforeFailedSend,
+            "a rejected network send leaves the peer's applied loop unchanged");
+    peers[1].send = send;
+    states[0].recording = true;
+    require(peers[1].request({3000, 4000}), "peer may request just before learning recording is protected");
+    const auto denied = queued.takeFirst();
+    require(!peers[0].receive(denied.message), "creator rejects loop changes during protected recording"); flush();
+    require(states[1].range == beforeFailedSend, "authoritative reply restores the denied optimistic loop edit");
+    states[0].recording = false;
+    states[2].shared = false;
+    require(peers[2].request({1000, 2000}) && queued.isEmpty(), "disabled global sync leaves a loop local");
+    states[0].recording = true;
+    require(!peers[0].request({0, 2000}) && !peers[1].receive({{"type", "track.loop.request"}}), "recording and authority boundaries protect loop edits");
+    require(!peers[1].request({3000, 2000}) && !peers[1].request({0, 300001}), "invalid and oversized ranges are rejected");
+    states[1].shared = false;
+    require(!peers[1].receive(latest), "disabled sync also ignores incoming loop updates");
+}
+
 void fourPeerSeek()
 {
     std::array<std::unique_ptr<Peer>, 4> peers;
@@ -2602,6 +2705,7 @@ int main(int argc, char** argv)
         recordingModes();
         takeRemovalClearsComp();
         continuousRecording();
+        sharedLoopRanges();
         barOnlyRuler();
         trimWaveformStability();
         highResolutionWaveformPreview();

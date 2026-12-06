@@ -632,6 +632,88 @@ StagedPcm16Asset stagePcm16Asset(
     return result;
 }
 
+bool isDefaultEmptyTrackName(const QString& name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed == QStringLiteral("Empty Track") || trimmed == QStringLiteral("Empty Lane")) {
+        return true;
+    }
+    const QString prefix = QStringLiteral("Empty Track ");
+    if (!trimmed.startsWith(prefix)) {
+        return false;
+    }
+    bool ok = false;
+    const int number = trimmed.mid(prefix.size()).toInt(&ok);
+    return ok && number > 0;
+}
+
+SharedTrackContributionResult applySharedTrackContribution(LooperProject& project,
+    const SharedTrackContribution& contribution, const QString& assetPath,
+    bool targetReserved, bool matchingAssetAvailable)
+{
+    using Result = SharedTrackContributionResult;
+    if (contribution.bankIndex < 0 || contribution.bankIndex >= project.banks().size() ||
+        contribution.targetLaneId.isEmpty() || contribution.assetHash.isEmpty() || assetPath.isEmpty()) return Result::Rejected;
+    auto& lanes = project.banks()[contribution.bankIndex].lanes;
+    const int match = matchingSharedTrackItem(lanes, contribution.targetLaneId, contribution.assetHash, contribution.item);
+    if (match >= 0) {
+        auto& lane = lanes[match];
+        bool changed = false;
+        if (!matchingAssetAvailable) {
+            lane.assetPath = assetPath; lane.sampleRate = contribution.sampleRate;
+            lane.sampleRateCompatible = true; lane.sourceFrames = contribution.sourceFrames;
+            changed = true;
+        }
+        if (lane.referenceKind.isEmpty() && !contribution.reference.kind.isEmpty()) {
+            contribution.reference.applyTo(lane);
+            if (lane.id == contribution.targetLaneId && lane.itemKind == contribution.item.kind)
+                contribution.item.applyTo(lane);
+            changed = true;
+        }
+        if (lane.localOnly) { lane.localOnly = false; changed = true; }
+        return changed ? Result::Changed : Result::Unchanged;
+    }
+    int target = -1;
+    for (int i = 0; i < lanes.size(); ++i) {
+        if (lanes[i].id == contribution.targetLaneId) target = i;
+        if (lanes[i].id == contribution.contributionId && lanes[i].assetHash == contribution.assetHash) return Result::Unchanged;
+    }
+    const bool fill = target >= 0 && !targetReserved && lanes[target].assetHash.isEmpty() && lanes[target].assetPath.isEmpty();
+    LooperLane lane = fill ? lanes[target] : LooperLane{};
+    if (!fill) lane.id = target < 0 ? contribution.targetLaneId : contribution.contributionId;
+    lane.assetPath = assetPath; lane.assetHash = contribution.assetHash; lane.sampleRate = contribution.sampleRate;
+    lane.sampleRateCompatible = true; lane.sourceFrames = contribution.sourceFrames; lane.localOnly = false;
+    lane.originKind = QStringLiteral("peer");
+    contribution.reference.applyTo(lane); contribution.item.applyTo(lane);
+    if (!fill || lane.name.trimmed().isEmpty() || isDefaultEmptyTrackName(lane.name))
+        lane.name = contribution.name.trimmed().isEmpty() ? QStringLiteral("Peer track") : contribution.name;
+    lane.startFrame = contribution.startFrame; lane.stopFrame = contribution.stopFrame;
+    lane.loopStartFrame = contribution.loopStartFrame; lane.loopEndFrame = contribution.loopEndFrame;
+    lane.loopEnabled = contribution.loopEnabled;
+    if (fill) { lanes[target] = std::move(lane); return Result::Changed; }
+    return project.appendLane(contribution.bankIndex, std::move(lane)) ? Result::Changed : Result::Rejected;
+}
+
+int matchingSharedTrackItem(const QVector<LooperLane>& lanes, const QString& targetId,
+    const QString& hash, const TrackItemMetadata& item)
+{
+    if (hash.isEmpty()) return -1;
+    for (int i = 0; i < lanes.size(); ++i)
+        if (lanes[i].id == targetId && lanes[i].assetHash == hash) return i;
+    if (item.kind != TrackItemKind::Track) return -1;
+    // A peer can re-offer the former main WAV while the newer take is downloading.
+    // Its bytes already belong to this track's retained performance, not a new lane.
+    for (int i = 0; i < lanes.size(); ++i) {
+        const auto& lane = lanes[i];
+        if (lane.itemKind == TrackItemKind::Take && lane.trackId == targetId && lane.assetHash == hash &&
+            (item.takeNumber == 0 || lane.takeNumber == item.takeNumber)) return i;
+    }
+    if (item.takeNumber == 0)
+        for (int i = 0; i < lanes.size(); ++i)
+            if (lanes[i].itemKind == TrackItemKind::Track && lanes[i].assetHash == hash) return i;
+    return -1;
+}
+
 int mergeSynchronizedLooperLanes(
     QJsonObject& song,
     const LooperProject& localProject)

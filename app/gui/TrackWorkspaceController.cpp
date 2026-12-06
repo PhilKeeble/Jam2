@@ -45,6 +45,8 @@ QVector<TrackLanePresentation> TrackWorkspaceController::presentedLanes(int bank
     }
     for (const auto& contribution : pendingTrackContributions) {
         if (contribution.bankIndex != bankIndex) continue;
+        if (matchingSharedTrackItem(looperProject.banks()[bankIndex].lanes, contribution.targetLaneId,
+                contribution.assetHash, contribution.item) >= 0) continue;
         LooperLane lane;
         lane.id = contribution.targetLaneId.isEmpty()
             ? contribution.contributionId : contribution.targetLaneId;
