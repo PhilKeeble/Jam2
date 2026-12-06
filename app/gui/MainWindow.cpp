@@ -2882,6 +2882,7 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_live_overdub_completed_passes"), looperStack_ ? looperStack_->liveOverdubPassCount() : 0},
         {QStringLiteral("track_live_overdub_pass_limit"), TrackTimelineWidget::liveOverdubPassLimit()},
         {QStringLiteral("track_live_recording_cursor_frame"), looperStack_ ? looperStack_->recordingPreview().cursorFrame : -1},
+        {QStringLiteral("track_timeline_frames"), looperStack_ ? looperStack_->timelineFrames() : 0},
         {QStringLiteral("track_live_recording_active"),
          looperStack_ && looperStack_->recordingPreview().active},
         {QStringLiteral("track_seek_pending_source_ms"), trackWorkspace_.trackSeek.pending().sourceMs},
@@ -9453,10 +9454,11 @@ void MainWindow::startArmedLooperLaneRecording()
     plan.metronome = TrackRecordingMetronome{
         captureCountInMetronomeCheck_ && captureCountInMetronomeCheck_->isChecked(),
         captureKeepMetronomeCheck_ && captureKeepMetronomeCheck_->isChecked()};
-    const auto loopRange = looperStack_->loopRange();
-    plan.loopStart = loopRange.start;
-    plan.loopEnd = loopRange.end;
-    plan.firstFrame = loopRange.start;
+    if (const auto loopRange = looperStack_->selectedLoopRange()) {
+        plan.loopStart = loopRange->start;
+        plan.loopEnd = loopRange->end;
+        plan.firstFrame = loopRange->start;
+    }
     if (trackWorkspace_.punchRecordingRange) {
         plan.punchStart = trackWorkspace_.punchRecordingRange->start;
         plan.punchEnd = trackWorkspace_.punchRecordingRange->end;

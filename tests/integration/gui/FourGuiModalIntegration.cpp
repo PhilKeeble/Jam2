@@ -2062,6 +2062,76 @@ int main(int argc, char* argv[])
                     added->value("content").toObject().value("active_bank_lane_ids").toArray();
                 const int target = addedIds.size() - 1;
                 const QString targetControl = QStringLiteral("looper.lane.%1").arg(target);
+                const auto initialTimeline = added->value("content").toObject().value("track_timeline_frames").toInteger();
+                const int initialLanes = added->value("content").toObject().value("lane_count").toInt();
+                const int initialTakes = added->value("content").toObject().value("retained_take_count").toInt();
+                if (initialTimeline <= 0) return 1;
+                for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
+                    if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("continuous-clear-loop-%1").arg(peer),
+                            "looper.loop.clear", "click")) return 1;
+                if (!invokeAndReceive(recorder, "continuous-select", targetControl + ".select", "click") ||
+                    !invokeAndReceive(recorder, "continuous-arm", targetControl + ".arm", "click") ||
+                    !invokeAndReceive(recorder, "continuous-new-take", "looper.edit.new-take", "click") ||
+                    !invokeAndReceive(recorder, "continuous-manual-stop", "looper.recording.manual-stop", "set-checked", true) ||
+                    !invokeAndReceive(recorder, "continuous-no-count-in", "looper.recording.count-in", "set-checked", false) ||
+                    !invokeAndReceive(recorder, "continuous-record", "looper.edit.record", "click")) return 1;
+                if (!waitForAll(coordinator, "unbounded recording grows past the old timeline without starting another pass",
+                        [=](std::size_t peer, const QJsonObject& state) {
+                            if (peer != 1) return true;
+                            const auto content = state.value("content").toObject();
+                            return content.value("track_live_recording_active").toBool() &&
+                                content.value("track_record_loop_frames").toInteger() == 0 &&
+                                content.value("track_record_frames").toInteger() > initialTimeline + 4800 &&
+                                content.value("track_live_recording_cursor_frame").toInteger() > initialTimeline &&
+                                content.value("track_timeline_frames").toInteger() >= content.value("track_live_recording_cursor_frame").toInteger() &&
+                                content.value("track_live_recording_frames").toInteger() > initialTimeline;
+                        }, states, 35s)) return 1;
+                if (!invokeAndReceive(recorder, "continuous-stop", "looper.edit.record", "click")) return 1;
+                if (!waitForAll(coordinator, "continuous WAV remains one performance and extends all four timelines",
+                        [=](std::size_t, const QJsonObject& state) {
+                            const auto content = state.value("content").toObject();
+                            return !content.value("lane_recording_protected").toBool() &&
+                                content.value("lane_recording_active_group_id").toString().isEmpty() &&
+                                content.value("lane_count").toInt() == initialLanes &&
+                                content.value("retained_take_count").toInt() == initialTakes &&
+                                content.value("track_timeline_frames").toInteger() > initialTimeline &&
+                                content.value("pending_asset_count").toInt() == 0 &&
+                                content.value("pending_track_contributions").toArray().isEmpty() &&
+                                content.value("outgoing_track_batches").toArray().isEmpty() &&
+                                content.value("file_tasks_active").toInt() == 0 &&
+                                !content.value("prepared_mix_worker_running").toBool();
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(recorder, "continuous-undo", "looper.edit.undo", "click")) return 1;
+                if (!waitForAll(coordinator, "Undo removes the continuous capture in one step on four peers",
+                        [&](std::size_t peer, const QJsonObject& state) {
+                            const auto view = snapshotAll(coordinator.peer(peer), QStringLiteral("continuous-undone-%1").arg(peer));
+                            return !controlState(view, targetControl + ".select").value("has_wav").toBool() &&
+                                state.value("performance").toObject().value("global_transport_playing").toBool() &&
+                                !state.value("performance").toObject().value("transport_pending").toBool() &&
+                                state.value("content").toObject().value("pending_asset_count").toInt() == 0 &&
+                                state.value("content").toObject().value("file_tasks_active").toInt() == 0 &&
+                                !state.value("content").toObject().value("prepared_mix_worker_running").toBool();
+                        }, states, 30s)) return 1;
+                if (!invokeAndReceive(creator, "continuous-stop-playback", "performance.track-toggle", "click")) return 1;
+                if (!waitForAll(coordinator, "continuous playback stops after Undo has settled", [](std::size_t, const QJsonObject& state) {
+                        const auto performance = state.value("performance").toObject();
+                        return !performance.value("global_transport_playing").toBool() &&
+                            !performance.value("global_transport_requested_playing").toBool() &&
+                            !performance.value("transport_pending").toBool();
+                    }, states, 15s)) return 1;
+                // Loop-pass coverage must select a loop explicitly; the timeline length is not a recording loop.
+                if (!invokeAndReceive(creator, "overdub-loop-exact-markers", "looper.grid-lock", "set-checked", false)) return 1;
+                for (const auto [ms, control] : {std::pair{0, "looper.loop.start"}, std::pair{2000, "looper.loop.end"}}) {
+                    if (!invokeAndReceive(creator, QStringLiteral("overdub-loop-position-%1").arg(ms),
+                            "looper.playback-cursor", "set-value", ms)) return 1;
+                    if (!waitForAll(coordinator, QStringLiteral("explicit loop marker at %1 ms reaches all peers").arg(ms),
+                            [=](std::size_t, const QJsonObject& state) {
+                                return state.value("content").toObject().value("track_playhead_ms").toInteger() == ms;
+                            }, states, 15s)) return 1;
+                    for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
+                        if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("overdub-loop-boundary-%1-%2").arg(ms).arg(peer),
+                                control, "click")) return 1;
+                }
                 if (!added->value("performance").toObject().value("metronome_enabled").toBool() &&
                     !invokeAndReceive(recorder, "recording-global-click-on", "performance.metronome-toggle", "click")) return 1;
                 if (!waitForAll(coordinator, "participant playback click enabled before recording override",
@@ -2070,7 +2140,6 @@ int main(int argc, char* argv[])
                         }, states, 15s)) return 1;
                 if (!invokeAndReceive(recorder, "recording-click-off", "looper.recording.keep-metronome", "set-checked", false)) return 1;
                 if (!invokeAndReceive(recorder, "overdub-select", targetControl + ".select", "click") ||
-                    !invokeAndReceive(recorder, "overdub-arm", targetControl + ".arm", "click") ||
                     !invokeAndReceive(recorder, "overdub-mode", "looper.edit.overdub", "click") ||
                     !invokeAndReceive(recorder, "overdub-record", "looper.edit.record", "click"))
                     return 1;
@@ -2304,6 +2373,9 @@ int main(int argc, char* argv[])
                                 content.value("retained_take_count").toInt() == retainedTakes &&
                                 content.value("active_bank_lane_ids").toArray().contains(layerTrackId);
                         }, states, 30s)) return 1;
+                for (std::size_t peer = 0; peer < FourPeerCoordinator::kPeerCount; ++peer)
+                    if (!invokeAndReceive(coordinator.peer(peer), QStringLiteral("listening-clear-loop-%1").arg(peer),
+                            "looper.loop.clear", "click")) return 1;
                 if (!invokeAndReceive(recorder, "seek-snap-off", "looper.grid-lock", "set-checked", false) ||
                     !invokeAndReceive(recorder, "park-unsnapped-marker", "looper.playback-cursor", "set-value", 9325)) return 1;
                 if (!waitForAll(coordinator, "unsnapped cursor retains its fractional beat on four peers",

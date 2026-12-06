@@ -777,6 +777,31 @@ void testInputTakeSubmissionFailures()
         "oversized output path must fail before a command enters the engine queue");
 }
 
+void testContinuousTakeCommands()
+{
+    FakeRuntime fake;
+    fake.snapshot.sample_rate = 48000;
+    auto workflow = fake.workflow();
+    TrackRecordingPlan plan;
+    QString error;
+    require(workflow.configureRecording(plan) &&
+                workflow.startInputTake("continuous.wav", false, 48000, 100, 0, std::nullopt,
+                    runningPosition(), 4, false, false, true, error), "unbounded input take starts");
+    requireTypes(fake.commands, {jam2::EngineCommandType::ArmTrackTake, jam2::EngineCommandType::StartTrackTake},
+            "unbounded recording has no scheduled stop");
+    require(fake.commands.front().recording_loop_frames == 0 && !fake.commands.front().recording_overdub,
+            "an unselected recording loop never enables engine pass capture");
+    require(workflow.stopInputTake(0), "unbounded take can still be stopped manually");
+    FakeRuntime fixed;
+    fixed.snapshot.sample_rate = 48000;
+    auto limited = fixed.workflow();
+    require(limited.configureRecording(plan) && limited.startInputTake("fixed.wav", false, 48000, 100, 768000,
+                std::nullopt, runningPosition(), 4, false, false, true, error), "fixed eight-bar input take starts");
+    requireTypes(fixed.commands, {jam2::EngineCommandType::ArmTrackTake, jam2::EngineCommandType::StartTrackTake,
+                jam2::EngineCommandType::StopTrackTake}, "explicit recording length retains its scheduled stop");
+    require(fixed.commands.back().frame == 768100, "eight-bar length still stops at the requested frame");
+}
+
 void testRecordingMetronomeOverrides()
 {
     FakeRuntime fake;
@@ -1039,6 +1064,7 @@ int main(int argc, char** argv)
         testLoopPunchCountdownSnapshots();
         testInputTakeSubmissionFailures();
         testRecordingMetronomeOverrides();
+        testContinuousTakeCommands();
         testCaptureLaneAndJamState();
         testEngineTakeCompletionCorrelation();
         std::cout << "Track recording workflow tests passed\n";

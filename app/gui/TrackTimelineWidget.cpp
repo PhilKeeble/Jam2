@@ -678,6 +678,7 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
         if (view.lane.itemKind == TrackItemKind::Track)
             available.insert(view.lane.id);
     selectedTracks_.intersect(available);
+    expanded_.intersect(available);
     if (!multiSelection_)
     {
         selectedTracks_.clear();
@@ -756,6 +757,7 @@ void TrackTimelineWidget::rebuildRows()
         const auto& lane = laneViews()[i].lane;
         if (lane.itemKind != TrackItemKind::Track)
             continue;
+        if (!trackContents(i).expandable()) expanded_.remove(lane.id);
         rows_.append({i, -1, {0, y, width(), trackHeight}});
         y += trackHeight;
         if (expanded_.contains(lane.id))
@@ -1935,14 +1937,17 @@ void TrackTimelineWidget::drawWave(QPainter& p, int item, const QRect& rect, boo
     p.setPen(theme::withAlpha(sourceColor, lane.muted ? 65 : 210));
     const qint64 first = TrackEditController::sourceStart(lane),
                  length = qMax<qint64>(1, TrackEditController::endFrame(lane) - lane.startFrame);
+    const auto ruler = rulerGeometry();
+    const double framesPerPixel = extent() / static_cast<double>(qMax(1, ruler.width()));
     for (int x = wave.left(); x <= wave.right(); ++x)
     {
-        const double t = (x - wave.left()) / static_cast<double>(qMax(1, wave.width()));
-        const double source = (first + t * length) / qMax<qint64>(1, view.sourceFrames);
+        const double timelineFrame = (x - ruler.left()) * framesPerPixel;
+        const double position = qBound(0.0, timelineFrame - lane.startFrame, static_cast<double>(length));
+        const double source = qBound(static_cast<double>(first), timelineFrame + (first - lane.startFrame),
+                                     static_cast<double>(first) + length) / qMax<qint64>(1, view.sourceFrames);
         const size_t bin =
             static_cast<size_t>(qBound(0.0, source, 1.0) * (view.peaks.empty() ? 0 : view.peaks.size() - 1));
         const float peak = bin < view.peaks.size() ? qBound(0.0f, std::abs(view.peaks[bin]), 1.0f) : 0;
-        const qint64 position = static_cast<qint64>(t * length);
         double envelope = 1;
         if (lane.fadeInFrames > 0)
             envelope = qMin(envelope, position / static_cast<double>(lane.fadeInFrames));

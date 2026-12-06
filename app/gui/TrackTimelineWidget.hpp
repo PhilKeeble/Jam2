@@ -103,6 +103,10 @@ public:
     {
         return loop_.valid() ? loop_ : TrackFrameRange{0, extent()};
     }
+    std::optional<TrackFrameRange> selectedLoopRange() const
+    {
+        return loopEnabled_ && loop_.valid() ? std::optional<TrackFrameRange>(loop_) : std::nullopt;
+    }
     TrackFrameRange selectedRange() const
     {
         return selection_;

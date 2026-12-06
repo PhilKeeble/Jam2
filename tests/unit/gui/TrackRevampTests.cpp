@@ -305,6 +305,43 @@ void recordingModes()
             require(l.startFrame == 200 && TrackEditController::endFrame(l) == 800,
                     "punch excludes outside-window audio");
 }
+void continuousRecording()
+{
+    constexpr qint64 eightBars = 32 * 24000;
+    constexpr qint64 recorded = eightBars + 96000;
+    LooperProject p;
+    LooperLane track; track.id = "continuous"; track.name = "Continuous";
+    require(p.appendLane(0, track), "continuous recording target");
+    TrackEditController editor(p);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor); widget.resize(1100, 500);
+    widget.setLanes({{track, {}, 0, {}}}, 0, 0, 0, 48000, eightBars, 120, 1, true);
+    widget.setLoopEnabled(true);
+    widget.setPlaybackMarkers(0, -1, -1);
+    require(widget.loopRange().end == eightBars && !widget.selectedLoopRange(),
+            "an eight-bar timeline with whole-track playback repetition is not a selected recording loop");
+    TrackRecordingPlan plan;
+    require(!plan.looping() && plan.timelineFrame(recorded) == recorded,
+            "an unbounded take continues beyond eight bars without wrapping its recording position");
+    widget.setRecordingPreview(TrackTimelineWidget::capturePreview(track.id, plan, recorded, 700000, true));
+    require(widget.recordingPreview().cursorFrame == recorded && widget.recordingPreview().loopPass == 0 &&
+                widget.recordingPreview().frames == recorded && widget.timelineFrames() >= recorded &&
+                widget.liveRecordingGeometry().isValid(),
+            "the live waveform and timeline extend as one continuous recording beyond the old end");
+    const auto original = p.toJson();
+    require(editor.attachRecordingPasses(0, 0, source("long-capture", 'c', recorded), plan) &&
+                p.banks()[0].lanes.size() == 1 && TrackEditController::endFrame(p.banks()[0].lanes[0]) == recorded,
+            "finishing an unbounded recording retains one complete WAV instead of splitting at the old timeline end");
+    require(editor.undo() && p.toJson() == original, "Undo removes the whole continuous capture in one action");
+    widget.setPlaybackMarkers(0, 1000, 3000);
+    require(widget.selectedLoopRange() && widget.selectedLoopRange()->start == 48000 &&
+                widget.selectedLoopRange()->end == 144000, "explicit loop markers supply the recording loop");
+    widget.setLoopEnabled(false);
+    require(!widget.selectedLoopRange(), "inactive loop markers do not force recording passes");
+    widget.setLoopEnabled(true); widget.setPlaybackMarkers(0, -1, -1);
+    require(!widget.selectedLoopRange(), "clearing loop markers restores continuous recording");
+}
+
 void mouse(QWidget& widget, QEvent::Type type, QPoint point, Qt::MouseButton button = Qt::LeftButton,
            Qt::KeyboardModifiers modifiers = Qt::NoModifier)
 {
@@ -1473,6 +1510,7 @@ void scopedWavRemoval()
     removeMenu(widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Menu).center(), false, false, true);
     require(project.banks()[0].lanes.size() == 2 && project.banks()[0].lanes[0].assetHash.isEmpty(), "track options button clears all audio and keeps lane");
     button(widget, "undo")->click();
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     removeMenu(QPoint(40, widget.takeGeometry(index("take-a")).center().y()));
     require(index("take-a") < 0 && index("take-b") < 0 && index("alternative") >= 0 && index("layer") >= 0,
             "take header context menu removes only that complete take");
@@ -1510,6 +1548,7 @@ void scopedWavRemoval()
                 (id == "layer" ? "looper.layer." : "looper.take.") + id + "." + operation) return control;
         return nullptr;
     };
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     auto* takeRemove = rowButton("take-a");
     auto* layerRemove = rowButton("layer");
     require(takeRemove && layerRemove && rowButton("take-a", "use") &&
@@ -1565,6 +1604,48 @@ void scopedWavRemoval()
     require(collapsedRemove.isNull() && collapsedLayer.isNull(), "collapsing the list cleans up all row trash buttons without orphan widgets");
 }
 
+void trimWaveformStability()
+{
+    LooperProject project;
+    auto clip = source("trim-wave", 'a', 192000);
+    clip.startFrame = 24000; clip.loopStartFrame = 24000; clip.loopEndFrame = 144000;
+    clip.stopFrame = 144000;
+    require(project.appendLane(0, clip), "trim waveform fixture");
+    TrackEditController editor(project);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor); widget.resize(1400, 600);
+    const auto refresh = [&] {
+        const auto& lane = project.banks()[0].lanes[0];
+        LooperLaneStackWidget::LaneView view{lane, lane.assetPath, lane.sourceFrames, {}};
+        for (int bin = 0; bin < 512; ++bin) view.peaks.push_back(.08f + (bin * 37 % 97) / 120.0f);
+        widget.setLanes({view}, 0, 0, -1, 48000, 384000, 120, 1, false);
+    };
+    widget.onEdited = refresh; refresh(); widget.setPlaybackMarkers(-1, -1, -1);
+    widget.show(); QApplication::processEvents();
+    for (const bool left : {true, false}) {
+        const auto original = project.toJson();
+        const auto beforeRect = widget.clipGeometry(0);
+        const auto before = widget.grab().toImage();
+        const QPoint grip(left ? beforeRect.left() + 3 : beforeRect.right() - 3, beforeRect.bottom() - 8);
+        const auto destination = grip + QPoint(left ? 50 : -50, 0);
+        mouse(widget, QEvent::MouseButtonPress, grip);
+        mouse(widget, QEvent::MouseMove, destination);
+        const auto afterRect = widget.clipGeometry(0);
+        require(left ? afterRect.left() > beforeRect.left() : afterRect.right() < beforeRect.right(),
+                "actual trim drag moves the selected edge");
+        const QRect remaining(QPoint(qMax(beforeRect.left(), afterRect.left()) + 10, beforeRect.top() + 32),
+                              QPoint(qMin(beforeRect.right(), afterRect.right()) - 10, beforeRect.bottom() - 14));
+        const auto during = widget.grab().toImage();
+        require(remaining.width() > 30 && before.copy(remaining) == during.copy(remaining) && project.toJson() == original,
+                "both trim previews crop the waveform while every remaining waveform pixel stays fixed before commit");
+        mouse(widget, QEvent::MouseButtonRelease, destination);
+        require(before.copy(remaining) == widget.grab().toImage().copy(remaining) && project.toJson() != original,
+                "committing either trim preserves the retained waveform's source alignment");
+        button(widget, "undo")->click();
+        require(project.toJson() == original, "trim Undo restores exact clip metadata");
+    }
+}
+
 void loopRecordingPresentation()
 {
     auto project = ::project();
@@ -1596,8 +1677,28 @@ void loopRecordingPresentation()
     require(editor.attachRecording(0, 0, source("second", 'b')), "create two takes for header presentation");
     refresh();
     require(label() == "Takes 2", "multiple takes use the full Takes count label");
+    widget.onEdited = refresh;
     click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
     require(widget.takeGeometry(archived(project, 'a')).isValid(), "visible Takes control opens the actual alternative rows");
+    const auto retained = archived(project, 'a');
+    const QString removeId = "looper.take." + project.banks()[0].lanes[retained].id + ".remove";
+    QPointer<QPushButton> trash;
+    for (auto* control : widget.findChildren<QPushButton*>())
+        if (jam2::gui::guiControlId(*control) == removeId) trash = control;
+    require(trash && trash->isVisible(), "expanded older take exposes its actual trash button");
+    trash->click();
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(trash.isNull() && label().isEmpty() &&
+                !widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).isValid(),
+            "deleting down to a single performance collapses its rows and removes the obsolete expander and row widgets");
+    for (int item = 0; item < project.banks()[0].lanes.size(); ++item)
+        if (project.banks()[0].lanes[item].itemKind == TrackItemKind::Take)
+            require(!widget.takeGeometry(item).isValid(), "no take row is stranded open behind a hidden Takes button");
+    require(editor.undo(), "undo last alternative deletion"); refresh();
+    require(label() == "Takes 2" && !widget.takeGeometry(archived(project, 'a')).isValid(),
+            "Undo restores a usable collapsed Takes button");
+    click(widget, widget.headerActionGeometry(0, TrackTimelineWidget::HeaderAction::Takes).center());
+    require(widget.takeGeometry(archived(project, 'a')).isValid(), "restored alternatives can be expanded again");
     auto layer = source("live-layer", 'c'); layer.trackId = "guitar"; layer.itemKind = TrackItemKind::Layer;
     require(project.appendLane(0, layer), "append layer to mixed track"); refresh();
     require(label() == "T2 / L1" && widget.takeGeometry(project.banks()[0].lanes.size() - 1).isValid(),
@@ -2344,6 +2445,8 @@ int main(int argc, char** argv)
         modelEdits();
         recordingAndComp();
         recordingModes();
+        continuousRecording();
+        trimWaveformStability();
         trackInteractionUpdates();
         widgetPresentation();
         widgetActions();
