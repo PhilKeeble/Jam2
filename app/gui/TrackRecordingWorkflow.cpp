@@ -415,6 +415,7 @@ void TrackRecordingWorkflow::clearTakeCommandCookies() noexcept
 void TrackRecordingWorkflow::clearActiveTakeState() noexcept
 {
     input_take_active_ = false;
+    (void)endRecordingMetronome();
     active_take_id_.clear();
     active_take_sample_rate_ = 0;
     clearTakeCommandCookies();
@@ -430,6 +431,34 @@ bool TrackRecordingWorkflow::seekPrepared(
     command.frame = targetFrame;
     command.frame_end = sourceFrame;
     return submit(command);
+}
+
+bool TrackRecordingWorkflow::beginRecordingMetronome(std::uint64_t countdownStart,
+                                                     std::uint64_t start, std::uint64_t stop) noexcept
+{
+    if (!recording_plan_.metronome) return true;
+    if (countdownStart > start || (stop != 0 && stop < start)) return false;
+    jam2::EngineCommand command;
+    command.type = jam2::EngineCommandType::SetRecordingMetronome;
+    command.recording_metronome = {true, recording_plan_.metronome->countIn,
+        recording_plan_.metronome->recording, countdownStart, start, stop};
+    if (!submit(command)) return false;
+    recording_metronome_requested_ = true;
+    recording_metronome_release_pending_ = false;
+    return true;
+}
+bool TrackRecordingWorkflow::endRecordingMetronome() noexcept
+{
+    if (!recording_metronome_requested_) return true;
+    jam2::EngineCommand command;
+    command.type = jam2::EngineCommandType::SetRecordingMetronome;
+    if (!submit(command)) {
+        recording_metronome_release_pending_ = true;
+        return false;
+    }
+    recording_metronome_requested_ = false;
+    recording_metronome_release_pending_ = false;
+    return true;
 }
 
 bool TrackRecordingWorkflow::setPunchRecording(std::uint64_t start, std::uint64_t end) noexcept
@@ -772,6 +801,7 @@ void TrackRecordingWorkflow::consumeSnapshot(
     const jam2::EngineSnapshot& snapshot,
     const MetronomeTransportController::SnapshotUpdate& transportUpdate) noexcept
 {
+    if (recording_metronome_release_pending_) (void)endRecordingMetronome();
     input_latency_frames_ = static_cast<std::uint32_t>(std::max<long>(0, snapshot.input_latency_frames));
     output_latency_frames_ = static_cast<std::uint32_t>(std::max<long>(0, snapshot.output_latency_frames));
     source_latency_frames_ = snapshot.recording_source_latency_frames;
@@ -990,6 +1020,10 @@ bool TrackRecordingWorkflow::startTrackTakeAtSchedule(
 {
     const auto snapshot = snapshot_provider_ ? snapshot_provider_() : jam2::EngineSnapshot{};
     const bool continuing = snapshot.prepared_source_playing || global_transport_playing_;
+    if (!beginRecordingMetronome(countdownStart, target)) {
+        error = QStringLiteral("engine queue unavailable while applying recording metronome settings");
+        return false;
+    }
     if (!continuing) {
         jam2::EngineCommand seek;
         seek.type = jam2::EngineCommandType::PreparedSeek;
@@ -1109,7 +1143,7 @@ bool TrackRecordingWorkflow::startInputTake(
             durationFrames,
             transportLocalOnly,
             error)
-        : startTrackTake(targetFrame, durationFrames);
+        : (beginRecordingMetronome(targetFrame, targetFrame) && startTrackTake(targetFrame, durationFrames));
     if (!started) {
         cancelTrackTake();
         clearTakeCommandCookies();
@@ -1363,12 +1397,14 @@ void TrackRecordingWorkflow::beginLoopbackCapture(
 
 QString TrackRecordingWorkflow::finishLoopbackCapture(const QString& outputPath)
 {
+    (void)endRecordingMetronome();
     last_capture_path_ = outputPath;
     return abandonPendingCapture();
 }
 
 QString TrackRecordingWorkflow::failLoopbackCapture()
 {
+    (void)endRecordingMetronome();
     last_capture_path_.clear();
     last_capture_sample_rate_ = 0;
     return abandonPendingCapture();
@@ -1505,6 +1541,7 @@ void TrackRecordingWorkflow::clearJamRecordingState() noexcept
 
 void TrackRecordingWorkflow::clearProjectCapture() noexcept
 {
+    (void)endRecordingMetronome();
     previousLaneConfiguration_.reset();
     manual_seek_valid_ = false;
     punch_start_frame_ = punch_end_frame_ = 0;
@@ -1517,6 +1554,7 @@ void TrackRecordingWorkflow::clearProjectCapture() noexcept
 
 void TrackRecordingWorkflow::clearSessionSchedule() noexcept
 {
+    (void)endRecordingMetronome();
     clearRecordingSchedule();
     clearJamRecordingState();
     cancelPreparedAttach();

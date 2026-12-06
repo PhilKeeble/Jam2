@@ -460,9 +460,9 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     recordingControls_.countIn = recordingToggle("Count-in", "Count-in before recording", "count-in", true);
     recordingControls_.countInBars = barsControl("count-in-bars", "Count-in length in bars", 8, 1);
     recordingControls_.countInClick =
-        recordingToggle("Count-in click", "Metronome during count-in", "count-in-metronome", true);
+        recordingToggle("Count-in click", "Click during the recording count-in; overrides the global playback setting", "count-in-metronome", true);
     recordingControls_.recordingClick =
-        recordingToggle("Recording click", "Keep metronome on while recording", "keep-metronome", false);
+        recordingToggle("Recording click", "Click during recording; overrides global playback until recording stops", "keep-metronome", false);
     recordingControls_.untilStopped = recordingToggle(
         "Until stopped", "Record until stopped; switch off to use the fixed bar length", "manual-stop", true);
     recordingControls_.durationBars = barsControl("duration", "Fixed recording length in bars", 128, 8);

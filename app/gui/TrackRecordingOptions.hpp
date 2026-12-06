@@ -1,6 +1,7 @@
 #pragma once
 #include <QString>
 #include <QtGlobal>
+#include <optional>
 
 enum class TrackRecordMode
 {
@@ -27,6 +28,11 @@ struct TrackInputChoice
     TrackRecordingInput input;
     bool operator==(const TrackInputChoice&) const = default;
 };
+struct TrackRecordingMetronome
+{
+    bool countIn = false;
+    bool recording = false;
+};
 struct TrackRecordingPlan
 {
     TrackRecordMode mode = TrackRecordMode::NewTake;
@@ -34,6 +40,7 @@ struct TrackRecordingPlan
     qint64 firstFrame = 0;
     qint64 punchStart = -1, punchEnd = -1;
     int replaceTake = 0;
+    std::optional<TrackRecordingMetronome> metronome;
     bool looping() const
     {
         return loopEnd > loopStart;

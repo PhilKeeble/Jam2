@@ -649,6 +649,16 @@ struct Engine::Impl {
         case EngineCommandType::SetMetronomeEnabled:
             control->metronome_enabled.store(command.enabled, std::memory_order_relaxed);
             return true;
+        case EngineCommandType::SetRecordingMetronome:
+            if (command.recording_metronome.enabled &&
+                (command.recording_metronome.countdown_start_frame > command.recording_metronome.recording_start_frame ||
+                 (command.recording_metronome.stop_frame != 0 &&
+                  command.recording_metronome.stop_frame < command.recording_metronome.recording_start_frame))) {
+                error = "invalid recording metronome schedule";
+                return false;
+            }
+            audio::set_recording_metronome_override(*control, command.recording_metronome);
+            return true;
         case EngineCommandType::SetMetronomeTransportGated:
             control->metronome_transport_gated.store(
                 command.enabled, std::memory_order_relaxed);
@@ -1014,9 +1024,12 @@ struct Engine::Impl {
                 error = recorder_error;
                 return false;
             }
+            if (command.frame == 0) control->recording_metronome_flags.store(0, std::memory_order_release);
+            else control->recording_metronome_stop_frame.store(command.frame, std::memory_order_relaxed);
             return true;
         }
         case EngineCommandType::CancelTrackTake:
+            control->recording_metronome_flags.store(0, std::memory_order_release);
             track_take_recorder->cancel();
             return true;
         }
@@ -1146,6 +1159,7 @@ struct Engine::Impl {
                 if (track_take_recorder != nullptr) {
                     const auto completion = track_take_recorder->consume_completion();
                     if (completion.available) {
+                        control->recording_metronome_flags.store(0, std::memory_order_release);
                         push_event(
                             EngineEventType::TrackTakeCompleted,
                             completion.ok,
@@ -1530,6 +1544,9 @@ EngineSnapshot Engine::snapshot() const noexcept
     result.network_capture_detach_count = impl_->capture_detach_count.load(std::memory_order_relaxed);
     result.network_playback_enabled = control.network_playback_enabled.load(std::memory_order_relaxed);
     result.metronome_enabled = control.metronome_enabled.load(std::memory_order_relaxed);
+    result.recording_metronome = audio::recording_metronome_override(control);
+    result.effective_metronome_enabled = result.recording_metronome.applies(result.engine_frame)
+        ? result.recording_metronome.audible(result.engine_frame) : result.metronome_enabled;
     result.metronome_transport_gated =
         control.metronome_transport_gated.load(std::memory_order_relaxed);
     result.transport_playback_active =

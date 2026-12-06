@@ -29,6 +29,21 @@ class RealtimeWakeSignal;
 
 namespace audio {
 
+struct RecordingMetronomeOverride {
+    bool enabled = false;
+    bool count_in = false;
+    bool recording = false;
+    std::uint64_t countdown_start_frame = 0;
+    std::uint64_t recording_start_frame = 0;
+    std::uint64_t stop_frame = 0;
+    bool applies(std::uint64_t frame) const noexcept {
+        return enabled && frame >= countdown_start_frame && (stop_frame == 0 || frame < stop_frame);
+    }
+    bool audible(std::uint64_t frame) const noexcept {
+        return frame < recording_start_frame ? count_in : recording;
+    }
+};
+
 inline constexpr bool metronome_output_allowed(
     bool enabled,
     bool localClickSuppressed,
@@ -396,6 +411,10 @@ struct StreamControl {
     SecondaryInputBuffer* secondary_input = nullptr; // Engine-owned; primary callback is the sole reader.
     std::atomic<bool> metronome_enabled{false};
     std::atomic<bool> metronome_transport_gated{false};
+    std::atomic<unsigned> recording_metronome_flags{0};
+    std::atomic<std::uint64_t> recording_metronome_countdown_frame{0};
+    std::atomic<std::uint64_t> recording_metronome_start_frame{0};
+    std::atomic<std::uint64_t> recording_metronome_stop_frame{0};
     std::atomic<bool> transport_playback_active{false};
     std::atomic<int> metronome_bpm{120};
     std::atomic<int> metronome_beats_per_bar{4};
@@ -543,6 +562,24 @@ struct StreamControl {
     std::atomic<std::uint64_t> prepared_source_underruns{0};
     std::atomic<std::uint64_t> prepared_source_busy_events{0};
 };
+
+inline RecordingMetronomeOverride recording_metronome_override(const StreamControl& control) noexcept
+{
+    const auto flags = control.recording_metronome_flags.load(std::memory_order_acquire);
+    return {bool(flags & 1), bool(flags & 2), bool(flags & 4),
+        control.recording_metronome_countdown_frame.load(std::memory_order_relaxed),
+        control.recording_metronome_start_frame.load(std::memory_order_relaxed),
+        control.recording_metronome_stop_frame.load(std::memory_order_relaxed)};
+}
+inline void set_recording_metronome_override(StreamControl& control, const RecordingMetronomeOverride& policy) noexcept
+{
+    control.recording_metronome_flags.store(0, std::memory_order_release);
+    control.recording_metronome_countdown_frame.store(policy.countdown_start_frame, std::memory_order_relaxed);
+    control.recording_metronome_start_frame.store(policy.recording_start_frame, std::memory_order_relaxed);
+    control.recording_metronome_stop_frame.store(policy.stop_frame, std::memory_order_relaxed);
+    control.recording_metronome_flags.store(policy.enabled ? 1U | (policy.count_in ? 2U : 0U) | (policy.recording ? 4U : 0U) : 0U,
+                                            std::memory_order_release);
+}
 
 inline PlaybackTempo current_playback_tempo(const StreamControl& control) noexcept
 {

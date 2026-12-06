@@ -2860,6 +2860,13 @@ QJsonObject MainWindow::automationContentSnapshot() const
         {QStringLiteral("track_edit_redo_steps"), trackWorkspace_.trackEditor.redoCount()},
         {QStringLiteral("track_edit_error"), trackWorkspace_.trackEditor.error()},
         {QStringLiteral("track_edit_history_limit"), TrackEditController::historyLimit()},
+        {QStringLiteral("recording_metronome_override"), engine.recording_metronome.enabled},
+        {QStringLiteral("effective_metronome_enabled"), engine.effective_metronome_enabled},
+        {QStringLiteral("recording_metronome_count_in"), engine.recording_metronome.count_in},
+        {QStringLiteral("recording_metronome_enabled"), engine.recording_metronome.recording},
+        {QStringLiteral("recording_metronome_countdown_frame"), QString::number(engine.recording_metronome.countdown_start_frame)},
+        {QStringLiteral("recording_metronome_start_frame"), QString::number(engine.recording_metronome.recording_start_frame)},
+        {QStringLiteral("recording_metronome_stop_frame"), QString::number(engine.recording_metronome.stop_frame)},
         {QStringLiteral("track_record_mode"), static_cast<int>(trackWorkspace_.recordingMode)},
         {QStringLiteral("track_playhead_ms"), looperStack_ ? looperStack_->playbackMarkerMs() : -1},
         {QStringLiteral("track_record_loop_frames"),
@@ -9439,6 +9446,9 @@ void MainWindow::startArmedLooperLaneRecording()
     localRecordingTargetLaneId_ = track.id;
     TrackRecordingPlan plan;
     plan.mode = trackWorkspace_.recordingMode;
+    plan.metronome = TrackRecordingMetronome{
+        captureCountInMetronomeCheck_ && captureCountInMetronomeCheck_->isChecked(),
+        captureKeepMetronomeCheck_ && captureKeepMetronomeCheck_->isChecked()};
     const auto loopRange = looperStack_->loopRange();
     plan.loopStart = loopRange.start;
     plan.loopEnd = loopRange.end;
@@ -9490,13 +9500,6 @@ void MainWindow::startArmedLooperLaneRecording()
         return;
     }
     if (captureCountInCheck_ && captureCountInCheck_->isChecked()) {
-        const bool countInMetronome = captureCountInMetronomeCheck_ && captureCountInMetronomeCheck_->isChecked();
-        const bool keepMetronome = captureKeepMetronomeCheck_ && captureKeepMetronomeCheck_->isChecked();
-        const bool startedCountInClick = countInMetronome &&
-            !metronomeTransport_.localRunning();
-        if (startedCountInClick) {
-            startTrackMetronome();
-        }
         const int bars = qMax(1, captureCountInBarsSpin_ ? captureCountInBarsSpin_->value() : 1);
         const QString countInText = QStringLiteral("Recording: waiting for engine count-in schedule (%1 bar%2)")
             .arg(bars)
@@ -9508,14 +9511,10 @@ void MainWindow::startArmedLooperLaneRecording()
         if (engineCapture) {
             trackRecordingWorkflow_.waitForCountIn(
                 0,
-                startedCountInClick && !keepMetronome);
+                false);
             startInputCapture(0, bars);
         } else {
-            if (!scheduleLoopbackCountIn(
-                    bars, startedCountInClick && !keepMetronome) &&
-                startedCountInClick) {
-                stopTrackMetronome();
-            }
+            (void)scheduleLoopbackCountIn(bars, false);
         }
     } else {
         if (engineCapture) {
@@ -10013,6 +10012,8 @@ void MainWindow::handleRecordingGroupStop(const QJsonObject& message)
 
 void MainWindow::finishLaneTakeFinalization()
 {
+    if (!trackRecordingWorkflow_.endRecordingMetronome())
+        appendLog(QStringLiteral("engine queue unavailable while restoring playback metronome settings"));
     trackWorkspace_.stoppingRecordingGroupId.clear();
     loopbackCountdownStartFrame_ = 0;
     loopbackRecordingStartFrame_ = 0;
@@ -11484,16 +11485,7 @@ void MainWindow::startInputCaptureAtGroupSchedule(
         pattern.bpm,
         recordingSampleRate,
         pattern.tempo_pulse_units);
-    const bool countInMetronome = countInBars > 0 &&
-        captureCountInMetronomeCheck_ &&
-        captureCountInMetronomeCheck_->isChecked();
-    const bool keepMetronome = captureKeepMetronomeCheck_ &&
-        captureKeepMetronomeCheck_->isChecked();
-    const bool startedCountInClick = countInMetronome &&
-        !metronomeTransport_.localRunning();
-    if (startedCountInClick) startTrackMetronome();
-    trackRecordingWorkflow_.waitForCountIn(
-        0, startedCountInClick && !keepMetronome);
+    trackRecordingWorkflow_.waitForCountIn(0, false);
 
     QString workflowError;
     if (!trackRecordingWorkflow_.startInputTakeAtSchedule(
@@ -11654,6 +11646,11 @@ void MainWindow::startLoopbackCapture()
         return;
 
     }
+    if (!trackRecordingWorkflow_.recordingMetronomeRequested()) {
+        const auto frame = jam2_.engineSnapshot().engine_frame;
+        if (!trackRecordingWorkflow_.beginRecordingMetronome(frame, frame))
+            appendLog(QStringLiteral("engine queue unavailable while applying desktop recording metronome settings"));
+    }
     loopbackRecordingPreviewClock_.start();
     if (stopCaptureButton_) stopCaptureButton_->setEnabled(true);
     if (loadWavButton_) loadWavButton_->setEnabled(false);
@@ -11694,6 +11691,11 @@ bool MainWindow::scheduleLoopbackCountIn(
         position.frameAtBeat(targetBeat),
         position.renderOffsetFrames);
     stopMetronomeAtLoopbackStart_ = stopMetronomeAtStart;
+    if (!trackRecordingWorkflow_.beginRecordingMetronome(loopbackCountdownStartFrame_, loopbackRecordingStartFrame_)) {
+        loopbackCountdownStartFrame_ = loopbackRecordingStartFrame_ = 0;
+        appendLog(QStringLiteral("engine queue unavailable while applying desktop recording metronome settings"));
+        return false;
+    }
     localTrackRecordingCountInBars_ = qBound(1, bars, 8);
     if (stopCaptureButton_) stopCaptureButton_->setEnabled(true);
     if (loadWavButton_) loadWavButton_->setEnabled(false);
@@ -11761,6 +11763,7 @@ bool MainWindow::updateLoopbackCountIn(
 
 void MainWindow::cancelLoopbackCountIn()
 {
+    (void)trackRecordingWorkflow_.endRecordingMetronome();
     const bool stopMetronome = stopMetronomeAtLoopbackStart_;
     loopbackCountdownStartFrame_ = 0;
     loopbackRecordingStartFrame_ = 0;
@@ -11792,6 +11795,7 @@ void MainWindow::stopInputCapture(std::uint64_t targetFrame)
         return;
     }
     if (loopbackRecorder_.isRunning()) {
+        (void)trackRecordingWorkflow_.endRecordingMetronome();
         loopbackRecorder_.stop();
     }
 }

@@ -866,14 +866,12 @@ void mix_metronome_click(
     const bool localClickSuppressed =
         control->metronome_mode.load(std::memory_order_relaxed) == 1 &&
         !control->leader_audio_local_click.load(std::memory_order_relaxed);
-    if (!metronome_output_allowed(
-            enabled,
-            localClickSuppressed,
-            transportGated,
-            control->transport_playback_active.load(std::memory_order_relaxed),
-            control->recording_count_in_active.load(std::memory_order_relaxed))) {
-        return;
-    }
+    const auto recordingClick = recording_metronome_override(*control);
+    const bool normalAllowed = metronome_output_allowed(
+        enabled, localClickSuppressed, transportGated,
+        control->transport_playback_active.load(std::memory_order_relaxed),
+        control->recording_count_in_active.load(std::memory_order_relaxed));
+    if (!normalAllowed && (!recordingClick.enabled || localClickSuppressed)) return;
     const double level = static_cast<double>(std::clamp(
         control->metronome_level_ppm.load(std::memory_order_relaxed),
         0,
@@ -958,6 +956,9 @@ void mix_metronome_click(
                 (std::numeric_limits<std::uint64_t>::max)() - engineFrame
             ? (std::numeric_limits<std::uint64_t>::max)()
             : engineFrame + frameOffset;
+        if (recordingClick.applies(rawFrame)) {
+            if (!recordingClick.audible(rawFrame) || localClickSuppressed) continue;
+        } else if (!normalAllowed) continue;
         if (countInActive && rawFrame < countInStart) {
             continue;
         }
@@ -966,12 +967,14 @@ void mix_metronome_click(
         const auto& tempo = tempoTargetFrame != 0 && rawFrame >= tempoTargetFrame ? tempoAfter : tempoBefore;
         double sourcePosition = 0.0;
         std::uint64_t position = 0;
-        const bool inCountIn = countInActive &&
-            rawFrame >= countInStart && rawFrame < countInTarget;
+        const bool overrideCountIn = recordingClick.applies(rawFrame) && rawFrame < recordingClick.recording_start_frame;
+        const bool inCountIn = overrideCountIn || (countInActive &&
+            rawFrame >= countInStart && rawFrame < countInTarget);
+        const auto activeCountInStart = overrideCountIn ? recordingClick.countdown_start_frame : countInStart;
         if (inCountIn) {
-            if (tempo.rate_ppm == 1000000) position = rawFrame - countInStart;
+            if (tempo.rate_ppm == 1000000) position = rawFrame - activeCountInStart;
             else {
-                sourcePosition = static_cast<double>(rawFrame - countInStart) * tempo.rate();
+                sourcePosition = static_cast<double>(rawFrame - activeCountInStart) * tempo.rate();
                 position = static_cast<std::uint64_t>(std::min(sourcePosition,
                     static_cast<double>((std::numeric_limits<std::uint64_t>::max)() - 2048ULL)));
             }

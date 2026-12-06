@@ -122,6 +122,9 @@ public:
 
     bool seekPrepared(std::uint64_t sourceFrame, std::uint64_t targetFrame) noexcept;
     bool configureRecording(TrackRecordingPlan plan, int overdubLevelPpm = 720000) noexcept;
+    bool beginRecordingMetronome(std::uint64_t countdownStart, std::uint64_t start, std::uint64_t stop = 0) noexcept;
+    bool endRecordingMetronome() noexcept;
+    bool recordingMetronomeRequested() const noexcept { return recording_metronome_requested_; }
     const TrackRecordingPlan& recordingPlan() const noexcept { return recording_plan_; }
     bool setPunchRecording(std::uint64_t startFrame, std::uint64_t endFrame) noexcept;
     static QString newTakeOutputPath(const QString& requested);
@@ -309,6 +312,8 @@ private:
   int last_capture_sample_rate_ = 0;
   bool input_take_active_ = false;
   TrackRecordingPlan recording_plan_;
+  bool recording_metronome_requested_ = false;
+  bool recording_metronome_release_pending_ = false;
   int overdub_level_ppm_ = 720000;
   std::array<std::uint64_t, 16> active_take_command_cookies_{};
   std::size_t active_take_command_cookie_count_ = 0;

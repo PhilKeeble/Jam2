@@ -768,6 +768,49 @@ void testInputTakeSubmissionFailures()
         "oversized output path must fail before a command enters the engine queue");
 }
 
+void testRecordingMetronomeOverrides()
+{
+    FakeRuntime fake;
+    auto workflow = fake.workflow();
+    TrackRecordingPlan plan;
+    plan.metronome = TrackRecordingMetronome{true, false};
+    require(workflow.configureRecording(plan) && workflow.beginRecordingMetronome(100, 200, 500),
+            "recording click override accepts a valid recording/count-in schedule");
+    const auto& command = fake.commands.back();
+    require(command.type == jam2::EngineCommandType::SetRecordingMetronome && command.recording_metronome.enabled &&
+                command.recording_metronome.count_in && !command.recording_metronome.recording &&
+                command.recording_metronome.countdown_start_frame == 100 && command.recording_metronome.recording_start_frame == 200 &&
+                command.recording_metronome.stop_frame == 500 && workflow.recordingMetronomeRequested(),
+            "workflow submits a typed local-only override without changing global metronome controls");
+    require(!workflow.beginRecordingMetronome(300, 200) && !workflow.beginRecordingMetronome(100, 200, 150),
+            "invalid override boundaries are rejected before submission");
+    require(workflow.endRecordingMetronome() && !fake.commands.back().recording_metronome.enabled &&
+                !workflow.recordingMetronomeRequested(), "recording cancellation restores the underlying global setting");
+    fake.clearCommands(); fake.rejectAt = 0;
+    require(!workflow.beginRecordingMetronome(100, 200) && !workflow.recordingMetronomeRequested(),
+            "queue rejection does not leave a recording metronome override owned by the workflow");
+    fake.clearCommands();
+    require(workflow.beginRecordingMetronome(100, 200), "start another override");
+    workflow.clearSessionSchedule();
+    require(!workflow.recordingMetronomeRequested() && !fake.commands.back().recording_metronome.enabled,
+            "clearing a session restores global click state");
+    fake.clearCommands();
+    plan.metronome = TrackRecordingMetronome{false, true};
+    require(workflow.configureRecording(plan) && workflow.beginRecordingMetronome(100, 200) &&
+                !fake.commands.back().recording_metronome.count_in && fake.commands.back().recording_metronome.recording,
+            "recording click can be enabled independently of the recording count-in click");
+    fake.rejectAt = static_cast<int>(fake.commands.size());
+    require(!workflow.endRecordingMetronome() && workflow.recordingMetronomeRequested(),
+            "a rejected release retains ownership so cleanup can be retried");
+    fake.clearCommands();
+    workflow.consumeSnapshot(fake.snapshot, {});
+    require(!workflow.recordingMetronomeRequested() && !fake.commands.back().recording_metronome.enabled,
+            "the next engine update retries a rejected override release");
+    require(workflow.beginRecordingMetronome(100, 200), "start a project-scoped override");
+    workflow.clearProjectCapture();
+    require(!workflow.recordingMetronomeRequested(), "project replacement cleans up the recording override");
+}
+
 void testCaptureLaneAndJamState()
 {
     FakeRuntime fake;
@@ -971,6 +1014,7 @@ int main(int argc, char** argv)
         testInputTakeLifecycle();
         testLoopPunchCountdownSnapshots();
         testInputTakeSubmissionFailures();
+        testRecordingMetronomeOverrides();
         testCaptureLaneAndJamState();
         testEngineTakeCompletionCorrelation();
         std::cout << "Track recording workflow tests passed\n";

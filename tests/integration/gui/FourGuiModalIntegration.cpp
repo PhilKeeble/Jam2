@@ -2061,6 +2061,13 @@ int main(int argc, char* argv[])
                     added->value("content").toObject().value("active_bank_lane_ids").toArray();
                 const int target = addedIds.size() - 1;
                 const QString targetControl = QStringLiteral("looper.lane.%1").arg(target);
+                if (!added->value("performance").toObject().value("metronome_enabled").toBool() &&
+                    !invokeAndReceive(recorder, "recording-global-click-on", "performance.metronome-toggle", "click")) return 1;
+                if (!waitForAll(coordinator, "participant playback click enabled before recording override",
+                        [](std::size_t peer, const QJsonObject& state) {
+                            return peer != 1 || state.value("performance").toObject().value("metronome_enabled").toBool();
+                        }, states, 15s)) return 1;
+                if (!invokeAndReceive(recorder, "recording-click-off", "looper.recording.keep-metronome", "set-checked", false)) return 1;
                 if (!invokeAndReceive(recorder, "overdub-select", targetControl + ".select", "click") ||
                     !invokeAndReceive(recorder, "overdub-arm", targetControl + ".arm", "click") ||
                     !invokeAndReceive(recorder, "overdub-mode", "looper.edit.overdub", "click") ||
@@ -2079,7 +2086,11 @@ int main(int argc, char* argv[])
                             const auto loopStart = content.value("track_record_loop_start_frame").toInteger();
                             const auto loopEnd = content.value("track_record_loop_end_frame").toInteger();
                             const auto cursorFrame = content.value("track_live_recording_cursor_frame").toInteger(-1);
-                            return content.value("overdub_monitor_active").toBool() &&
+                            return performance.value("metronome_enabled").toBool() &&
+                                   content.value("recording_metronome_override").toBool() &&
+                                   !content.value("effective_metronome_enabled").toBool() &&
+                                   !content.value("recording_metronome_enabled").toBool() &&
+                                   content.value("overdub_monitor_active").toBool() &&
                                    content.value("track_live_overdub_completed_passes").toInt() > 0 &&
                                    cursorFrame >= loopStart && cursorFrame < loopEnd &&
                                    content.value("track_record_frames").toInteger() >
@@ -2100,13 +2111,21 @@ int main(int argc, char* argv[])
                            performance.value("global_transport_playing").toBool() &&
                            performance.value("prepared_source_playing").toBool() &&
                            content.value("overdub_layer_count").toInt() >= 2 &&
-                           (peer != 1 || (!content.value("track_live_recording_active").toBool() &&
+                           (peer != 1 || (!content.value("recording_metronome_override").toBool() &&
+                                          content.value("effective_metronome_enabled").toBool() &&
+                                          !content.value("track_live_recording_active").toBool() &&
                                           content.value("lane_recording_local_phase").toString() == "armed"));
                         },
                         states, 30s))
                     return 1;
                 const int priorLayers =
                     states[1].value("content").toObject().value("overdub_layer_count").toInt();
+                if (!invokeAndReceive(recorder, "recording-global-click-off", "performance.metronome-toggle", "click") ||
+                    !invokeAndReceive(recorder, "recording-click-on", "looper.recording.keep-metronome", "set-checked", true)) return 1;
+                if (!waitForAll(coordinator, "participant playback click disabled before an audible recording click",
+                        [](std::size_t peer, const QJsonObject& state) {
+                            return peer != 1 || !state.value("performance").toObject().value("metronome_enabled").toBool();
+                        }, states, 15s)) return 1;
                 if (!invokeAndReceive(recorder, "overdub-quick-retake", "looper.edit.record", "click"))
                     return 1;
                 if (!waitForAll(
@@ -2116,7 +2135,10 @@ int main(int argc, char* argv[])
                     const auto content = state.value("content").toObject();
                     return content.value("lane_recording_protected").toBool() &&
                            !content.value("lane_recording_active_group_id").toString().isEmpty() &&
-                           (peer != 1 || (content.value("track_live_recording_active").toBool() &&
+                           (peer != 1 || (!state.value("performance").toObject().value("metronome_enabled").toBool() &&
+                                          content.value("recording_metronome_override").toBool() &&
+                                          content.value("effective_metronome_enabled").toBool() &&
+                                          content.value("track_live_recording_active").toBool() &&
                                           content.value("track_record_frames").toInteger() > 4800));
                         },
                         states, 30s))
@@ -2136,7 +2158,9 @@ int main(int argc, char* argv[])
                                         .toBool() &&
                                    content.value("overdub_layer_count").toInt() > priorLayers &&
                                    (peer != 1 ||
-                                    content.value("lane_recording_local_phase").toString() == "armed");
+                                    (!content.value("recording_metronome_override").toBool() &&
+                                     !content.value("effective_metronome_enabled").toBool() &&
+                                     content.value("lane_recording_local_phase").toString() == "armed"));
                         },
                         states, 30s))
                     return 1;

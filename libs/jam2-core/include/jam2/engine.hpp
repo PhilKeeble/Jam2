@@ -152,6 +152,7 @@ enum class EngineCommandType : std::uint8_t {
     StartTrackTake,
     StopTrackTake,
     CancelTrackTake,
+    SetRecordingMetronome,
 };
 
 inline constexpr std::size_t kEngineCommandTextBytes = 1024;
@@ -171,6 +172,7 @@ struct EngineCommand {
     // Local transport adoption/reconciliation must update the engine and GUI
     // without originating a second mesh event.
     bool transport_local_only = false;
+    audio::RecordingMetronomeOverride recording_metronome;
     bool recording_overdub = false;
     std::uint64_t recording_loop_frames = 0;
     std::uint64_t recording_gate_start = 0, recording_gate_end = 0;
@@ -321,6 +323,8 @@ struct EngineSnapshot {
     std::uint64_t network_capture_detach_count = 0;
     bool network_playback_enabled = false;
     bool metronome_enabled = false;
+    audio::RecordingMetronomeOverride recording_metronome;
+    bool effective_metronome_enabled = false;
     bool metronome_transport_gated = false;
     bool transport_playback_active = false;
     metronome::PatternSnapshot metronome_pattern{};

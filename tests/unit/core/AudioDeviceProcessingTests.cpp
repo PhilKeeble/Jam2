@@ -1398,6 +1398,54 @@ void testEngineLocalCancellationPreservesClockReset()
     }
 }
 
+void testRecordingMetronomePriority()
+{
+    for (const bool global : {false, true})
+        for (const bool countIn : {false, true})
+            for (const bool recording : {false, true})
+            {
+                jam2::audio::StreamControl control;
+                configureMetronome(control);
+                control.metronome_enabled.store(global);
+                control.metronome_transport_gated.store(true);
+                control.transport_playback_active.store(true);
+                jam2::audio::set_recording_metronome_override(control, {true, countIn, recording, 100, 24000, 48000});
+                std::array<std::int32_t, 128> output{}, stem{};
+                std::uint64_t beat = 0;
+                const auto render = [&](std::uint64_t at) {
+                    output.fill(0); stem.fill(9);
+                    processing::mix_metronome_click(&control, 48000, at, beat, output, stem);
+                    return std::any_of(output.begin(), output.end(), [](auto sample) { return sample != 0; });
+                };
+                expect(render(100) == countIn && output == stem,
+                    "recording count-in preference overrides either global click setting in the actual audio path");
+                expect(render(24000) == recording && output == stem,
+                    "capture click preference overrides either global click setting in the actual audio path");
+                expect(control.metronome_enabled.load() == global,
+                    "recording click override never mutates the saved global playback preference");
+                expect(render(48000) == global,
+                    "scheduled recording stop returns to the global setting at the exact sample boundary");
+                control.playback_count_in_active.store(true);
+                expect(render(24000) == recording,
+                    "recording click preference also wins over an overlapping playback count-in click");
+                control.playback_count_in_active.store(false);
+                control.metronome_enabled.store(!global);
+                expect(render(24000) == recording && render(48000) == !global,
+                    "changing the global preference during capture takes effect after the recording override ends");
+                jam2::audio::set_recording_metronome_override(control, {});
+                expect(render(0) == !global, "cancelling a recording override immediately restores global audibility");
+            }
+    jam2::audio::StreamControl control;
+    configureMetronome(control); control.metronome_enabled.store(true);
+    jam2::audio::set_recording_metronome_override(control, {true, false, false, 100, 200, 300});
+    std::array<std::int32_t, 128> output{}, stem{};
+    std::uint64_t beat = 0;
+    processing::mix_metronome_click(&control, 48000, 64, beat, output, stem);
+    expect(std::any_of(output.begin(), output.begin() + 36, [](auto sample) { return sample != 0; }) &&
+            std::all_of(output.begin() + 36, output.end(), [](auto sample) { return sample == 0; }),
+        "a recording mute boundary inside a callback block suppresses the click without waiting for a GUI tick");
+}
+
 void testHeadlessUsesSharedPipeline()
 {
     jam2::Engine engine;
@@ -1427,6 +1475,42 @@ void testHeadlessUsesSharedPipeline()
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    const auto waitClick = [&](auto predicate) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < until) {
+            if (predicate(engine.snapshot())) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    jam2::EngineCommand click;
+    click.type = jam2::EngineCommandType::SetRecordingMetronome;
+    click.recording_metronome = {true, false, true, 0, 0, 0};
+    expect(engine.submit(click) && waitClick([](const auto& state) {
+        return state.recording_metronome.enabled && state.effective_metronome_enabled && !state.metronome_enabled;
+    }), "real engine command enables recording click without changing the global preference");
+    click.cookie = 17201; click.recording_metronome.countdown_start_frame = 300;
+    click.recording_metronome.recording_start_frame = 200;
+    expect(engine.submit(click), "invalid click schedule reaches the engine validation boundary");
+    expect(waitClick([&](const auto& state) {
+        jam2::EngineEvent event;
+        while (engine.pollEvent(event))
+            if (event.cookie == 17201 && event.type == jam2::EngineEventType::CommandRejected)
+                return state.recording_metronome.enabled && state.recording_metronome.recording_start_frame == 0;
+        return false;
+    }), "invalid recording click schedule is rejected without changing the existing override");
+    click = {}; click.type = jam2::EngineCommandType::SetMetronomeEnabled; click.enabled = true;
+    expect(engine.submit(click) && waitClick([](const auto& state) { return state.metronome_enabled; }),
+        "global preference can change independently during recording");
+    click = {}; click.type = jam2::EngineCommandType::SetRecordingMetronome;
+    click.recording_metronome = {true, false, false, 0, 0, 0};
+    expect(engine.submit(click) && waitClick([](const auto& state) {
+        return state.recording_metronome.enabled && state.metronome_enabled && !state.effective_metronome_enabled;
+    }), "real engine recording-off override wins over a global-on preference");
+    click.recording_metronome = {};
+    expect(engine.submit(click) && waitClick([](const auto& state) {
+        return !state.recording_metronome.enabled && state.metronome_enabled && state.effective_metronome_enabled;
+    }), "clearing the real engine override restores the latest global preference");
     const jam2::NetworkCaptureAttachment attachment = engine.attachNetworkCapture();
     const auto attachDeadline = std::chrono::steady_clock::now() +
         std::chrono::seconds(30);
@@ -1549,6 +1633,7 @@ int main()
     testEngineLocalCancellationPreservesClockReset();
     testInjectedInput();
     testMetronomeOutput();
+    testRecordingMetronomePriority();
     testHeadlessUsesSharedPipeline();
     if (failures != 0) {
         std::cerr << failures << " audio-device processing test(s) failed\n";
