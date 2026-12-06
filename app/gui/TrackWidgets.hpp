@@ -352,6 +352,7 @@ public:
                 {QStringLiteral("wav_total_bytes"), view.transfer.totalBytes},
                 {QStringLiteral("asset_hash"), view.lane.assetHash},
                 {QStringLiteral("source_frames"), view.sourceFrames},
+                {QStringLiteral("waveform_peak_bins"), static_cast<qint64>(view.peaks.size())},
                 {QStringLiteral("start_frame"), view.lane.startFrame},
                 {QStringLiteral("playhead_ms"), playheadMs_},
                 {QStringLiteral("grid_position_ms"), gridPositionMs_},

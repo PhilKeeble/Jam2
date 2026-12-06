@@ -18,6 +18,7 @@
 #include <QComboBox>
 #include <QButtonGroup>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace
@@ -1939,15 +1940,23 @@ void TrackTimelineWidget::drawWave(QPainter& p, int item, const QRect& rect, boo
                  length = qMax<qint64>(1, TrackEditController::endFrame(lane) - lane.startFrame);
     const auto ruler = rulerGeometry();
     const double framesPerPixel = extent() / static_cast<double>(qMax(1, ruler.width()));
-    for (int x = wave.left(); x <= wave.right(); ++x)
+    const QRect visibleWave = wave.intersected(visibleRegion().boundingRect()).intersected(p.clipBoundingRect().toAlignedRect());
+    for (int x = visibleWave.left(); x <= visibleWave.right() && !visibleWave.isEmpty(); ++x)
     {
         const double timelineFrame = (x - ruler.left()) * framesPerPixel;
         const double position = qBound(0.0, timelineFrame - lane.startFrame, static_cast<double>(length));
         const double source = qBound(static_cast<double>(first), timelineFrame + (first - lane.startFrame),
                                      static_cast<double>(first) + length) / qMax<qint64>(1, view.sourceFrames);
-        const size_t bin =
-            static_cast<size_t>(qBound(0.0, source, 1.0) * (view.peaks.empty() ? 0 : view.peaks.size() - 1));
-        const float peak = bin < view.peaks.size() ? qBound(0.0f, std::abs(view.peaks[bin]), 1.0f) : 0;
+        const double sourceEnd = qBound(static_cast<double>(first), timelineFrame + framesPerPixel + (first - lane.startFrame),
+                                        static_cast<double>(first) + length) / qMax<qint64>(1, view.sourceFrames);
+        float peak = 0;
+        if (!view.peaks.empty()) {
+            const auto count = view.peaks.size();
+            const auto begin = qMin(count - 1, static_cast<size_t>(qBound(0.0, source, 1.0) * count));
+            const auto end = qBound(begin + 1, static_cast<size_t>(std::ceil(qBound(0.0, sourceEnd, 1.0) * count)), count);
+            for (auto bin = begin; bin < end; ++bin)
+                peak = qMax(peak, qBound(0.0f, std::abs(view.peaks[bin]), 1.0f));
+        }
         double envelope = 1;
         if (lane.fadeInFrames > 0)
             envelope = qMin(envelope, position / static_cast<double>(lane.fadeInFrames));

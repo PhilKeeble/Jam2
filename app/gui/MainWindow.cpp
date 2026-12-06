@@ -265,6 +265,7 @@ bool readPcm16WaveformPeaks(
     }
 
     const qint64 frames = static_cast<qint64>(inspected.info.frames);
+    peakCount = static_cast<int>(std::min<qint64>(peakCount, qMax<qint64>(1, frames)));
     const qint64 blockAlign = inspected.info.block_align;
     std::vector<int> peakValues(static_cast<std::size_t>(peakCount), 0);
     QByteArray buffer(64 * 1024, '\0');
@@ -7678,7 +7679,7 @@ void MainWindow::refreshLooperLanes()
         [missingWaveforms, previews] {
             for (const QString& path : missingWaveforms) {
                 LooperWaveformPreview preview;
-                constexpr int peakCount = 512;
+                constexpr int peakCount = 65536;
                 preview.valid = readPcm16WaveformPeaks(
                     path,
                     peakCount,

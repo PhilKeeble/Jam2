@@ -1715,6 +1715,38 @@ void barOnlyRuler()
     if (!artifactFolder.isEmpty()) widget.grab().save(QDir(artifactFolder).filePath("track-bar-only-ruler.png"));
 }
 
+void highResolutionWaveformPreview()
+{
+    LooperProject project;
+    auto lane = source("detailed-wave", 'a', 192000);
+    require(project.appendLane(0, lane), "detailed waveform fixture");
+    TrackEditController editor(project);
+    TrackTimelineWidget widget;
+    widget.bindEditor(editor); widget.resize(1400, 600);
+    LooperLaneStackWidget::LaneView view{lane, lane.assetPath, lane.sourceFrames, {}};
+    view.peaks.assign(65536, 0);
+    const auto refresh = [&] { widget.setLanes({view}, 0, 0, -1, 48000, 192000, 120, 1, false); };
+    refresh(); widget.setPlaybackMarkers(-1, -1, -1);
+    widget.show(); QApplication::processEvents();
+    const auto ruler = widget.rulerGeometry();
+    const auto wave = widget.clipGeometry(0).adjusted(3, 30, -3, -6);
+    const int x = wave.center().x();
+    const QPoint transientPixel(x, wave.center().y() - wave.height() / 3);
+    const auto silent = widget.grab().toImage();
+    const auto bin = static_cast<size_t>((x - ruler.left() + .5) / ruler.width() * view.peaks.size());
+    view.peaks[bin] = .95f;
+    refresh();
+    const auto detailed = widget.grab().toImage();
+    require(detailed.pixelColor(transientPixel) != silent.pixelColor(transientPixel),
+            "zoomed-out rendering preserves an impulse between screen-column sample positions in a 65536-bin preview");
+    require(detailed.pixelColor(transientPixel + QPoint(3, 0)) == silent.pixelColor(transientPixel + QPoint(3, 0)),
+            "fine waveform detail remains confined to the correct source position");
+    bool reported = false;
+    for (const auto& control : widget.guiVirtualControls())
+        if (control.id == "looper.lane.0.select") reported = control.state.value("waveform_peak_bins").toInt() == 65536;
+    require(reported, "waveform detail is observable in the real track control state");
+}
+
 void trimWaveformStability()
 {
     LooperProject project;
@@ -1728,7 +1760,7 @@ void trimWaveformStability()
     const auto refresh = [&] {
         const auto& lane = project.banks()[0].lanes[0];
         LooperLaneStackWidget::LaneView view{lane, lane.assetPath, lane.sourceFrames, {}};
-        for (int bin = 0; bin < 512; ++bin) view.peaks.push_back(.08f + (bin * 37 % 97) / 120.0f);
+        for (int bin = 0; bin < 65536; ++bin) view.peaks.push_back(.08f + (bin * 37 % 97) / 120.0f);
         widget.setLanes({view}, 0, 0, -1, 48000, 384000, 120, 1, false);
     };
     widget.onEdited = refresh; refresh(); widget.setPlaybackMarkers(-1, -1, -1);
@@ -2572,6 +2604,7 @@ int main(int argc, char** argv)
         continuousRecording();
         barOnlyRuler();
         trimWaveformStability();
+        highResolutionWaveformPreview();
         trackInteractionUpdates();
         widgetPresentation();
         widgetActions();
