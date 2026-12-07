@@ -66,6 +66,10 @@ int main(int argc, char** argv)
                 moved.recording.loopback.outputFolder == QStringLiteral("/user/support/Jam2/captures"),
             "old and translocated defaults migrate while custom recording/log destinations remain intact");
         const auto defaults = UserPreferencesStore::load();
+        require(defaults.recording.input.recordUntilStopped && defaults.recording.input.countIn &&
+                defaults.recording.input.countInBars == 1 && defaults.recording.input.countInMetronome &&
+                defaults.recording.input.keepMetronome && defaults.views.trackGridLock,
+            "new track preferences enable one-bar count-in, both clicks, manual stop and grid snap");
         require(defaults.create.port == 40440 && defaults.join.port == 40440,
             "new create and join preferences default to UDP 40440");
         require(defaults.create.rendezvousServer.host == "jam2gether.com" &&
@@ -93,7 +97,7 @@ int main(int argc, char** argv)
         expected.recording.input.countIn = false;
         expected.recording.input.countInBars = 3;
         expected.recording.input.countInMetronome = false;
-        expected.recording.input.keepMetronome = true;
+        expected.recording.input.keepMetronome = false;
         expected.recording.input.latencyAdjustmentFrames = -127;
         expected.recording.loopback.outputFolder = QStringLiteral("loopback-folder");
         expected.recording.loopback.sourceId = QStringLiteral("loopback-id");
@@ -131,6 +135,8 @@ int main(int argc, char** argv)
                 actual.recording.input.latencyAdjustmentFrames ==
                     expected.recording.input.latencyAdjustmentFrames,
             "input recording preferences did not round-trip exactly");
+        require(!actual.recording.input.keepMetronome,
+            "an explicitly saved recording click off setting survives the new on default");
         require(actual.recording.loopback.outputFolder ==
                     expected.recording.loopback.outputFolder &&
                 actual.recording.loopback.sourceId == expected.recording.loopback.sourceId &&

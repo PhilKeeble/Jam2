@@ -33,6 +33,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace
 {
@@ -418,6 +419,153 @@ QToolButton* button(TrackTimelineWidget& widget, const QString& id)
             return b;
     throw std::runtime_error("missing toolbar button");
 }
+QString primaryModifierLabel()
+{
+#ifdef Q_OS_MACOS
+    return QStringLiteral("Command");
+#else
+    return QStringLiteral("Ctrl");
+#endif
+}
+void shortcutLabels()
+{
+    auto p = project();
+    TrackEditController editor(p);
+    TrackTimelineWidget widget;
+    widget.resize(1120, 660);
+    widget.show();
+    QApplication::processEvents();
+    for (const auto& [id, keys] : std::array{
+             std::pair{"undo", "Z"}, std::pair{"redo", "Shift+Z"},
+             std::pair{"copy", "C"}, std::pair{"paste", "V"},
+             std::pair{"duplicate", "D"}, std::pair{"timeline", "Shift+D"},
+             std::pair{"zoom-in", "mouse wheel"}, std::pair{"zoom-out", "mouse wheel"}})
+    {
+        const auto shortcut = primaryModifierLabel() + "+" + keys;
+        const auto* control = button(widget, id);
+        require(control->toolTip().endsWith(shortcut), "track toolbar tooltip names the platform shortcut modifier");
+        require(control->accessibleName().endsWith(shortcut), "accessible track toolbar label names the platform modifier");
+    }
+    widget.bindEditor(editor);
+    const auto refresh = [&]
+    {
+        QVector<LooperLaneStackWidget::LaneView> views;
+        for (const auto& lane : p.banks()[0].lanes)
+        {
+            LooperLaneStackWidget::LaneView view;
+            view.lane = lane;
+            view.sourceFrames = lane.sourceFrames;
+            views.append(view);
+        }
+        widget.setLanes(views, 0, 0, -1, 48000, 96000, 120, 1, false);
+    };
+    widget.onEdited = refresh;
+    refresh();
+    const auto original = p.toJson();
+    key(widget, Qt::Key_D, Qt::ControlModifier);
+    require(p.toJson() != original && button(widget, "undo")->isEnabled(),
+            "the displayed primary-modifier shortcut duplicates selected audio");
+    require(button(widget, "undo")->toolTip() ==
+                QStringLiteral("Undo %1 · %2+Z").arg(editor.undoText(), primaryModifierLabel()),
+            "dynamic undo tooltip retains the platform modifier and current edit");
+    key(widget, Qt::Key_Z, Qt::ControlModifier);
+    require(p.toJson() == original && button(widget, "redo")->isEnabled(),
+            "the displayed undo shortcut restores the original audio");
+    require(button(widget, "redo")->toolTip() ==
+                QStringLiteral("Redo %1 · %2+Shift+Z").arg(editor.redoText(), primaryModifierLabel()),
+            "dynamic redo tooltip retains the platform modifier and current edit");
+    key(widget, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+    require(p.toJson() != original, "the displayed redo shortcut reapplies the edit");
+}
+void trackpadScrolling()
+{
+    QScrollArea area;
+    area.setWidgetResizable(true);
+    area.resize(1120, 540);
+    auto* view = new TrackTimelineWidget;
+    area.setWidget(view);
+    QVector<LooperLaneStackWidget::LaneView> lanes;
+    for (int i = 0; i < 6; ++i)
+    {
+        LooperLaneStackWidget::LaneView lane;
+        lane.lane = source(QStringLiteral("track-%1").arg(i));
+        lane.sourceFrames = lane.lane.sourceFrames;
+        lanes.append(lane);
+    }
+    view->setLanes(lanes, 0, 0, -1, 48000, 192000, 120, 1, false);
+    area.show();
+    QApplication::processEvents();
+    view->setTimelineZoomLevel(2, area.viewport()->width());
+    QApplication::processEvents();
+    auto* vertical = area.verticalScrollBar();
+    auto* horizontal = area.horizontalScrollBar();
+    require(vertical->maximum() > 300 && horizontal->maximum() > 300,
+            "trackpad fixture scrolls along both axes");
+    const auto wheel = [&](QPoint pixels, QPoint angles = {}, Qt::ScrollPhase phase = Qt::ScrollUpdate,
+                           bool inverted = false, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+    {
+        const QPoint pos(horizontal->value() + 650, vertical->value() + view->rulerGeometry().height() + 300);
+        QWheelEvent event(QPointF(pos), QPointF(view->mapToGlobal(pos)), pixels, angles, Qt::NoButton,
+                          modifiers, phase, inverted, Qt::MouseEventSynthesizedBySystem);
+        QApplication::sendEvent(view, &event);
+        QApplication::processEvents();
+        return event.isAccepted();
+    };
+    vertical->setValue(100);
+    horizontal->setValue(100);
+    wheel({0, -7}, {0, -14});
+    const int verticalMovement = vertical->value() - 100;
+    vertical->setValue(100);
+    wheel({-1, -7}, {-2, -14});
+    const int diagonalMovement = vertical->value() - 100;
+    vertical->setValue(100);
+    wheel({0, -1});
+    const int pixelOnlyMovement = vertical->value() - 100;
+    std::cout << "Trackpad vertical movement: requested=7 actual=" << verticalMovement
+              << "; diagonal requested=7 actual=" << diagonalMovement
+              << "; pixel-only requested=1 actual=" << pixelOnlyMovement << '\n';
+    require(diagonalMovement == 7 && horizontal->value() == 101,
+            "a slight horizontal trackpad delta does not discard vertical movement");
+    require(verticalMovement == 7 && pixelOnlyMovement == 1,
+            "vertical trackpad scrolling consumes exact pixel deltas");
+    vertical->setValue(100);
+    horizontal->setValue(100);
+    require(wheel({}, {}, Qt::ScrollBegin) && vertical->value() == 100,
+            "a zero-delta gesture begin leaves the viewport in place");
+    for (int i = 0; i < 12; ++i)
+        require(wheel({0, -1}, {0, -2}) && vertical->value() == 101 + i,
+                "each one-pixel trackpad update advances smoothly without wheel-step quantization");
+    require(wheel({0, -3}, {0, -6}, Qt::ScrollMomentum) && vertical->value() == 115,
+            "trackpad momentum preserves pixel distance");
+    require(wheel({}, {}, Qt::ScrollEnd) && vertical->value() == 115,
+            "a zero-delta gesture end leaves the viewport in place");
+    require(wheel({0, 4}, {0, 8}, Qt::ScrollUpdate, true) && vertical->value() == 111,
+            "natural scrolling uses the already-directed pixel delta without a second inversion");
+    require(wheel({-5, 0}, {-10, 0}) && horizontal->value() == 105 && vertical->value() == 111,
+            "horizontal-only trackpad movement leaves vertical position alone");
+    require(view->timelineZoomLevel() == 2 &&
+                button(*view, "copy")->mapTo(area.viewport(), QPoint()).y() >= 0 &&
+                button(*view, "copy")->mapTo(area.viewport(), QPoint()).y() < view->rulerGeometry().top() - vertical->value(),
+            "ordinary trackpad scrolling keeps the toolbar pinned and does not zoom");
+    vertical->setValue(100);
+    horizontal->setValue(100);
+    wheel({}, {0, -120}, Qt::NoScrollPhase);
+    const int mouseVertical = vertical->value();
+    require(mouseVertical > 100 && horizontal->value() == 100 && view->timelineZoomLevel() == 2,
+            "a conventional vertical mouse wheel retains its scrollbar-step behavior");
+    wheel({}, {-120, 0}, Qt::NoScrollPhase);
+    require(horizontal->value() > 100 && vertical->value() == mouseVertical,
+            "a conventional horizontal mouse wheel still scrolls independently");
+    vertical->setValue(vertical->maximum() - 1);
+    wheel({0, -8});
+    require(vertical->value() == vertical->maximum(), "pixel scrolling clamps at the bottom");
+    vertical->setValue(1);
+    wheel({0, 8});
+    require(vertical->value() == 0, "pixel scrolling clamps at the top");
+    wheel({0, 60}, {}, Qt::ScrollUpdate, false, Qt::ControlModifier);
+    require(view->timelineZoomLevel() == 3 && vertical->value() == 0,
+            "primary-modifier trackpad wheel still zooms without vertical scrolling");
+}
 void trackInteractionUpdates()
 {
     auto p = project();
@@ -587,7 +735,7 @@ void trackInteractionUpdates()
     require(view->timelineZoomLevel() == 0, "partial wheel notch accumulates without a premature zoom");
     wheel({0, 60});
     require(view->timelineZoomLevel() == 1 && area.horizontalScrollBar()->value() > 0 &&
-                button(*view, "zoom-in")->toolTip().contains("Ctrl+mouse wheel"),
+                button(*view, "zoom-in")->toolTip().contains(primaryModifierLabel() + "+mouse wheel"),
             "Ctrl+vertical wheel zooms at the mouse position and the tooltip describes its shortcut");
     const auto oldScroll = area.horizontalScrollBar()->value();
     wheel({-120, 0}, {}, Qt::NoModifier);
@@ -1210,9 +1358,12 @@ void recordingControls()
     require(p.appendLane(0, lane), "controls empty lane");
     TrackEditController edit(p);
     TrackTimelineWidget widget;
+    require(button(widget, "select")->isChecked() && !button(widget, "split")->isChecked() &&
+                !button(widget, "comp")->isChecked() && button(widget, "snap")->isChecked() && p.gridLockEnabled(),
+            "a fresh track view defaults to Select and grid snap");
     widget.bindEditor(edit);
     widget.resize(1100, 650);
-    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, false);
+    widget.setLanes({{lane, {}, 0, {}}}, 0, 0, 0, 48000, 96000, 120, 4, p.gridLockEnabled());
     widget.show();
     QApplication::processEvents();
     require(button(widget,"record")->parentWidget()!=button(widget,"record-settings")->parentWidget() &&
@@ -1224,8 +1375,10 @@ void recordingControls()
     require(controls.countIn->isVisible() && controls.recordingClick->isVisible() && controls.untilStopped->isVisible(),
             "recording options are visible toolbar toggles without opening a menu");
     require(controls.countIn->isChecked() && controls.countInClick->isChecked() &&
-                !controls.recordingClick->isChecked() && controls.untilStopped->isChecked(),
-            "toolbar preserves established recording defaults");
+                controls.recordingClick->isChecked() && controls.untilStopped->isChecked() &&
+                controls.countInBars->value() == 1 && controls.countInBars->isEnabled() &&
+                !controls.durationBars->isEnabled() && button(widget, "snap")->isChecked(),
+            "track toolbar defaults to one-bar count-in, metronome during count-in and recording, manual stop and grid snap");
     // Exercise inherited editor padding, as in the application theme. The
     // compact toolbar fields must retain enough actual text area inside it.
     widget.setStyleSheet(QStringLiteral(
@@ -1255,8 +1408,8 @@ void recordingControls()
     controls.untilStopped->click();
     controls.recordingClick->click();
     require(controls.countInBars->isEnabled() && controls.countInBars->value() == 3 &&
-                controls.durationBars->isEnabled() && controls.durationBars->value() == 12 && controls.recordingClick->isChecked(),
-            "toolbar restores the selected count-in and fixed length and toggles recording metronome");
+                controls.durationBars->isEnabled() && controls.durationBars->value() == 12 && !controls.recordingClick->isChecked(),
+            "toolbar restores the selected count-in and fixed length and can disable the default recording metronome");
     widget.setRecordingSettingsLocked(true);
     require(!controls.countIn->isEnabled() && !controls.durationBars->isEnabled() &&
                 !button(widget, "record-settings")->isEnabled(), "pending ready state locks recording setup");
@@ -2700,6 +2853,26 @@ int main(int argc, char** argv)
             std::cout << "Exactly-four-peer queued seek checks passed\n";
             return 0;
         }
+        if (argc > 1 && QString::fromLocal8Bit(argv[1]) == "--shortcut-labels")
+        {
+            shortcutLabels();
+            std::cout << "Track shortcut label checks passed\n";
+            return 0;
+        }
+        if (argc > 1 && QString::fromLocal8Bit(argv[1]) == "--trackpad-scroll")
+        {
+            trackpadScrolling();
+            std::cout << "Trackpad scrolling checks passed\n";
+            return 0;
+        }
+        if (argc > 1 && QString::fromLocal8Bit(argv[1]) == "--recording-controls")
+        {
+            recordingControls();
+            std::cout << "Track recording control checks passed\n";
+            return 0;
+        }
+        shortcutLabels();
+        trackpadScrolling();
         modelEdits();
         recordingAndComp();
         recordingModes();

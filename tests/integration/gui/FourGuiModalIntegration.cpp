@@ -1386,6 +1386,21 @@ bool exerciseLoopbackSharing(
             if (!send(peer, {{"type", "widget.inspect"}, {"id", prefix + "phase-absent"}, {"object_name", "RecordingPhase"}}) ||
                 !receive(peer, "command_rejected", removedPhase)) return false;
             const auto view = snapshotAll(peer, prefix + "initial");
+            for (const char* id : {"looper.edit.select", "looper.edit.new-take", "looper.grid-lock",
+                     "looper.recording.count-in", "looper.recording.count-in-metronome",
+                     "looper.recording.keep-metronome", "looper.recording.manual-stop"}) {
+                if (!controlState(view, QString::fromLatin1(id)).value("checked").toBool()) {
+                    fail(prefix + QStringLiteral("track default must be enabled: ") + id);
+                    return false;
+                }
+            }
+            if (controlState(view, "looper.recording.count-in-bars").value("value").toInt() != 1 ||
+                controlState(view, "looper.recording.duration").value("enabled").toBool() ||
+                controlState(view, "looper.edit.split").value("checked").toBool() ||
+                controlState(view, "looper.edit.comp").value("checked").toBool()) {
+                fail(prefix + "track defaults require Select, a one-bar count-in and recording until stopped");
+                return false;
+            }
             if (view.controls.contains(QStringLiteral("looper.sharing-tools")) ||
                 !controlState(view, QStringLiteral("looper.share-now")).value("enabled").toBool() ||
                 controlState(view, QStringLiteral("looper.edit.record")).value("enabled").toBool() ||

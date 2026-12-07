@@ -95,7 +95,7 @@ struct InputRecordingPreference {
     bool countIn = true;
     int countInBars = 1;
     bool countInMetronome = true;
-    bool keepMetronome = false;
+    bool keepMetronome = true;
     int latencyAdjustmentFrames = 0;
 };
 

@@ -18,6 +18,13 @@ target_include_directories(jam2_track_revamp_tests PRIVATE
 target_link_libraries(jam2_track_revamp_tests PRIVATE
     jam2_core jam2_looper_model jam2_control_wire jam2_jam_sync Qt6::Core Qt6::Widgets)
 add_test(NAME jam2_track_revamp_units COMMAND $<TARGET_FILE:jam2_track_revamp_tests> "${CMAKE_BINARY_DIR}/test-artifacts/track-revamp")
+add_test(NAME jam2_track_shortcut_labels_units COMMAND $<TARGET_FILE:jam2_track_revamp_tests> --shortcut-labels)
+add_test(NAME jam2_trackpad_scroll_units COMMAND $<TARGET_FILE:jam2_track_revamp_tests> --trackpad-scroll)
+add_test(NAME jam2_track_recording_controls_units COMMAND $<TARGET_FILE:jam2_track_revamp_tests> --recording-controls)
+set_tests_properties(jam2_track_recording_controls_units PROPERTIES
+    LABELS "unit;gui;track-revamp;recording" TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(jam2_track_shortcut_labels_units jam2_trackpad_scroll_units PROPERTIES
+    LABELS "unit;gui;track-revamp" TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME jam2_four_track_seek_integration COMMAND $<TARGET_FILE:jam2_track_revamp_tests> --four-peer-seek)
 add_test(NAME jam2_four_track_edit_integration COMMAND $<TARGET_FILE:jam2_four_gui_modal_integration>
     "${JAM2_TEST_PUBLIC_EXECUTABLE}" track-revamp)
@@ -32,9 +39,11 @@ set_tests_properties(jam2_four_track_seek_integration PROPERTIES
 if(WIN32)
     set_tests_properties(jam2_four_track_edit_integration PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-    set_tests_properties(jam2_track_revamp_units jam2_four_track_seek_integration PROPERTIES
+    set_tests_properties(jam2_track_revamp_units jam2_four_track_seek_integration
+        jam2_track_shortcut_labels_units jam2_trackpad_scroll_units jam2_track_recording_controls_units PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
-    set_tests_properties(jam2_track_revamp_units jam2_four_track_seek_integration PROPERTIES
+    set_tests_properties(jam2_track_revamp_units jam2_four_track_seek_integration
+        jam2_track_shortcut_labels_units jam2_trackpad_scroll_units jam2_track_recording_controls_units PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Widgets>")
 endif()
 set_property(TEST jam2_transport_recovery_units jam2_four_transport_recovery_integration jam2_audio_device_processing_units jam2_core_boundary_units jam2_gui_loopback_recorder_units

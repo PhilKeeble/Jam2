@@ -24,6 +24,14 @@
 namespace
 {
 constexpr int header = 332, trackHeight = 184, takeHeight = 72, footerHeight = 52;
+QString primaryModifierLabel()
+{
+#ifdef Q_OS_MACOS
+    return QStringLiteral("Command");
+#else
+    return QStringLiteral("Ctrl");
+#endif
+}
 QString toolbarButtonStyle(int horizontalPadding = 11, int verticalPadding = 7)
 {
     return QStringLiteral(
@@ -396,8 +404,8 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         return button;
     };
     group(QStringLiteral("HISTORY"));
-    undo_ = add("Undo", QStringLiteral("Undo \u00b7 Ctrl+Z"), "undo");
-    redo_ = add("Redo", QStringLiteral("Redo \u00b7 Ctrl+Shift+Z"), "redo");
+    undo_ = add("Undo", QStringLiteral("Undo \u00b7 %1+Z").arg(primaryModifierLabel()), "undo");
+    redo_ = add("Redo", QStringLiteral("Redo \u00b7 %1+Shift+Z").arg(primaryModifierLabel()), "redo");
     group(QStringLiteral("EDIT TOOLS"));
     tools_.append(add(
         "Select", QStringLiteral("Select / move \u00b7 V \u00b7 drag edges to trim, upper corners to fade"),
@@ -409,10 +417,10 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         QStringLiteral("Comp selection \u00b7 C \u00b7 drag a passage on a take to use it in the main clip"),
         "comp", true));
     group(QStringLiteral("CLIPS"));
-    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 Ctrl+C"), "copy");
-    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 Ctrl+V"), "paste");
-    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 Ctrl+D"), "duplicate");
-    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end \u00b7 Ctrl+Shift+D"), "timeline");
+    add("Copy", QStringLiteral("Copy selected clip or tracks \u00b7 %1+C").arg(primaryModifierLabel()), "copy");
+    add("Paste", QStringLiteral("Paste at playhead on selected track \u00b7 %1+V").arg(primaryModifierLabel()), "paste");
+    add("Duplicate", QStringLiteral("Duplicate clip or selected tracks \u00b7 %1+D").arg(primaryModifierLabel()), "duplicate");
+    add("Timeline", QStringLiteral("Duplicate the entire timeline after its end \u00b7 %1+Shift+D").arg(primaryModifierLabel()), "timeline");
     add("Remove WAV",
         QStringLiteral("Remove selected audio \u00b7 Delete \u00b7 a track selection clears all its clips, takes and layers; a part selection removes only that part"), "delete");
     group(QStringLiteral("RECORDING SETTINGS"));
@@ -480,7 +488,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     recordingControls_.countInClick =
         recordingToggle("Count-in click", "Click during the recording count-in; overrides the global playback setting", "count-in-metronome", true);
     recordingControls_.recordingClick =
-        recordingToggle("Recording click", "Click during recording; overrides global playback until recording stops", "keep-metronome", false);
+        recordingToggle("Recording click", "Click during recording; overrides global playback until recording stops", "keep-metronome", true);
     recordingControls_.untilStopped = recordingToggle(
         "Until stopped", "Record until stopped; switch off to use the fixed bar length", "manual-stop", true);
     recordingControls_.durationBars = barsControl("duration", "Fixed recording length in bars", 128, 8);
@@ -545,8 +553,8 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
             onGridLockChanged(enabled);
     });
     fitButton_ = add("Fit", QStringLiteral("Fit the complete timeline in the view"), "fit");
-    zoomOutButton_ = add("Zoom out", QStringLiteral("Zoom out on the timeline \u00b7 Ctrl+mouse wheel"), "zoom-out");
-    zoomInButton_ = add("Zoom in", QStringLiteral("Zoom in on the timeline \u00b7 Ctrl+mouse wheel"), "zoom-in");
+    zoomOutButton_ = add("Zoom out", QStringLiteral("Zoom out on the timeline \u00b7 %1+mouse wheel").arg(primaryModifierLabel()), "zoom-out");
+    zoomInButton_ = add("Zoom in", QStringLiteral("Zoom in on the timeline \u00b7 %1+mouse wheel").arg(primaryModifierLabel()), "zoom-in");
     jam2::gui::registerGuiControl(*snapButton_, QStringLiteral("looper.grid-lock"),
                                   QStringLiteral("looper.grid-lock"),
                                   jam2::gui::GuiControlAvailability::StateGated);
@@ -715,8 +723,8 @@ void TrackTimelineWidget::setLanes(QVector<LaneView> lanes, int selected, int ba
         gesture_.target = findId(gesture_.targetId);
     if (editor_)
     {
-        undo_->setToolTip(QStringLiteral("Undo %1 · Ctrl+Z").arg(editor_->undoText()));
-        redo_->setToolTip(QStringLiteral("Redo %1 · Ctrl+Shift+Z").arg(editor_->redoText()));
+        undo_->setToolTip(QStringLiteral("Undo %1 · %2+Z").arg(editor_->undoText(), primaryModifierLabel()));
+        redo_->setToolTip(QStringLiteral("Redo %1 · %2+Shift+Z").arg(editor_->redoText(), primaryModifierLabel()));
     }
     update();
 }
@@ -1929,6 +1937,21 @@ bool TrackTimelineWidget::eventFilter(QObject* watched, QEvent* event)
 void TrackTimelineWidget::wheelEvent(QWheelEvent* event)
 {
     auto* area = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
+    const QPoint pixels = event->pixelDelta();
+    if (area && !(event->modifiers() & Qt::ControlModifier) &&
+        (!pixels.isNull() || (event->angleDelta().isNull() && event->phase() != Qt::NoScrollPhase)))
+    {
+        // Trackpads deliver both axes together. QScrollBar uses angleDelta(),
+        // so consume pixel distances directly without dropping diagonal motion.
+        wheelRemainder_ = 0;
+        auto* horizontal = area->horizontalScrollBar();
+        auto* vertical = area->verticalScrollBar();
+        const QPoint before(horizontal->value(), vertical->value());
+        horizontal->setValue(before.x() - pixels.x());
+        vertical->setValue(before.y() - pixels.y());
+        event->setAccepted(pixels.isNull() || horizontal->value() != before.x() || vertical->value() != before.y());
+        return;
+    }
     if (event->angleDelta().x() || event->pixelDelta().x())
     {
         if (area)
@@ -2486,8 +2509,8 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     p.drawText(tip, Qt::AlignVCenter,
                p.fontMetrics().elidedText(
                    protected_ ? QStringLiteral("Editing and seeking protected while recording")
-                              : QStringLiteral("Ctrl-click: select tracks \u00b7 Ctrl+Wheel: zoom \u00b7 Alt: "
-                                               "bypass snap \u00b7 Esc: cancel"),
+                              : QStringLiteral("%1-click: select tracks \u00b7 %1+Wheel: zoom \u00b7 Alt: "
+                                               "bypass snap \u00b7 Esc: cancel").arg(primaryModifierLabel()),
                    Qt::ElideRight, tip.width()));
     p.restore();
     drawPinnedHeader(p);
