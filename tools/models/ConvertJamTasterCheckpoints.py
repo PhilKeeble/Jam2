@@ -79,6 +79,7 @@ def _export_metadata(
     model_path: Path,
     source: dict[str, object],
     parity: dict[str, object],
+    transform: str = "",
 ) -> None:
     metadata = {
         "format": "jamtaster-native-export-v1",
@@ -89,6 +90,8 @@ def _export_metadata(
         "parity": parity,
         "created_at": time.time(),
     }
+    if transform:
+        metadata["graph_transform"] = transform
     model_path.with_suffix(model_path.suffix + ".json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )
@@ -223,7 +226,84 @@ def _export_chordmini(component_root: Path) -> Path:
     return destination
 
 
-def _export_adtof(component_root: Path) -> Path:
+def _slice_demucs_gates(path: Path) -> None:
+    """Keep the two GLU inputs distinct on DirectML's graph-fusion path."""
+    import onnx
+    import onnxruntime as ort
+    from onnx import TensorProto, helper
+
+    model = onnx.load(path)
+    graph = model.graph
+    splits = [n for n in graph.node if n.op_type == "Split"]
+    if len(splits) != 48:
+        raise RuntimeError("unexpected HTDemucs gate layout")
+    # Query the exported graph for actual widths instead of assuming layer sizes.
+    for n in splits:
+        if len(n.input) != 1 or len(n.output) != 2 or not any(
+            a.name == "axis" and a.i == 1 for a in n.attribute
+        ):
+            raise RuntimeError("expected equal channel-axis halves")
+        graph.output.append(helper.make_tensor_value_info(n.output[0], TensorProto.FLOAT, None))
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    widths = {output.name: output.shape[1] for output in session.get_outputs()[-len(splits):]}
+    del session
+    del graph.output[-len(splits):]
+    rewritten = []
+    constants = {0, 1}
+    for n in graph.node:
+        if n.op_type != "Split":
+            rewritten.append(n)
+            continue
+        half = widths[n.output[0]]
+        if not isinstance(half, int) or half <= 0:
+            raise RuntimeError("expected a static channel width")
+        constants.update((half, 2 * half))
+        for i, output in enumerate(n.output):
+            rewritten.append(helper.make_node(
+                "Slice", [n.input[0], f"s{i * half}", f"s{(i + 1) * half}", "s1"], [output]
+            ))
+    del graph.node[:]
+    graph.node.extend(rewritten)
+    for value in sorted(constants):
+        graph.initializer.append(helper.make_tensor(f"s{value}", TensorProto.INT64, [1], [value]))
+    onnx.checker.check_model(model)
+    onnx.save(model, path)
+
+
+def _partition_adtof(path: Path, source: dict[str, object], sample, expected: list) -> list[Path]:
+    import onnx
+    import onnxruntime as ort
+    from onnx import TensorProto, helper
+
+    model = onnx.load(path)
+    boundary = "/Reshape_output_0"
+    pivot = next(i + 1 for i, node in enumerate(model.graph.node) if boundary in node.output)
+    features = helper.make_tensor_value_info(boundary, TensorProto.FLOAT, [1, "frames", 640])
+    outputs = []
+    for name, nodes, inputs, results in (
+        ("cnn", model.graph.node[:pivot], model.graph.input, [features]),
+        ("rnn", model.graph.node[pivot:], [features], model.graph.output),
+    ):
+        used = {key for node in nodes for key in node.input}
+        weights = [w for w in model.graph.initializer if w.name in used]
+        part = onnx.ModelProto()
+        part.CopyFrom(model)
+        part.graph.CopyFrom(helper.make_graph(nodes, name, inputs, results, weights))
+        onnx.checker.check_model(part)
+        destination = path.with_name(f"adtof_{name}.onnx")
+        onnx.save(part, destination)
+        outputs.append(destination)
+    cnn = ort.InferenceSession(str(outputs[0]), providers=["CPUExecutionProvider"])
+    encoded, = cnn.run(None, {"log_filterbank": sample})
+    parity = _ort_parity(outputs[1], boundary, encoded, expected)
+    if parity["maximum_absolute_error"] > 1e-4:
+        raise RuntimeError("ADTOF partition parity failed")
+    for destination in outputs:
+        _export_metadata(destination, source, parity, f"ADTOF partition at {boundary}")
+    return outputs
+
+
+def _export_adtof(component_root: Path) -> list[Path]:
     import torch
     from adtof_pytorch import calculate_n_bins, create_frame_rnn_model, get_default_weights_path
     from adtof_pytorch import load_pytorch_weights
@@ -248,12 +328,9 @@ def _export_adtof(component_root: Path) -> Path:
         dynamo=False,
     )
     parity = _ort_parity(destination, "log_filterbank", sample.numpy(), expected)
-    _export_metadata(
-        destination,
-        {"checkpoint": checkpoint.name, "sha256": _sha256(checkpoint), "redistribution": "unresolved"},
-        parity,
-    )
-    return destination
+    source = {"checkpoint": checkpoint.name, "sha256": _sha256(checkpoint), "redistribution": "unresolved"}
+    _export_metadata(destination, source, parity)
+    return [destination, *_partition_adtof(destination, source, sample.numpy(), expected)]
 
 
 def _export_demucs_ft(component_root: Path) -> list[Path]:
@@ -286,6 +363,7 @@ def _export_demucs_ft(component_root: Path) -> list[Path]:
             opset_version=17,
             dynamo=False,
         )
+        _slice_demucs_gates(destination)
         signature = ["f7e0c4bc", "d12395a8", "92cfc3b6", "04573f0d"][index]
         checkpoint = next((component_root / "cache" / "torch" / "hub" / "checkpoints").glob(f"{signature}-*.th"))
         _export_metadata(
@@ -301,6 +379,7 @@ def _export_demucs_ft(component_root: Path) -> list[Path]:
                 "status": "validated-native-audio-parity",
                 "reference": "app/jamtaster/README.md",
             },
+            "Replace 48 channel-axis Split gates with paired Slice nodes at the inferred channel midpoint.",
         )
         destinations.append(destination)
         print(f"Exported Demucs FT member {index + 1}/4: {destination}", flush=True)
@@ -338,7 +417,7 @@ def export_models(args: argparse.Namespace) -> None:
         elif name == "chordmini":
             paths = [_export_chordmini(component_root)]
         elif name == "adtof":
-            paths = [_export_adtof(component_root)]
+            paths = _export_adtof(component_root)
         elif name == "demucs-ft":
             paths = _export_demucs_ft(component_root)
         else:

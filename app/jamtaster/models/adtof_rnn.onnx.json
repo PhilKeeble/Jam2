@@ -1,0 +1,17 @@
+{
+  "format": "jamtaster-native-export-v1",
+  "model": "adtof_rnn.onnx",
+  "bytes": 1543920,
+  "sha256": "4d1d5656dc4e5f98292b3393afd8a1c914b941615ad0693d7150cc086eaf85c2",
+  "source": {
+    "checkpoint": "adtof_frame_rnn_pytorch_weights.pth",
+    "sha256": "1bc986e596ec47ba0b44916f87cd4a39f0b2bec23596df3fb5d0e87749217320",
+    "redistribution": "unresolved"
+  },
+  "parity": {
+    "maximum_absolute_error": 8.866190910339355e-07,
+    "mean_absolute_error": 3.8042959005224475e-08
+  },
+  "created_at": 1786471947.723206,
+  "graph_transform": "ADTOF recurrent partition at /Reshape_output_0"
+}

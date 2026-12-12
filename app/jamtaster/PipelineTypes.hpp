@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Acceleration.hpp"
+
 #include <filesystem>
 #include <array>
 #include <map>
@@ -72,6 +74,7 @@ struct PipelineOptions {
     std::filesystem::path modelsRoot;
     std::string name;
     int threads = 1;
+    InferenceOptions inference;
     int seed = 0;
     int drumDivision = 4;
     int minimumBassMidi = 28;
@@ -94,6 +97,7 @@ struct PipelineResult {
     Analysis analysis;
     std::vector<SectionChoice> sections;
     bool cached = false;
+    Json inference;
 };
 
 } // namespace jamtaster::native

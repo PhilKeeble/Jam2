@@ -63,11 +63,11 @@ void requireModels(const PipelineOptions& options)
 }
 
 Json progressJson(const PipelineOptions& options,const std::string& stage,int percent,double duration,
-    double total,const std::map<std::string,double>& timings)
+    double total,const std::map<std::string,double>& timings,const char* device)
 {
     Json root=Json::object();root["format"]="jamtaster-progress-v1";root["status"]="running";
     root["completed_stage"]=stage;root["percent"]=percent;root["input"]=options.input.generic_string();
-    root["audio_duration_seconds"]=duration;root["device"]="cpu";root["elapsed_seconds"]=total;
+    root["audio_duration_seconds"]=duration;root["device"]=device;root["elapsed_seconds"]=total;
     Json values=Json::object();for(const auto&[key,value]:timings)values[key]=value;root["timings"]=values;return root;
 }
 
@@ -111,9 +111,9 @@ std::vector<TimedLabel> convert(const ChordAnalysis& analysis)
     std::vector<TimedLabel> result;for(const auto& chord:analysis.chords)result.push_back({chord.start,chord.end,chord.label,chord.confidenceMargin});return result;
 }
 
-std::vector<DrumHit> convert(const DrumAnalysis& analysis,const std::string& provenance)
+std::vector<DrumHit> convert(const std::vector<DrumEvent>& hits,const std::string& provenance)
 {
-    std::vector<DrumHit> result;for(const auto& hit:analysis.hits)result.push_back({hit.time,hit.lane,91,hit.confidence,0,provenance});return result;
+    std::vector<DrumHit> result;for(const auto& hit:hits)result.push_back({hit.time,hit.lane,91,hit.confidence,0,provenance});return result;
 }
 
 } // namespace
@@ -133,34 +133,41 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
         result.cached=true;if(progress)progress(100,"cached");return result;
     }
     std::filesystem::create_directories(sourceRoot);std::map<std::string,double>& timings=result.timings;
-    auto checkpoint=[&](const std::string& stage,int percent){writeText(sourceRoot/"progress.json",progressJson(options,stage,percent,duration,elapsed(pipelineStarted),timings).dump(2));if(progress)progress(percent,stage);};
+    const auto stemsRoot=sourceRoot/"stems";std::map<std::string,std::filesystem::path> stemPaths{{"drums",stemsRoot/"drums.wav"},{"bass",stemsRoot/"bass.wav"},{"other",stemsRoot/"other.wav"},{"vocals",stemsRoot/"vocals.wav"}};
+    const bool stemCache=(!options.force||options.reuseStems)&&std::all_of(stemPaths.begin(),stemPaths.end(),[](const auto& item){return std::filesystem::is_regular_file(item.second);});
+    Acceleration acceleration(options.modelsRoot, stemCache ? Workload::AnalysisWithStems : Workload::Analysis,
+        1 + std::llround(duration * 44100) / 441, options.inference);
+    auto checkpoint=[&](const std::string& stage,int percent){writeText(sourceRoot/"progress.json",progressJson(options,stage,percent,duration,elapsed(pipelineStarted),timings,acceleration.device()).dump(2));if(progress)progress(percent,stage);};
     auto started=Clock::now();timings["input_validation_seconds"]=elapsed(started);checkpoint("input_validation",2);
 
-    const auto stemsRoot=sourceRoot/"stems";std::map<std::string,std::filesystem::path> stemPaths{{"drums",stemsRoot/"drums.wav"},{"bass",stemsRoot/"bass.wav"},{"other",stemsRoot/"other.wav"},{"vocals",stemsRoot/"vocals.wav"}};
-    started=Clock::now();const bool stemCache=(!options.force||options.reuseStems)&&std::all_of(stemPaths.begin(),stemPaths.end(),[](const auto& item){return std::filesystem::is_regular_file(item.second);});
+    started=Clock::now();
     if(!stemCache)runDemucsEnsemble(source,demucsModels(options.modelsRoot),stemsRoot,options.threads,static_cast<std::uint32_t>(options.seed),
-        [&](float value,const std::string& message){if(progress)progress(2+static_cast<int>(value*16),"separation: "+message);});
-    timings["separation_seconds"]=elapsed(started);Json stemsReport=Json::object();stemsReport["format"]="jamtaster-stems-v1";stemsReport["action"]="split_stems";stemsReport["input_path"]=std::filesystem::absolute(options.input).generic_string();stemsReport["source_sha256"]=sourceHash;stemsReport["device"]="cpu";stemsReport["cached"]=stemCache;stemsReport["elapsed_seconds"]=timings["separation_seconds"];
+        [&](float value,const std::string& message){if(progress)progress(2+static_cast<int>(value*16),"separation: "+message);}, &acceleration);
+    timings["separation_seconds"]=elapsed(started);Json stemsReport=Json::object();stemsReport["format"]="jamtaster-stems-v1";stemsReport["action"]="split_stems";stemsReport["input_path"]=std::filesystem::absolute(options.input).generic_string();stemsReport["source_sha256"]=sourceHash;stemsReport["device"]=stemCache?"cached":acceleration.device();stemsReport["cached"]=stemCache;stemsReport["elapsed_seconds"]=timings["separation_seconds"];
     Json stemValues=Json::object();for(const auto&[name,path]:stemPaths)stemValues[name]=std::filesystem::absolute(path).generic_string();stemsReport["stems"]=stemValues;writeText(sourceRoot/"stems.json",stemsReport.dump(2));checkpoint("separation",18);
     std::map<std::string,AudioBuffer> stems;for(const auto&[name,path]:stemPaths)stems[name]=readWav(path);
 
-    started=Clock::now();BeatThis beatModel(options.modelsRoot/"beat_this.onnx",options.threads);const auto beatResult=beatModel.analyze(source);
+    started=Clock::now();BeatThis beatModel(options.modelsRoot/"beat_this.onnx",options.threads, &acceleration);const auto beatResult=beatModel.analyze(source);
+    acceleration.release(Network::Beat);
     result.analysis.beats.assign(beatResult.beats.begin(),beatResult.beats.end());result.analysis.downbeats.assign(beatResult.downbeats.begin(),beatResult.downbeats.end());
     result.analysis.detectedBpm=estimateBpm(result.analysis.beats);result.analysis.bpm=options.requestedBpm>0?std::round(options.requestedBpm):std::round(result.analysis.detectedBpm);
     result.analysis.beatsPerBar=options.requestedMeter>0?options.requestedMeter:inferMeter(result.analysis.beats,result.analysis.downbeats);
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
-    timings["beat_tracking_seconds"]=elapsed(started);Json tempo=Json::object();tempo["format"]="jamtaster-tempo-v1";tempo["action"]="detect_bpm";tempo["input_path"]=std::filesystem::absolute(options.input).generic_string();tempo["source_sha256"]=sourceHash;tempo["device"]="cpu";tempo["bpm"]=result.analysis.detectedBpm;tempo["project_bpm"]=result.analysis.bpm;tempo["beats_per_bar"]=result.analysis.beatsPerBar;tempo["beats"]=jsonNumbers(result.analysis.beats);tempo["downbeats"]=jsonNumbers(result.analysis.downbeats);tempo["elapsed_seconds"]=timings["beat_tracking_seconds"];writeText(sourceRoot/"tempo.json",tempo.dump(2));checkpoint("beat_tracking",27);
+    timings["beat_tracking_seconds"]=elapsed(started);Json tempo=Json::object();tempo["format"]="jamtaster-tempo-v1";tempo["action"]="detect_bpm";tempo["input_path"]=std::filesystem::absolute(options.input).generic_string();tempo["source_sha256"]=sourceHash;tempo["device"]=acceleration.device(Network::Beat);tempo["bpm"]=result.analysis.detectedBpm;tempo["project_bpm"]=result.analysis.bpm;tempo["beats_per_bar"]=result.analysis.beatsPerBar;tempo["beats"]=jsonNumbers(result.analysis.beats);tempo["downbeats"]=jsonNumbers(result.analysis.downbeats);tempo["elapsed_seconds"]=timings["beat_tracking_seconds"];writeText(sourceRoot/"tempo.json",tempo.dump(2));checkpoint("beat_tracking",27);
 
     started=Clock::now();const auto chordSource=mixMono(stems.at("other"),stems.at("bass"));const auto chordPath=sourceRoot/"chord-source.wav";writeWavPcm16(chordPath,chordSource);timings["chord_source_preparation_seconds"]=elapsed(started);checkpoint("chord_source_preparation",36);
-    started=Clock::now();ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads);result.analysis.chords=convert(chordModel.analyze(chordSource));
+    started=Clock::now();ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads, &acceleration);result.analysis.chords=convert(chordModel.analyze(chordSource));
+    acceleration.release(Network::Chord);
     auto [chromaChords,chromaEvidence]=analyzeChromaChords(chordSource,result.analysis.beats);result.analysis.chordEvidence=std::move(chromaEvidence);
     double chordCoverage=0;for(const auto& chord:result.analysis.chords)if(normalizeChord(chord.label)!="-")chordCoverage+=std::max(0.0,chord.end-chord.start);
     if(chordCoverage/std::max(1e-9,duration)<.50)result.analysis.chords=std::move(chromaChords);
     timings["chord_seconds"]=elapsed(started);checkpoint("chords",51);
 
-    started=Clock::now();Adtof drumModel(options.modelsRoot/"adtof.onnx",options.threads);const std::array<float,5> thresholds{.12F,.16F,.12F,.05F,.20F};
-    result.analysis.drums=convert(drumModel.analyze(stems.at("drums"),thresholds),"detected");std::array<float,5> permissive{};for(std::size_t i=0;i<5;++i)permissive[i]=thresholds[i]*.30F;
-    auto candidateHits=convert(drumModel.analyze(stems.at("drums"),permissive),"candidate");for(const auto& hit:candidateHits)if(std::none_of(result.analysis.drums.begin(),result.analysis.drums.end(),[&](const auto& core){return core.lane==hit.lane&&std::abs(core.time-hit.time)<=.03;}))result.analysis.drumCandidates.push_back(hit);
+    started=Clock::now();Adtof drumModel(options.modelsRoot/"adtof.onnx",options.threads, &acceleration);const std::array<float,5> thresholds{.12F,.16F,.12F,.05F,.20F};
+    const auto drumAnalysis = drumModel.analyze(stems.at("drums"), thresholds);
+    acceleration.release(Network::DrumFeatures);
+    result.analysis.drums=convert(drumAnalysis.hits,"detected");std::array<float,5> permissive{};for(std::size_t i=0;i<5;++i)permissive[i]=thresholds[i]*.30F;
+    auto candidateHits=convert(Adtof::detect(drumAnalysis.probabilities,permissive),"candidate");for(const auto& hit:candidateHits)if(std::none_of(result.analysis.drums.begin(),result.analysis.drums.end(),[&](const auto& core){return core.lane==hit.lane&&std::abs(core.time-hit.time)<=.03;}))result.analysis.drumCandidates.push_back(hit);
     const int tomCount=static_cast<int>(std::count_if(result.analysis.drums.begin(),result.analysis.drums.end(),[](const auto&h){return h.lane=="Mid Tom";}));const int snareCount=static_cast<int>(std::count_if(result.analysis.drums.begin(),result.analysis.drums.end(),[](const auto&h){return h.lane=="Snare";}));
     std::vector<double> tomTimes;for(const auto&h:result.analysis.drums)if(h.lane=="Mid Tom")tomTimes.push_back(h.time);const bool rimMode=tomCount>=16&&tomCount>snareCount*2&&tomTimes.back()-tomTimes.front()>=duration*.60;
     if(rimMode){for(auto&h:result.analysis.drums)if(h.lane=="Mid Tom")h.lane="Cross-stick / Rim";for(auto&h:result.analysis.drumCandidates)if(h.lane=="Mid Tom")h.lane="Cross-stick / Rim";}
@@ -168,9 +175,10 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     started=Clock::now();result.analysis.drums=repairDrums(result.analysis.drums,result.analysis.drumCandidates,result.analysis.beats,result.analysis.bpm,result.analysis.beatsPerBar,options.drumDivision,3,8,rimMode);timings["drum_repair_seconds"]=elapsed(started);checkpoint("drum_repair",70);
     started=Clock::now();result.analysis.drums=shapeDrumDynamics(result.analysis.drums,result.analysis.beats,result.analysis.downbeats,result.analysis.bpm,result.analysis.beatsPerBar,options.drumDivision);timings["drum_dynamics_seconds"]=elapsed(started);checkpoint("drum_dynamics",73);
 
-    started=Clock::now();BasicPitch pitchModel(options.modelsRoot/"basic_pitch.onnx",options.threads);result.analysis.bass=convert(pitchModel.analyze(stems.at("bass"),options.minimumBassMidi,options.maximumBassMidi));
+    started=Clock::now();BasicPitch pitchModel(options.modelsRoot/"basic_pitch.onnx",options.threads, &acceleration);result.analysis.bass=convert(pitchModel.analyze(stems.at("bass"),options.minimumBassMidi,options.maximumBassMidi));
     const double irregularity=coefficientOfVariation(result.analysis.bass);const bool sparse=result.analysis.bass.size()<result.analysis.beats.size()*.75;const bool recovery=sparse&&(result.analysis.bass.size()<4||irregularity<0||irregularity>.25);
     if(recovery){auto recovered=convert(pitchModel.analyze(source,options.minimumBassMidi,options.maximumBassMidi));int ceiling=std::min(options.maximumBassMidi,options.minimumBassMidi+18);if(!result.analysis.bass.empty()){std::vector<int> pitches;for(const auto&n:result.analysis.bass)pitches.push_back(n.midi);std::sort(pitches.begin(),pitches.end());ceiling=std::min(options.maximumBassMidi,pitches[static_cast<std::size_t>(std::lround((pitches.size()-1)*.9))]+2);}for(const auto& note:recovered)if(note.midi<=ceiling&&note.end-note.start>=.12&&std::none_of(result.analysis.bass.begin(),result.analysis.bass.end(),[&](const auto& existing){return existing.midi==note.midi&&std::abs(existing.start-note.start)<=.10;}))result.analysis.bass.push_back(note);}
+    acceleration.release(Network::Pitch);
     timings["bass_seconds"]=elapsed(started);checkpoint("bass",82);
 
     started=Clock::now();result.analysis.bass=contextualizeBass(std::move(result.analysis.bass),result.analysis.chords);result.analysis.chords=fuseChordsWithBass(result.analysis.chords,result.analysis.bass);result.analysis.chords=stabilizeChords(std::move(result.analysis.chords),duration);result.analysis.chords=contextualizeChords(result.analysis.chords,result.analysis.chordEvidence,result.analysis.bass,result.analysis.beats,duration);timings["preliminary_context_seconds"]=elapsed(started);
@@ -182,10 +190,14 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     if(options.exportJamJar){started=Clock::now();exported=exportJamJar(sourceRoot/"converted",options.name,sourceHash,stemPaths,result.analysis,result.sections,options.arrangementLoop,options.timeStretch);result.jamjar=exported.path;result.songRoot=result.jamjar.parent_path();timings["jamjar_export_seconds"]=elapsed(started);checkpoint("jamjar_export",97);}
     timings["pipeline_seconds_before_report"]=elapsed(pipelineStarted);timings["audio_duration_seconds"]=duration;timings["total_seconds"]=elapsed(pipelineStarted);
     std::vector<std::pair<std::string,double>> realtimeFactors;for(const auto&[key,value]:timings)if(key.ends_with("_seconds")&&key!="audio_duration_seconds"&&duration>0)realtimeFactors.emplace_back(key.substr(0,key.size()-8)+"_realtime_factor",value/duration);for(const auto&[key,value]:realtimeFactors)timings[key]=value;
-    writeText(result.analysisReport,analysisJson(result.analysis,result.sections,timings,options.input,sourceHash,source.sampleRate,source.frames(),source.channels,exported.quantization).dump(2));
+    auto report = analysisJson(result.analysis,result.sections,timings,options.input,sourceHash,source.sampleRate,source.frames(),source.channels,exported.quantization);
+    result.inference = acceleration.diagnostics();
+    report["configuration"]["device"] = acceleration.device();
+    report["inference"] = result.inference;
+    writeText(result.analysisReport, report.dump(2));
     Json manifest=Json::object();manifest["format"]="jamtaster-manifest-v1";manifest["display_name"]=options.name;manifest["song_slug"]=slug;manifest["source_sha256"]=sourceHash;manifest["analysis"]=result.analysisReport.filename().generic_string();manifest["jamjar"]=result.jamjar.filename().generic_string();manifest["jamjar_bytes"]=exported.jamjarBytes;manifest["assets"]=exported.assets;manifest["quantization"]=exported.quantization;manifest["song_folder"]=result.songRoot.generic_string();manifest["analysis_folder"]=sourceRoot.generic_string();
     Json models=Json::object();models["demucs"]="htdemucs_ft";models["beat_this"]="final0";models["chordmini_revision"]="btc";models["adtof_revision"]="frame-rnn";models["basic_pitch"]="0.4.0";manifest["models"]=models;writeText(sourceRoot/"manifest.json",manifest.dump(2));
-    Json complete=progressJson(options,"complete",100,duration,elapsed(pipelineStarted),timings);complete["status"]="complete";writeText(sourceRoot/"progress.json",complete.dump(2));if(progress)progress(100,"complete");return result;
+    Json complete=progressJson(options,"complete",100,duration,elapsed(pipelineStarted),timings,acceleration.device());complete["status"]="complete";complete["inference"]=result.inference;writeText(sourceRoot/"progress.json",complete.dump(2));if(progress)progress(100,"complete");return result;
 }
 
 } // namespace jamtaster::native

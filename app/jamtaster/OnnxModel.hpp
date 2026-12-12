@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Acceleration.hpp"
 #include <onnxruntime_cxx_api.h>
 
 #include <cstdint>
@@ -42,6 +43,20 @@ private:
     std::unique_ptr<Ort::Session> session_;
     std::vector<TensorDescription> inputs_;
     std::vector<TensorDescription> outputs_;
+};
+
+class AnalysisModel {
+public:
+    AnalysisModel(const std::filesystem::path& path, int threads, Acceleration* acceleration, Network network);
+    bool accelerated() const;
+    std::vector<TensorResult> run(std::vector<float>& values, const std::vector<std::int64_t>& shape);
+private:
+    OnnxModel& cpu();
+    std::filesystem::path path_;
+    int threads_;
+    Acceleration* acceleration_;
+    Network network_;
+    std::unique_ptr<OnnxModel> cpu_;
 };
 
 } // namespace jamtaster::native

@@ -104,6 +104,7 @@ int main(int argc, char** argv)
         options.modelsRoot = models;
         options.name = "Pipeline Boundary";
         options.threads = 1;
+        options.inference.directML = false;
         options.seed = 1234;
         options.requestedBpm = 120.0;
         options.requestedMeter = 4;
@@ -162,6 +163,8 @@ int main(int argc, char** argv)
         const Json manifest = Json::parse(readText(sourceRoot / "manifest.json"));
         require(stemsReport.get("cached").boolValue() &&
                 analysisReport.get("format").stringValue() == kAnalysisFormat &&
+                analysisReport.get("inference").get("reason").stringValue() == "CPU requested" &&
+                analysisReport.get("configuration").get("device").stringValue() == "cpu" &&
                 complete.get("status").stringValue() == "complete" &&
                 complete.get("percent").integerValue() == 100 &&
                 manifest.get("format").stringValue() == "jamtaster-manifest-v1" &&

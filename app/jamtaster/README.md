@@ -20,7 +20,36 @@ entries are checked before extraction, and all weights verify before installatio
 Manual installation can extract the pinned ZIP into `components/jamtaster/`.
 Ordinary compiles and release packaging generate the same root `models.json`.
 Analysis does not use Python, pip, PyTorch or CUDA.
-Inference is CPU-only and uses the machine's available hardware threads.
+Windows automatically tries DirectML using the system ONNX Runtime C API
+(version 17 or later). The bundled ONNX Runtime remains the CPU path on every
+platform. No GPU-specific toolkit is required. An unavailable provider, model
+load failure, failed Demucs probe or failed inference selects CPU execution.
+Existing cached results are reused unless the request forces a fresh analysis.
+
+## Windows inference
+
+The worker accepts optional `options.directml` (default true) and
+`options.adapter` (DXGI index, default -1 for the hardware adapter with the
+most dedicated video memory). Set `directml` to false for a CPU comparison.
+The worker result and `analysis.json` include an `inference` object with the
+selected adapter, runtime, loader thread count, model calls, timings and fallback
+reasons. DirectML times include output validation. CPU stages and postprocessing
+are included in the existing pipeline timings.
+
+With at least 6 GiB of dedicated GPU memory and 6 GiB of available system RAM,
+two loader threads prepare sessions in the background. Other adapters load on
+demand. Each Demucs session runs a deterministic probe before its first audio
+segment. Its four time-domain RMS values must match the CPU references within
+2%. Regenerate those references in `Acceleration.cpp` if the checkpoints change.
+The converted graphs use paired channel slices at the 48 gated linear units.
+This avoids an observed DirectML fusion error that reused the second split for
+both operands. The CPU and GPU use the same weights.
+
+Beat This uses fixed 1,500-frame windows on DirectML and CPU for shorter
+windows. Basic Pitch uses batches of eight windows and discards padding.
+ADTOF uses the optional `adtof_cnn.onnx` GPU partition and `adtof_rnn.onnx`
+CPU partition. The original `adtof.onnx` handles CPU fallback. Both threshold
+passes reuse the same activations. The checkpoint converter emits all three.
 
 ## Runtime boundary
 
@@ -77,16 +106,16 @@ not use a separate song-form model. Sections use neutral names such as
 
 Model and source licensing details are in `MODEL_NOTICES.md`. The ADTOF weight
 redistribution terms still require resolution before publishing a release; its
-local artifact remains ignored until that decision is made.
+two derivative partitions carry the same restriction.
 
 ## Validation
 
 The normal Jam2 build compiles the worker and stages it with the application.
-On Windows, follow the repository build rule and then run:
-
-```powershell
-ctest --test-dir build --output-on-failure
-```
+Use the Release build and the JamTaster model, Demucs, pipeline and worker
+protocol CTests. On a Windows DirectML test machine set
+`JAM2_TEST_DIRECTML=1` for the model and Demucs tests to require successful
+GPU execution and compare against CPU. Default tests also cover CPU-only
+execution, missing adapters, the numerical guard and ADTOF partition parity.
 
 Release validation should also submit a protocol-1 request to the staged worker
 and verify that every `asset_path` in the generated JamJar names an existing,

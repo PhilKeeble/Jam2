@@ -412,6 +412,7 @@ else()
 endif()
 
 set(JAMTASTER_SOURCES
+    jamtaster/Acceleration.cpp
     jamtaster/Adtof.cpp
     jamtaster/BasicPitch.cpp
     jamtaster/BeatThis.cpp
@@ -442,6 +443,9 @@ target_include_directories(jamtaster_core SYSTEM PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../libs/third_party/eigen")
 target_compile_definitions(jamtaster_core PUBLIC JAMTASTER_NATIVE_HAS_DEMUCS=1)
 target_link_libraries(jamtaster_core PUBLIC jamtaster_onnxruntime)
+if(WIN32)
+    target_link_libraries(jamtaster_core PRIVATE dxgi)
+endif()
 
 add_executable(jamtaster_worker jamtaster/WorkerMain.cpp)
 set_target_properties(jamtaster_worker PROPERTIES OUTPUT_NAME "jamtaster-worker")
@@ -464,6 +468,10 @@ else()
 endif()
 
 set(JAMTASTER_MODEL_FILES
+    adtof_cnn.onnx
+    adtof_cnn.onnx.json
+    adtof_rnn.onnx
+    adtof_rnn.onnx.json
     adtof.onnx
     adtof.onnx.json
     basic_pitch.onnx

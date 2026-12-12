@@ -41,6 +41,7 @@ void RunONNXInference(
     struct demucsonnx::demucs_model &model,
     struct demucsonnx::demucs_segment_buffers &buffers
 ) {
+    if (model.accelerated && model.accelerated(buffers)) return;
     // Run the model
     model.sess->Run(
         Ort::RunOptions{nullptr},

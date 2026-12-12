@@ -1,6 +1,7 @@
 #include "DemucsAdapter.hpp"
 
 #include "Dsp.hpp"
+#include "Acceleration.hpp"
 #include "demucs.hpp"
 
 #include <Eigen/Dense>
@@ -49,7 +50,7 @@ DemucsResult runDemucsEnsemble(
     const std::filesystem::path& outputDirectory,
     int threads,
     std::uint32_t shiftSeed,
-    Progress progress)
+    Progress progress, Acceleration* acceleration)
 {
     if (models.empty()) throw std::runtime_error("at least one Demucs ONNX model is required");
     DemucsResult result;
@@ -67,14 +68,35 @@ DemucsResult runDemucsEnsemble(
     int sourceCount = 0;
     for (std::size_t member = 0; member < models.size(); ++member) {
         demucsonnx::demucs_model model;
-        Ort::SessionOptions options;
-        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
-        options.SetInterOpNumThreads(1);
-        if (threads > 0) options.SetIntraOpNumThreads(threads);
-        if (!demucsonnx::load_model(models[member], model, options)) {
-            throw std::runtime_error("Demucs ONNX graph has incompatible outputs: " +
-                models[member].string());
+        const auto network = static_cast<Network>(member);
+        auto loadCpu = [&] {
+            if (model.sess) return;
+            Ort::SessionOptions options;
+            options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+            options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+            options.SetInterOpNumThreads(1);
+            if (threads > 0) options.SetIntraOpNumThreads(threads);
+            if (!demucsonnx::load_model(models[member], model, options) || model.nb_sources != 4)
+                throw std::runtime_error("Demucs ONNX graph has incompatible outputs: " + models[member].string());
+        };
+        const bool accelerated = acceleration && models.size() == 4 && acceleration->available(network);
+        if (accelerated) {
+            model.nb_sources = 4;
+            model.accelerated = [&](demucsonnx::demucs_segment_buffers& b) {
+                if (model.sess) return false;
+                auto view = [](Ort::Value& value, const std::vector<int64_t>& shape) {
+                    return FloatTensor{{value.GetTensorMutableData<float>(),
+                        value.GetTensorTypeAndShapeInfo().GetElementCount()}, shape};
+                };
+                if (acceleration->run(network,
+                    {view(b.input_tensors[0], b.xt_onnx_in_shape), view(b.input_tensors[1], b.x_onnx_in_shape)},
+                    {view(b.output_tensors[0], b.x_onnx_out_shape), view(b.output_tensors[1], b.xt_onnx_out_shape)}))
+                    return true;
+                loadCpu();
+                return false;
+            };
+        } else {
+            loadCpu();
         }
         int shiftOffset = 0;
         auto memberOutput = demucsonnx::demucs_inference(
@@ -85,6 +107,7 @@ DemucsResult runDemucsEnsemble(
                         static_cast<float>(models.size()), message);
                 }
             }, shiftSeed + static_cast<std::uint32_t>(member), shiftOffset);
+        if (accelerated) acceleration->release(network);
         result.shiftOffsets.push_back(shiftOffset);
         if (member == 0) {
             accumulated = memberOutput;

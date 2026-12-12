@@ -24,6 +24,8 @@ in the 3 pooper jam, jacks wifi network caused me and james to have higher laten
 
 MNaybe make like an initial setup guide thing
 
+Look into improving the models for accuracy around beats / sections / signature changes etc 
+
 ## Bugs Global
 
 robbie recorded bars 5 but i heard bar 1, only of first - fixed

@@ -131,6 +131,12 @@ void requireFiles(const std::vector<std::filesystem::path>& files)
     }
 }
 
+jamtaster::native::InferenceOptions inferenceOptions(const Json& request)
+{
+    const auto& options = request.get("options");
+    return {options.get("directml").boolValue(true), options.get("adapter").integerValue(-1)};
+}
+
 int threadCount(const Json& request)
 {
     const int requested = request.get("options").get("threads").integerValue(
@@ -197,7 +203,9 @@ Json detectTempo(
     requireFiles({model});
     emitProgress(5, "tempo", "Detecting tempo and downbeats");
     const auto audio = jamtaster::native::readWav(input);
-    jamtaster::native::BeatThis analyzer(model, threadCount(request));
+    jamtaster::native::Acceleration acceleration(models, jamtaster::native::Workload::Tempo,
+        0, inferenceOptions(request));
+    jamtaster::native::BeatThis analyzer(model, threadCount(request), &acceleration);
     const auto analysis = analyzer.analyze(audio);
     const std::vector<double> beats(analysis.beats.begin(), analysis.beats.end());
     const std::vector<double> downbeats(analysis.downbeats.begin(), analysis.downbeats.end());
@@ -208,6 +216,8 @@ Json detectTempo(
     result["action"] = "detect_bpm";
     result["input_path"] = absolutePath(input).generic_string();
     result["source_sha256"] = sourceHash;
+    result["device"] = acceleration.device();
+    result["inference"] = acceleration.diagnostics();
     result["bpm"] = bpm;
     result["project_bpm"] = std::round(bpm);
     result["beats_per_bar"] = jamtaster::native::inferMeter(beats, downbeats);
@@ -252,20 +262,23 @@ Json splitStems(
     requireFiles(demucs);
     const auto audio = jamtaster::native::readWav(input);
     emitProgress(1, "separation", "Splitting drums, bass, vocals and other");
+    jamtaster::native::Acceleration acceleration(models, jamtaster::native::Workload::Separation,
+        0, inferenceOptions(request));
     const auto separated = jamtaster::native::runDemucsEnsemble(
         audio, demucs, stemsRoot, threadCount(request), 0,
         [](float progress, const std::string& message) {
             emitProgress(
                 std::clamp(static_cast<int>(progress * 95.0F), 1, 95),
                 "separation", message);
-        });
+        }, &acceleration);
 
     Json result = Json::object();
     result["format"] = "jamtaster-stems-v1";
     result["action"] = "split_stems";
     result["input_path"] = absolutePath(input).generic_string();
     result["source_sha256"] = sourceHash;
-    result["device"] = "cpu";
+    result["device"] = acceleration.device();
+    result["inference"] = acceleration.diagnostics();
     for (const auto& [name, path] : stems) result["stems"][name] = absolutePath(path).generic_string();
     result["elapsed_seconds"] = elapsed(started);
     writeText(resultPath, result.dump(2));
@@ -309,6 +322,7 @@ Json analyzeAll(
     pipeline.modelsRoot = models;
     pipeline.name = request.get("display_name").stringValue(input.stem().string());
     pipeline.threads = threadCount(request);
+    pipeline.inference = inferenceOptions(request);
     pipeline.seed = options.get("seed").integerValue(0);
     pipeline.drumDivision = options.get("drum_division").integerValue(4);
     pipeline.minimumBassMidi = options.get("bass_min_midi").integerValue(28);
@@ -338,6 +352,7 @@ Json analyzeAll(
     result["action"] = action;
     result["input_path"] = absolutePath(input).generic_string();
     result["project_root"] = absolutePath(projectRoot).generic_string();
+    if (!output.cached) result["inference"] = output.inference;
     result["converted_song"] = absolutePath(output.songRoot).generic_string();
     return result;
 }

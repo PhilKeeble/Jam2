@@ -238,6 +238,7 @@ int main(int argc, char** argv)
 
         QJsonObject tempoRequest = base;
         tempoRequest.insert(QStringLiteral("action"), QStringLiteral("detect_bpm"));
+        tempoRequest.insert(QStringLiteral("options"), QJsonObject{{QStringLiteral("adapter"), 99999}});
         const WorkerRun tempo = runWorker(worker,
             writeRequest(root, QStringLiteral("tempo"), tempoRequest), root);
         const QJsonObject tempoResult = finalEvent(tempo, QStringLiteral("result"))
@@ -245,6 +246,8 @@ int main(int argc, char** argv)
         require(tempo.exitCode == 0 && tempoResult.value(QStringLiteral("format")).toString() ==
                     QStringLiteral("jamtaster-tempo-v1") &&
                 tempoResult.value(QStringLiteral("bpm")).toDouble() > 20.0 &&
+                tempoResult.value(QStringLiteral("device")).toString() == QStringLiteral("cpu") &&
+                !tempoResult.value(QStringLiteral("inference")).toObject().value(QStringLiteral("reason")).toString().isEmpty() &&
                 hasProgress(tempo, QStringLiteral("tempo"), 5) &&
                 hasProgress(tempo, QStringLiteral("tempo"), 100),
             "worker performs real staged tempo inference and emits both checkpoints");
@@ -274,6 +277,7 @@ int main(int argc, char** argv)
         analysisRequest.insert(QStringLiteral("display_name"), QStringLiteral("Worker Boundary"));
         analysisRequest.insert(QStringLiteral("options"), QJsonObject{
             {QStringLiteral("threads"), 1},
+            {QStringLiteral("directml"), false},
             {QStringLiteral("reuse_stems"), true},
             {QStringLiteral("no_time_stretch"), true},
             {QStringLiteral("bpm"), 120.0},

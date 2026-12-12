@@ -114,4 +114,82 @@ std::vector<TensorDescription> OnnxModel::describe(Ort::Session& session, bool i
     return result;
 }
 
+AnalysisModel::AnalysisModel(const std::filesystem::path& path, int threads,
+    Acceleration* acceleration, Network network)
+    : path_(path), threads_(threads), acceleration_(acceleration), network_(network)
+{
+    if (!std::filesystem::is_regular_file(path))
+        throw std::runtime_error("ONNX model is missing: " + path.string());
+    if (!accelerated()) cpu();
+}
+
+bool AnalysisModel::accelerated() const
+{
+    return acceleration_ && acceleration_->available(network_);
+}
+
+OnnxModel& AnalysisModel::cpu()
+{
+    if (!cpu_) {
+        cpu_ = std::make_unique<OnnxModel>(path_, threads_);
+        if (network_ == Network::Beat && cpu_->outputs().size() != 2)
+            throw std::runtime_error("Beat This graph must expose beat and downbeat outputs");
+    }
+    return *cpu_;
+}
+
+std::vector<TensorResult> AnalysisModel::run(std::vector<float>& values,
+    const std::vector<std::int64_t>& shape)
+{
+    if (elementCount(shape) != values.size()) throw std::runtime_error("Incorrect input size");
+    if (!accelerated()) return cpu().run(values, shape);
+    auto tensor = [](const char* name, std::vector<int64_t> dimensions) {
+        return TensorResult{name, dimensions, std::vector<float>(elementCount(dimensions))};
+    };
+    auto view = [](TensorResult& r) { return FloatTensor{r.values, r.shape}; };
+    const FloatTensor input{values, shape};
+    std::vector<TensorResult> result;
+    switch (network_) {
+    case Network::Beat:
+        // A shorter final window must retain its original attention context.
+        if (shape.at(1) != 1500) {
+            acceleration_->fallback(network_, "Short beat window");
+            break;
+        }
+        result.push_back(tensor("beat", {1,1500}));
+        result.push_back(tensor("downbeat", {1,1500}));
+        if (acceleration_->run(network_, {input}, {view(result[0]), view(result[1])})) return result;
+        break;
+    case Network::Chord:
+        result.push_back(tensor("chord_logits", {1,108,170}));
+        if (acceleration_->run(network_, {input}, {view(result[0])})) return result;
+        break;
+    case Network::Pitch:
+        result.push_back(tensor("StatefulPartitionedCall:2", {8,172,88}));
+        result.push_back(tensor("StatefulPartitionedCall:1", {8,172,88}));
+        result.push_back(tensor("StatefulPartitionedCall:0", {8,172,264}));
+        if (acceleration_->run(network_, {input}, {view(result[0]), view(result[1]), view(result[2])}))
+            return result;
+        // Let the caller retry this batch one window at a time.
+        return {};
+    case Network::DrumFeatures: {
+        auto features = tensor("/Reshape_output_0", {1,shape.at(1),640});
+        if (acceleration_->run(network_, {input}, {view(features)})) {
+            try {
+                OnnxModel recurrent(path_.parent_path() / "adtof_rnn.onnx",
+                    threads_ > 0 ? std::min(threads_, 4) : 4);
+                auto probabilities = recurrent.run(features.values, features.shape);
+                if (probabilities.size() == 1 && probabilities[0].values.size() == size_t(shape.at(1)) * 5 &&
+                    std::all_of(probabilities[0].values.begin(), probabilities[0].values.end(),
+                        [](float x) { return x >= 0 && x <= 1; })) return probabilities;
+                throw std::runtime_error("Invalid drum probabilities");
+            } catch (const std::exception& e) { acceleration_->fallback(network_, e.what()); }
+        }
+        break;
+    }
+    default: throw std::logic_error("Unexpected analysis network");
+    }
+    return cpu().run(values, shape);
+}
+
 } // namespace jamtaster::native

@@ -16,7 +16,10 @@ namespace demucsonnx
 {
 using ProgressCallback = std::function<void(float, const std::string &)>;
 
+struct demucs_segment_buffers;
 struct demucs_model {
+    // JamTaster optional execution provider. Returning false selects the CPU session.
+    std::function<bool(demucs_segment_buffers&)> accelerated;
     std::unique_ptr<Ort::Session> sess;
     int nb_sources = 0;
     Ort::Env env{ORT_LOGGING_LEVEL_ERROR, "jamtaster_demucs"};

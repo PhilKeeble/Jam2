@@ -8,6 +8,8 @@
 
 namespace jamtaster::native {
 
+class Acceleration;
+
 struct PitchNote {
     double start = 0.0;
     double end = 0.0;
@@ -26,7 +28,7 @@ struct PitchAnalysis {
 
 class BasicPitch {
 public:
-    BasicPitch(const std::filesystem::path& modelPath, int threads);
+    BasicPitch(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration = nullptr);
     ~BasicPitch();
     [[nodiscard]] PitchAnalysis analyze(
         const AudioBuffer& audio, int minimumMidi = 28, int maximumMidi = 64);

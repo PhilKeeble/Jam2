@@ -10,6 +10,8 @@
 
 namespace jamtaster::native {
 
+class Acceleration;
+
 struct DemucsResult {
     std::vector<std::filesystem::path> stems;
     double preprocessingSeconds = 0.0;
@@ -27,6 +29,6 @@ DemucsResult runDemucsEnsemble(
     const std::filesystem::path& outputDirectory,
     int threads,
     std::uint32_t shiftSeed,
-    Progress progress);
+    Progress progress, Acceleration* acceleration = nullptr);
 
 } // namespace jamtaster::native

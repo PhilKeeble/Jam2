@@ -1,4 +1,6 @@
 #include "Adtof.hpp"
+#include "Dsp.hpp"
+#include <cstdlib>
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
 #include "ChordMini.hpp"
@@ -64,6 +66,83 @@ jamtaster::native::AudioBuffer syntheticMusic(
         }
     }
     return audio;
+}
+
+void testProviders(const std::filesystem::path& models)
+{
+    using namespace jamtaster::native;
+    Acceleration disabled(models, Workload::Analysis, 201, {false, -1});
+    require(!disabled.available(Network::Drums) &&
+        disabled.diagnostics().get("reason").stringValue() == "CPU requested",
+        "explicit CPU execution bypasses DirectML");
+    Acceleration missing(models, Workload::Analysis, 201, {true, 99999});
+    require(!missing.available(Network::Pitch) && !missing.diagnostics().get("reason").stringValue().empty(),
+        "missing adapter gives a CPU fallback reason");
+    const auto music = syntheticMusic(44100, 2.0);
+    Adtof reference(models / "adtof.onnx", 1, &disabled);
+    const auto full = reference.analyze(music);
+    Adtof fallback(models / "adtof.onnx", 1, &missing);
+    const auto recovered = fallback.analyze(music);
+    require(recovered.probabilities == full.probabilities, "adapter failure preserves CPU inference");
+    const std::array<float,5> thresholds{.036F,.048F,.036F,.015F,.06F};
+    const auto reused = Adtof::detect(full.probabilities, thresholds);
+    const auto repeated = reference.analyze(music, thresholds);
+    require(!reused.empty() && reused.size() == repeated.hits.size() &&
+        std::equal(reused.begin(), reused.end(), repeated.hits.begin(), [](const auto& a, const auto& b) {
+            return a.midi == b.midi && a.time == b.time && a.confidence == b.confidence;
+        }), "reusing frame probabilities preserves candidate hits");
+    requireThrows([&]{ (void)Adtof::detect({1.0F}, thresholds); }, "invalid frame width rejected");
+
+    // Verify the shipped partition boundary even on CPU-only builders.
+    OnnxModel cnn(models / "adtof_cnn.onnx", 1), rnn(models / "adtof_rnn.onnx", 1);
+    auto bank = adtofLogFilterbank(music.mono());
+    auto features = cnn.run(bank.values, {1,201,84,1});
+    require(features.size() == 1 && features[0].shape == std::vector<int64_t>{1,201,640},
+        "convolution graph exposes the expected feature layout");
+    const auto split = rnn.run(features[0].values, features[0].shape);
+    auto parity = [&](const auto& values) {
+        require(values.size() == full.probabilities.size() &&
+            std::equal(values.begin(), values.end(), full.probabilities.begin(),
+                [](float a, float b){ return std::abs(a-b) < 1e-4F; }),
+            "partitioned drum probabilities match the original graph");
+    };
+    parity(split.at(0).values);
+    std::vector<float> time(2751840);
+    const float expected[]{.06666325F, .01973724F, .22633661F, .00841126F};
+    for (size_t i=0; i<4; ++i) std::fill_n(time.data()+i*687960, 687960, expected[i]);
+    require(Acceleration::validProbe(Network::Drums, time), "known response accepted");
+    time[0] = 12353.F;
+    require(!Acceleration::validProbe(Network::Drums, time), "finite corrupt output rejected");
+    time[0] = std::numeric_limits<float>::quiet_NaN();
+    require(!Acceleration::validProbe(Network::Drums, time), "non-finite output rejected");
+
+#ifdef _WIN32
+    char enabled[2]{};
+    size_t length = 0;
+    if (getenv_s(&length, enabled, sizeof enabled, "JAM2_TEST_DIRECTML") || enabled[0] != '1') return;
+    Acceleration gpu(models, Workload::AnalysisWithStems, 201);
+    Adtof hybrid(models / "adtof.onnx", 1, &gpu);
+    parity(hybrid.analyze(music).probabilities);
+    BasicPitch batch(models / "basic_pitch.onnx", 1, &gpu);
+    BasicPitch single(models / "basic_pitch.onnx", 1);
+    const auto actual = batch.analyze(music, 40, 80);
+    const auto wanted = single.analyze(music, 40, 80);
+    require(actual.activationFrames == wanted.activationFrames && actual.notes.size() == wanted.notes.size(),
+        "partial pitch batch preserves the valid windows");
+    const auto longMusic = syntheticMusic(22050, 31.0);
+    BeatThis beat(models / "beat_this.onnx", 2, &gpu);
+    BeatThis cpuBeat(models / "beat_this.onnx", 2);
+    require(beat.analyze(longMusic).beats == cpuBeat.analyze(longMusic).beats,
+        "fixed beat frames preserve beat locations");
+    ChordMini chord(models / "chordmini_btc.onnx", 1, &gpu);
+    require(!chord.analyze(music).chords.empty(), "accelerated chord prediction");
+    for (auto n : {Network::Beat, Network::Chord, Network::Pitch, Network::DrumFeatures})
+        require(std::string(gpu.device(n)) == "directml", gpu.diagnostics().dump());
+    require(!gpu.run(Network::Pitch, {}, {}) && !gpu.available(Network::Pitch),
+        "failed GPU run retires the session");
+    require(batch.analyze(music, 40, 80).notes.size() == wanted.notes.size(),
+        "CPU resumes after GPU execution failure");
+#endif
 }
 
 void testRawOnnxBoundary(const std::filesystem::path& models)
@@ -219,6 +298,7 @@ int main(int argc, char** argv)
         }
         const std::filesystem::path models = argv[1];
         testRawOnnxBoundary(models);
+        testProviders(models);
         testBeatThis(models);
         testBasicPitch(models);
         testAdtof(models);

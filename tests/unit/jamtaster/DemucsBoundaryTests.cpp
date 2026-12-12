@@ -1,4 +1,6 @@
 #include "DemucsAdapter.hpp"
+#include "Acceleration.hpp"
+#include <cstdlib>
 #include "Wav.hpp"
 
 #include <algorithm>
@@ -128,6 +130,26 @@ int main(int argc, char** argv)
         require(std::isfinite(correlation) && correlation > 0.5,
             "the sum of separated stems remains correlated with the source mixture");
 
+#ifdef _WIN32
+        char enabled[2]{};
+        size_t length = 0;
+        if (!getenv_s(&length, enabled, sizeof enabled, "JAM2_TEST_DIRECTML") && enabled[0] == '1') {
+            using namespace jamtaster::native;
+            Acceleration gpu(modelsRoot, Workload::Separation, 0);
+            const auto accelerated = runDemucsEnsemble(
+                source, models, output / "gpu", 1, 0x12345678U, {}, &gpu);
+            for (size_t i = 0; i < 4; ++i) {
+                require(std::string(gpu.device(static_cast<Network>(i))) == "directml",
+                    gpu.diagnostics().dump());
+                const auto a = readWav(result.stems[i]);
+                const auto b = readWav(accelerated.stems[i]);
+                require(a.frames() == b.frames() &&
+                    std::equal(a.samples.begin(), a.samples.end(), b.samples.begin(),
+                        [](float cpu, float dml){ return std::abs(cpu - dml) < .002F; }),
+                    "DirectML preserves the CPU stem within 0.002 full scale");
+            }
+        }
+#endif
         std::filesystem::remove_all(output, ignored);
         std::cout << "JamTaster four-member Demucs boundary tests passed\n";
         return 0;

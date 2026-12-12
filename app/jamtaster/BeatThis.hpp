@@ -20,12 +20,12 @@ struct BeatAnalysis {
 
 class BeatThis {
 public:
-    BeatThis(const std::filesystem::path& modelPath, int threads);
+    BeatThis(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration = nullptr);
     BeatAnalysis analyze(const AudioBuffer& audio);
 
 private:
     static std::vector<float> peakTimes(const std::vector<float>& logits);
-    OnnxModel model_;
+    AnalysisModel model_;
 };
 
 } // namespace jamtaster::native

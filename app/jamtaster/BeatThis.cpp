@@ -74,12 +74,9 @@ std::vector<double> deduplicate(const std::vector<int>& peaks)
 
 } // namespace
 
-BeatThis::BeatThis(const std::filesystem::path& modelPath, int threads)
-    : model_(modelPath, threads)
+BeatThis::BeatThis(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration)
+    : model_(modelPath, threads, acceleration, Network::Beat)
 {
-    if (model_.outputs().size() != 2) {
-        throw std::runtime_error("Beat This graph must expose beat and downbeat outputs");
-    }
 }
 
 BeatAnalysis BeatThis::analyze(const AudioBuffer& audio)

@@ -59,12 +59,13 @@ double frameTime(std::size_t frame)
 
 class BasicPitch::Impl {
 public:
-    Impl(const std::filesystem::path& path, int threads) : model(path, threads) {}
-    OnnxModel model;
+    Impl(const std::filesystem::path& path, int threads, Acceleration* acceleration)
+        : model(path, threads, acceleration, Network::Pitch) {}
+    AnalysisModel model;
 };
 
-BasicPitch::BasicPitch(const std::filesystem::path& modelPath, int threads)
-    : impl_(std::make_unique<Impl>(modelPath, threads))
+BasicPitch::BasicPitch(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration)
+    : impl_(std::make_unique<Impl>(modelPath, threads, acceleration))
 {
 }
 
@@ -88,24 +89,34 @@ PitchAnalysis BasicPitch::analyze(
     std::vector<float> notes;
     std::vector<float> onsets;
     stage = Clock::now();
-    for (std::size_t start = 0; start < padded.size(); start += kHopSamples) {
-        std::vector<float> window(kWindowSamples, 0.0F);
-        const auto available = std::min(kWindowSamples, padded.size() - start);
-        std::copy_n(padded.begin() + static_cast<std::ptrdiff_t>(start), available, window.begin());
-        const auto outputs = impl_->model.run(window, {1, static_cast<std::int64_t>(kWindowSamples), 1});
+    for (std::size_t start = 0; start < padded.size();) {
+        const std::size_t batch = impl_->model.accelerated() ? 8 : 1;
+        std::vector<float> window(kWindowSamples * batch, 0.0F);
+        std::size_t count = 0;
+        for (; count < batch && start + count * kHopSamples < padded.size(); ++count) {
+            const auto offset = start + count * kHopSamples;
+            std::copy_n(padded.data() + offset, std::min(kWindowSamples, padded.size() - offset),
+                window.data() + count * kWindowSamples);
+        }
+        // Replicate the last real window for the fixed-size GPU batch.
+        for (auto i = count; i < batch; ++i)
+            std::copy_n(window.data() + (count - 1) * kWindowSamples, kWindowSamples,
+                window.data() + i * kWindowSamples);
+        const auto outputs = impl_->model.run(window,
+            {static_cast<int64_t>(batch), static_cast<int64_t>(kWindowSamples), 1});
+        if (outputs.empty() && batch > 1 && !impl_->model.accelerated()) continue;
         const auto& noteOutput = named(outputs, "StatefulPartitionedCall:1");
         const auto& onsetOutput = named(outputs, "StatefulPartitionedCall:2");
-        if (noteOutput.values.size() != kOutputFrames * 88 ||
-            onsetOutput.values.size() != kOutputFrames * 88) {
+        if (noteOutput.values.size() != batch * kOutputFrames * 88 ||
+            onsetOutput.values.size() != batch * kOutputFrames * 88)
             throw std::runtime_error("Basic Pitch output shape changed");
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto first = (i * kOutputFrames + kCropFrames) * 88;
+            const auto last = ((i + 1) * kOutputFrames - kCropFrames) * 88;
+            notes.insert(notes.end(), noteOutput.values.data() + first, noteOutput.values.data() + last);
+            onsets.insert(onsets.end(), onsetOutput.values.data() + first, onsetOutput.values.data() + last);
         }
-        for (std::size_t frame = kCropFrames; frame < kOutputFrames - kCropFrames; ++frame) {
-            const auto offset = frame * 88;
-            notes.insert(notes.end(), noteOutput.values.begin() + static_cast<std::ptrdiff_t>(offset),
-                noteOutput.values.begin() + static_cast<std::ptrdiff_t>(offset + 88));
-            onsets.insert(onsets.end(), onsetOutput.values.begin() + static_cast<std::ptrdiff_t>(offset),
-                onsetOutput.values.begin() + static_cast<std::ptrdiff_t>(offset + 88));
-        }
+        start += count * kHopSamples;
     }
     result.inferenceSeconds = elapsed(stage);
     const std::size_t wantedFrames = originalSamples * kFramesPerSecond / kSampleRate;

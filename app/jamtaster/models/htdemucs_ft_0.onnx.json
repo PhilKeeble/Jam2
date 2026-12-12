@@ -1,8 +1,8 @@
 {
   "format": "jamtaster-native-export-v1",
   "model": "htdemucs_ft_0.onnx",
-  "bytes": 174263466,
-  "sha256": "7d1a12d364d72ed18b01c0ee5747548fa2d94bc77fff3cc0931c1397b6dd4479",
+  "bytes": 174265254,
+  "sha256": "8fb4b29a0a8867dcd84d7725a25d24a0893b45289fd3223f7fdf26d5c6cb1a65",
   "source": {
     "checkpoint": "f7e0c4bc-ba3fe64a.th",
     "sha256": "ba3fe64ae8ef66ac9a4857222ce48efbdc5eb3ad375cb79dd13debee5aaa4066",
@@ -14,5 +14,6 @@
     "status": "validated-native-audio-parity",
     "reference": "app/jamtaster/README.md"
   },
-  "created_at": 1786473650.2456737
+  "created_at": 1786473650.2456737,
+  "graph_transform": "Replace 48 channel-axis Split gates with paired Slice nodes at the inferred channel midpoint."
 }

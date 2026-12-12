@@ -78,12 +78,13 @@ void gaussianSmooth(std::vector<float>& logits)
 
 class ChordMini::Impl {
 public:
-    Impl(const std::filesystem::path& path, int threads) : model(path, threads) {}
-    OnnxModel model;
+    Impl(const std::filesystem::path& path, int threads, Acceleration* acceleration)
+        : model(path, threads, acceleration, Network::Chord) {}
+    AnalysisModel model;
 };
 
-ChordMini::ChordMini(const std::filesystem::path& modelPath, int threads)
-    : impl_(std::make_unique<Impl>(modelPath, threads))
+ChordMini::ChordMini(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration)
+    : impl_(std::make_unique<Impl>(modelPath, threads, acceleration))
 {
 }
 

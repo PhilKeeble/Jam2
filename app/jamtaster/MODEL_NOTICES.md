@@ -16,6 +16,11 @@ runtime or release package.
 | ptnghia-j/ChordMini | pinned converted checkpoint | MIT repository | Chord model |
 | ADTOF-pytorch / original ADTOF | pinned converted checkpoint | Redistribution unresolved; original material is CC BY-NC-SA 4.0 | Drum transcription model |
 
+The two ADTOF partitions are derived from the same checkpoint as the complete
+model. The four HTDemucs graphs use equivalent channel slices in place of split
+operators. The native Demucs adapter supports optional external tensor execution
+with CPU retry. The Windows DirectML path uses system libraries.
+
 Project sources:
 
 - <https://github.com/microsoft/onnxruntime>
