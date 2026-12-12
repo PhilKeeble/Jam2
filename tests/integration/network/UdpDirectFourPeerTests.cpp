@@ -196,7 +196,7 @@ int main(int argc,char** argv)
         };
         sendAudio(); until([&] { return audioPaths.size()==12; },"not all twelve native audio paths delivered");
         if (codec) {
-            runWebcamCodecMesh(peers,{id(0),id(1),id(2),id(3)},pump,sendAudio,[&] {
+            runWebcamCodecMesh(network,peers,{id(0),id(1),id(2),id(3)},pump,sendAudio,[&] {
                 for (int i=0;i<4;++i) for (int j=0;j<4;++j) if (i!=j)
                     require(receivedAudio[i][j]==sentAudio[i],"native H264 camera load lost an audio packet on one of twelve mesh paths");
             });

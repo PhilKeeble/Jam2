@@ -53,7 +53,11 @@ before fallback. Windows software encoding adjusts the minimum QP based on the
 measured overshoot, up to QP 51, and remembers the result per quality. VideoToolbox
 uses a 100 ms data-rate limit. Compatible NV12 camera frames bypass the RGB
 conversion. Resizing and other input formats use the conversion path. Decoders
-return NV12 frames to Qt MultimediaWidgets for display.
+return NV12 frames to Qt MultimediaWidgets for display. On Windows the encoder
+writes directly into Media Foundation input memory. With Qt 6.8 or later the
+display frame owns the decoder readback, including its padded row layout. This
+avoids an extra CPU copy of each frame while leaving the GPU surface available
+to the decoder. Earlier Qt versions use a separate display buffer.
 
 An encoder and three lower-priority decoder workers run independently of display
 updates. Each remote stream stays on one decoder worker. Larger groups share
@@ -95,8 +99,9 @@ three seconds. Lost dependent H.264 frames request a fresh keyframe rather than
 retransmitting obsolete pictures. Keyframe requests are limited to one per edge
 per 500 ms. A decoder failure requests a keyframe only from that peer.
 A replacement keyframe clears pending recovery. Decoders keep their session
-across ordinary keyframes. The encoder requests a keyframe every 30 frames and
-when capture resumes after a three-second gap.
+across ordinary keyframes. Periodic keyframes are requested every 60 frames at
+1080p and every 30 frames at 480p and 720p. A refresh request or a return from
+a three-second capture gap forces the next picture independently of that schedule.
 
 ## Transport and measurements
 
@@ -118,7 +123,11 @@ decoding flags, fallback messages, native NV12 input, mean input preparation
 time, mean and maximum encode/decode times, decoder worker count, decode queue
 drops, encoded queue capacity, bitrate limits and fallback thresholds. FPS uses
 one-second measurement windows; maximum processing times and drop counters are
-cumulative for the controller lifetime. `udp_multiplex` exposes video
+cumulative for the controller lifetime. Each peer also has local maxima for
+completed-frame arrival gaps, decoder output gaps and time waiting for decoding.
+The counts of decoded pictures more than 50 ms apart include a separate count
+of gaps that ended on a keyframe. These measurements precede presentation and
+cover frames even when the GUI reads only the latest picture. `udp_multiplex` exposes video
 ingress depth, drops/capacity and the scoped Windows 1 ms timer-resolution request.
 
 Qt Multimedia owns capture and device notifications. Windows uses the native Qt
@@ -137,10 +146,46 @@ receive modes, injected video loss/reordering, real native H.264 encode/decode o
 all twelve directed paths with detailed moving images, an 800 ms pause in
 display polling, ordered H.264 burst/overflow recovery, public `release/jam2.exe` controls, preview/draft state
 and preference persistence. The mesh test measures first-picture delay separately
-from playback gaps and reports steady FPS after one second. A separate 1080p
+from playback gaps and reports steady FPS after one second. Its second 1080p
+phase simulates a shared 12 Mbps video uplink per sender with 18-26 ms transit
+delay and one dropped dependent-frame fragment per sender. Counts use every
+decoded picture. The p99 samples are maxima between display polls per stream. A separate 1080p
 NV12 test measures one encoder and three decoders in automatic and software modes, including
 process CPU seconds per wall second, excluding display and network costs.
 Physical camera unplug/replug and macOS validation
 still require their respective hardware/platform runs.
+
+## Windows 1080p comparison
+
+These Release measurements used synthetic input on one Windows PC with an RTX
+4090. Results depend on driver, camera content and system load. Each row below
+is the median of three runs with a one-second warm-up and three seconds of
+measurement at 30 fps. The isolated test fed one encoder and three decoders.
+Both builds requested the same 1 ms timer resolution as the live sender and
+used the original 30-frame keyframe interval. CPU is process CPU time divided
+by elapsed time, in logical cores.
+
+| Codec mode | Buffer path | Encode mean (ms) | Decode mean (ms) | CPU (cores) |
+| --- | --- | ---: | ---: | ---: |
+| Hardware | Original | 6.17 | 7.97 | 0.41 |
+| Hardware | Reduced copies | 5.23 | 7.01 | 0.32 |
+| Software | Original | 7.16 | 3.96 | 0.80 |
+| Software | Reduced copies | 6.67 | 3.00 | 0.69 |
+
+The four-person test measured the following decoder gaps over 50 ms across
+all twelve paths during five seconds after warm-up. The interval comparison
+used two runs per setting, with the same reduced-copy path. The burst trial
+advanced keyframe packets by up to 20 ms and repaid the time on later packets.
+
+| Periodic interval | Pacing | Clean gaps | Impaired gaps | Impaired p99 (ms) | Impaired maximum (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 30 frames | Original | 223 / 258 | 241 / 255 | 99 / 99 | 216 / 216 |
+| 60 frames | Original | 77 / 88 | 183 / 165 | 80 / 87 | 238 / 221 |
+| 30 frames | Burst trial | 237 | 274 | 86 | 213 |
+
+The 60-frame interval reduced frequent gaps at 1080p. The longest gap during
+the loss test increased slightly. The burst trial increased the count of long
+gaps, so packet pacing remains unchanged. These are local decoder measurements.
+They exclude screen presentation and physical Internet links.
 
 Native rate-control references: [Microsoft H.264 encoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder), [H.264 HRD buffer units](https://learn.microsoft.com/en-us/windows/win32/directshow/avenccommonbuffersize-property), [VideoToolbox sliding-window data-rate limits](https://developer.apple.com/library/archive/qa/qa1958/_index.html).

@@ -102,6 +102,8 @@ int main(int argc,char** argv) {
         require(video.value("hardware_encode").isBool() && video.value("native_nv12").isBool() &&
             video.value("encoder_fallback").isString() && video.value("decode_threads").toInt()==3,
             "webcam acceleration details missing");
+        require(video.value("keyframe_interval_frames").toInt()==
+                (video.value("actual_height").toInt()==1080 ? 60 : 30),"incorrect webcam keyframe diagnostics");
         require(video.value("encoded_queue_capacity").toInt()==6 && video.value("encoder_buffer_ms").toInt()==100,
             "public webcam diagnostics omitted its encoded queue and burst bounds");
         require(video.value("capture_fps").toDouble()==0 && video.value("encode_fps").toDouble()==0,

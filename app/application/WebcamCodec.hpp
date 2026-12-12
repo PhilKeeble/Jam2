@@ -6,6 +6,10 @@
 
 namespace jam2::video {
 enum class Acceleration { Automatic, Software };
+// Keep explicit refresh and reconnect independent of the periodic IDR.
+inline constexpr int keyframeInterval(Quality quality) {
+    return quality==Quality::P1080 ? 60 : 30;
+}
 inline QVideoFrame picture(const QImage& image) {
 #if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
     return QVideoFrame(image);

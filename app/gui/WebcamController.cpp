@@ -107,6 +107,9 @@ void WebcamController::poll() {
         auto& rate=streamRates_[peer.id]; rate.received=peer.stats.framesReceived;
         diagnostics.append(QJsonObject{{"peer",QString::number(peer.id)},{"receiving",peer.stats.receiving},
             {"hardware_decode",rate.hardware},{"decoder_fallback",rate.fallback},{"receive_fps",rate.receiveFps},{"decode_fps",rate.decodeFps},
+            {"receive_gap_max_us",qint64(rate.receiveGapMaxUs)},{"decode_gap_max_us",qint64(rate.decodeGapMaxUs)},
+            {"decode_queue_wait_max_us",qint64(rate.queueMaxUs)},{"decoded_keyframes",qint64(rate.keyframes)},
+            {"decode_gaps_over_50ms",qint64(rate.gapsOver50Ms)},{"keyframe_gaps_over_50ms",qint64(rate.keyGapsOver50Ms)},
             {"queue_drops",static_cast<qint64>(peer.stats.queueDrops)},
             {"send_queue_depth",static_cast<qint64>(peer.stats.sendQueueDepth)},
             {"receive_queue_depth",static_cast<qint64>(peer.stats.receiveQueueDepth)},
@@ -140,6 +143,12 @@ void WebcamController::poll() {
     for (auto it=results.decoded.begin();it!=results.decoded.end();++it) {
         if (!streamRates_.contains(it.key())) continue;
         auto& rate=streamRates_[it.key()];
+        rate.receiveGapMaxUs=std::max(rate.receiveGapMaxUs,it->receiveGapMaxUs);
+        rate.decodeGapMaxUs=std::max(rate.decodeGapMaxUs,it->decodeGapMaxUs);
+        rate.queueMaxUs=std::max(rate.queueMaxUs,it->queueMaxUs);
+        rate.keyframes+=it->keyframes;
+        rate.gapsOver50Ms+=it->gapsOver50Ms;
+        rate.keyGapsOver50Ms+=it->keyGapsOver50Ms;
         rate.decoded+=it->decodedFrames; rate.hardware=it->hardware; rate.fallback=it->fallback;
         if (!it->error.isEmpty()) continue;
         if (remote_.contains(it.key()) && it->image.isValid()) remote_[it.key()].image=std::move(it->image);
@@ -156,6 +165,7 @@ void WebcamController::poll() {
         {"encode_max_us",static_cast<qint64>(encodeMaxUs_)},{"decode_max_us",static_cast<qint64>(decodeMaxUs_)},
         {"actual_height",video::resolution(quality_.effective()).height()},{"wire_bitrate_limit_per_peer",video::bitrate(quality_.effective())},
         {"encoder_bitrate",video::encoderBitrate(quality_.effective())},{"encoder_buffer_ms",video::kEncoderBufferMs},
+        {"keyframe_interval_frames",video::keyframeInterval(quality_.effective())},
         {"encoder_buffer_bytes",video::encoderBufferBytes(quality_.effective())},
         {"hardware_encode",encoderStats_.hardware},{"encoder_fallback",encoderStats_.fallback},
         {"native_nv12",encoderStats_.nativeInput},{"decode_threads",int(video::Worker::kDecodeThreads)},

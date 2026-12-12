@@ -100,6 +100,8 @@ void quality() {
     policy.select(Quality::P1080,60000); require(policy.effective()==Quality::P1080,"explicit quality selection failed to restore 1080p");
 }
 void cadence() {
+    require(keyframeInterval(Quality::P480)==30 && keyframeInterval(Quality::P720)==30 &&
+        keyframeInterval(Quality::P1080)==60,"unexpected periodic keyframe interval");
     const auto due=nextSendUs(10000,0,1116,Quality::P1080);
     require(due==12232 && nextSendUs(13000,due,1116,Quality::P1080)==14464,"rounded socket waits accumulate pacing delay");
     require(nextSendUs(40000,due,1116,Quality::P1080)==42232,"idle time earned video burst credit");
@@ -131,7 +133,54 @@ void codec(Acceleration mode) {
             encoded=encoder.encode(picture(image),quality,false,error); require(error.isEmpty(),qPrintable(error));
             if (encoded) { encoded->sequence=++sequence; decoded=decoder.decode(*encoded,error); require(error.isEmpty(),qPrintable(error)); require(decoded.isValid(),"dependent H264 frame did not decode"); }
         }
+        auto refresh=encoder.encode(picture(image),quality,true,error);
+        require(refresh && refresh->keyframe,"mid-interval refresh waited for the periodic keyframe");
+        refresh->sequence=++sequence;
+        Decoder rejoined(mode);
+        require(rejoined.decode(*refresh,error).size()==image.size(),"new decoder could not start at the requested keyframe");
     }
+}
+// Hold a native frame across codec teardown and remap it on the consumer
+// thread. Distinct chroma bands catch misplaced UV after padded luma rows.
+QVideoFrame retainedPicture(Quality quality,Acceleration mode) {
+    Encoder encoder(mode);
+    Decoder decoder(mode);
+    const auto size=resolution(quality);
+    QVideoFrame source(QVideoFrameFormat(size,QVideoFrameFormat::Format_NV12));
+    require(source.map(QVideoFrame::WriteOnly),"map native input");
+    for (int y=0;y<size.height();++y)
+        std::memset(source.bits(0)+y*source.bytesPerLine(0),126,size.width());
+    for (int y=0;y<size.height()/2;++y) {
+        auto* row=source.bits(1)+y*source.bytesPerLine(1);
+        for (int x=0;x<size.width();x+=2) {
+            row[x]=y<size.height()/4 ? 90 : 160; row[x+1]=128;
+        }
+    }
+    source.unmap();
+    QString error;
+    auto frame=encoder.encode(source,quality,true,error);
+    require(frame && encoder.stats().nativeInput,"native encoder rejected mapped camera input");
+    frame->sequence=1;
+    auto result=decoder.decode(*frame,error);
+    require(error.isEmpty(),qPrintable(error));
+    return result;
+}
+void nativeLayout() {
+    for (auto mode : {Acceleration::Automatic,Acceleration::Software})
+        for (auto quality : {Quality::P480,Quality::P1080}) {
+            auto image=std::async(std::launch::async,retainedPicture,quality,mode).get();
+            const auto size=resolution(quality);
+            for (int attempt=0;attempt<2;++attempt) {
+                require(image.size()==size && image.map(QVideoFrame::ReadOnly),"could not remap retained decoder frame");
+                require(image.planeCount()==2 && image.bytesPerLine(0)>=size.width() && image.bytesPerLine(1)>=size.width() &&
+                    image.mappedBytes(0)>=image.bytesPerLine(0)*size.height() &&
+                    image.mappedBytes(1)>=image.bytesPerLine(1)*size.height()/2,"truncated NV12 plane");
+                const auto uv=[&](int row) { return image.bits(1)[row*image.bytesPerLine(1)+size.width()-8]; };
+                require(std::abs(uv(0)-90)<18 && std::abs(uv(size.height()/2-1)-160)<18,
+                    "retained NV12 frame has shifted or corrupt chroma");
+                image.unmap();
+            }
+        }
 }
 void detailedCodecBudget() {
     Encoder encoder(Acceleration::Software); Decoder decoder(Acceleration::Software); quint64 sequence=0;
@@ -199,6 +248,12 @@ double cpuSeconds() {
 #endif
 }
 void participant(Acceleration mode) {
+#if defined(_WIN32)
+    // Match the multiplex timer scope while sending video. With no multiplex
+    // in this isolated workload, a 1 ms wait can otherwise last a full tick.
+    require(timeBeginPeriod(1)==TIMERR_NOERROR,"request video timer resolution");
+    struct TimerScope { ~TimerScope() { timeEndPeriod(1); } } timerScope;
+#endif
     // Isolate one participant's processing cost from the full 4x3 UDP test.
     const auto size=resolution(Quality::P1080);
     std::array<QVideoFrame,8> pictures;
@@ -293,6 +348,6 @@ int main(int argc,char** argv) {
             participant(app.arguments().contains("--software") ? Acceleration::Software : Acceleration::Automatic);
             return 0;
         }
-        wire(); orderedFrames(); quality(); cadence(); std::async(std::launch::async,codec,Acceleration::Automatic).get(); std::async(std::launch::async,codec,Acceleration::Software).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
+        wire(); nativeLayout(); orderedFrames(); quality(); cadence(); std::async(std::launch::async,codec,Acceleration::Automatic).get(); std::async(std::launch::async,codec,Acceleration::Software).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

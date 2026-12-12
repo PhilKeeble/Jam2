@@ -4,6 +4,9 @@
 #include <d3d10.h>
 #include <array>
 #include <QElapsedTimer>
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+#include <QAbstractVideoBuffer>
+#endif
 #include <cmath>
 #include <mutex>
 #include <mfapi.h>
@@ -54,13 +57,23 @@ void begin(IMFTransform* transform) {
     check(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),"Begin webcam stream");
     check(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0),"Start webcam stream");
 }
-ComPtr<IMFSample> sample(const QByteArray& data,LONGLONG time) {
-    ComPtr<IMFSample> result; ComPtr<IMFMediaBuffer> buffer;
+// Fill the final Media Foundation buffer directly, including for camera
+// formats that require conversion. A retry can share the same input pixels.
+template<class Fill>
+ComPtr<IMFMediaBuffer> filledBuffer(DWORD size,Fill fill) {
+    ComPtr<IMFMediaBuffer> buffer;
+    check(MFCreateMemoryBuffer(size,&buffer),"Allocate video buffer");
+    BYTE* target=nullptr;
+    check(buffer->Lock(&target,nullptr,nullptr),"Lock video input");
+    try { fill(target); }
+    catch (...) { buffer->Unlock(); throw; }
+    check(buffer->Unlock(),"Unlock video input");
+    check(buffer->SetCurrentLength(size),"Set video input length");
+    return buffer;
+}
+ComPtr<IMFSample> sample(const ComPtr<IMFMediaBuffer>& buffer,LONGLONG time) {
+    ComPtr<IMFSample> result;
     check(MFCreateSample(&result),"Create video sample");
-    check(MFCreateMemoryBuffer(static_cast<DWORD>(data.size()),&buffer),"Allocate video buffer");
-    BYTE* target=nullptr; check(buffer->Lock(&target,nullptr,nullptr),"Lock video input");
-    std::copy(data.begin(),data.end(),target); check(buffer->Unlock(),"Unlock video input");
-    check(buffer->SetCurrentLength(static_cast<DWORD>(data.size())),"Set video input length");
     check(result->AddBuffer(buffer.Get()),"Attach video input");
     check(result->SetSampleTime(time),"Set video time"); check(result->SetSampleDuration(10000000/30),"Set video duration");
     return result;
@@ -87,11 +100,11 @@ QByteArray bytes(IMFSample* value) {
     const QByteArray result(reinterpret_cast<const char*>(data),length); check(buffer->Unlock(),"Unlock video output"); return result;
 }
 int clamp(int value) { return std::clamp(value,0,255); }
-QByteArray nv12(const QVideoFrame& source,QSize size,bool& direct) {
-    const int w=size.width(),h=size.height(); QByteArray result(w*h*3/2,Qt::Uninitialized);
-    auto* y=reinterpret_cast<uchar*>(result.data()); auto* uv=y+w*h;
+void nv12(const QVideoFrame& source,QSize size,uchar* y,bool& direct) {
+    const int w=size.width(),h=size.height();
+    auto* uv=y+w*h;
     direct=copyNv12(source,size,y,w,uv,w);
-    if (direct) return result;
+    if (direct) return;
     auto image=source.toImage();
     if (image.isNull()) throw std::runtime_error("Unable to read camera pixels");
     if (image.size()!=size) image=image.scaled(size,Qt::IgnoreAspectRatio,Qt::FastTransformation);
@@ -111,8 +124,30 @@ QByteArray nv12(const QVideoFrame& source,QSize size,bool& direct) {
         uv[at]=static_cast<uchar>(clamp(((-38*r-74*g+112*b+128)>>8)+128));
         uv[at+1]=static_cast<uchar>(clamp(((112*r-94*g-18*b+128)>>8)+128));
     }
-    return result;
 }
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+// Own the decoder readback in Qt, without retaining a decoder surface across
+// threads. Coded height can exceed visible height (e.g. 1088 for 1080p).
+class Nv12Buffer final : public QAbstractVideoBuffer {
+    QByteArray pixels_;
+    QVideoFrameFormat format_;
+    int stride_,uvOffset_;
+public:
+    Nv12Buffer(QByteArray pixels,QVideoFrameFormat format,int stride,int uvOffset)
+        : pixels_(std::move(pixels)),format_(format),stride_(stride),uvOffset_(uvOffset) {}
+    QVideoFrameFormat format() const override { return format_; }
+    MapData map(QVideoFrame::MapMode) override {
+        MapData data;
+        data.planeCount=2;
+        data.data[0]=reinterpret_cast<uchar*>(pixels_.data());
+        data.data[1]=data.data[0]+uvOffset_;
+        data.bytesPerLine[0]=data.bytesPerLine[1]=stride_;
+        data.dataSize[0]=stride_*format_.frameHeight();
+        data.dataSize[1]=data.dataSize[0]/2;
+        return data;
+    }
+};
+#endif
 struct Activations {
     IMFActivate** list=nullptr;
     UINT32 count=0;
@@ -182,7 +217,7 @@ struct Encoder::Impl {
             hardware->open(transform,candidate);
         } else check(CoCreateInstance(CLSID_CMSH264EncoderMFT,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&transform)),"Open H264 encoder");
         property(transform.Get(),CODECAPI_AVLowLatencyMode,1,true);
-        property(transform.Get(),CODECAPI_AVEncMPVGOPSize,30);
+        property(transform.Get(),CODECAPI_AVEncMPVGOPSize,keyframeInterval(value));
         property(transform.Get(),CODECAPI_AVEncMPVDefaultBPictureCount,0);
         if (!hardware) {
             property(transform.Get(),CODECAPI_AVEncNumWorkerThreads,1);
@@ -230,7 +265,10 @@ std::optional<Frame> Encoder::encode(const QVideoFrame& image,Quality quality,bo
         }
         auto& learned=state.learnedQp[static_cast<int>(quality)];
         QElapsedTimer timer; timer.start();
-        const auto pixels=nv12(image,resolution(quality),stats.nativeInput);
+        const auto size=resolution(quality);
+        const auto pixels=filledBuffer(size.width()*size.height()*3/2,[&](BYTE* target) {
+            nv12(image,size,target,stats.nativeInput);
+        });
         stats.conversionUs=timer.nsecsElapsed()/1000;
         unsigned hardwareRetries=0;
         for (;;) {
@@ -239,7 +277,7 @@ std::optional<Frame> Encoder::encode(const QVideoFrame& image,Quality quality,bo
                     stats.minimumQp=learned;
                     state.configure(quality);
                 }
-                const bool key=force || state.count%30==0;
+                const bool key=force || state.count%keyframeInterval(quality)==0;
                 if (state.hardware) state.hardware->wait(true);
                 if (key) property(state.transform.Get(),CODECAPI_AVEncVideoForceKeyFrame,1);
                 auto input=sample(pixels,static_cast<LONGLONG>(state.count++)*10000000/30);
@@ -362,17 +400,22 @@ struct Decoder::Impl {
         }
         if (stride<unsigned(size.width()) || stride>8192 || storage.size()<stride*size.height()*3/2)
             throw std::runtime_error("Invalid NV12 storage");
-        const auto* y=reinterpret_cast<const uchar*>(storage.constData());
-        const auto* uv=y+stride*(storage.size()*2/(3*stride));
+        const auto uvOffset=stride*(storage.size()*2/(3*stride));
         QVideoFrameFormat format(size,QVideoFrameFormat::Format_NV12);
         format.setColorRange(QVideoFrameFormat::ColorRange_Video);
         format.setColorSpace(QVideoFrameFormat::ColorSpace_BT601);
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+        return QVideoFrame(std::make_unique<Nv12Buffer>(std::move(storage),format,int(stride),int(uvOffset)));
+#else
+        const auto* y=reinterpret_cast<const uchar*>(storage.constData());
+        const auto* uv=y+uvOffset;
         QVideoFrame result(format);
         if (!result.map(QVideoFrame::WriteOnly)) throw std::runtime_error("Allocate NV12 display frame");
         for (int i=0;i<size.height();++i) std::memcpy(result.bits(0)+i*result.bytesPerLine(0),y+i*stride,size.width());
         for (int i=0;i<size.height()/2;++i) std::memcpy(result.bits(1)+i*result.bytesPerLine(1),uv+i*stride,size.width());
         result.unmap();
         return result;
+#endif
     }
 };
 Decoder::Decoder(Acceleration mode) : preference_(mode) {}
@@ -386,7 +429,10 @@ QVideoFrame Decoder::decode(const Frame& frame,QString& error) {
             if (!impl_) impl_=std::make_unique<Impl>();
             auto& state=*impl_;
             if (!state.transform || state.quality!=frame.quality) state.configure(frame.quality,gpu);
-            auto input=sample(frame.bytes,static_cast<LONGLONG>(frame.sequence)*10000000/30);
+            auto compressed=filledBuffer(static_cast<DWORD>(frame.bytes.size()),[&](BYTE* target) {
+                std::memcpy(target,frame.bytes.constData(),frame.bytes.size());
+            });
+            auto input=sample(compressed,static_cast<LONGLONG>(frame.sequence)*10000000/30);
             check(state.transform->ProcessInput(0,input.Get(),0),"Decode webcam frame");
             HRESULT status; auto decoded=output(state.transform.Get(),status);
             if (status==MF_E_TRANSFORM_STREAM_CHANGE) { state.outputType(); decoded=output(state.transform.Get(),status); }

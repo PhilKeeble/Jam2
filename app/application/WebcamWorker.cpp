@@ -1,4 +1,5 @@
 #include "WebcamWorker.hpp"
+#include "common.hpp"
 #include <algorithm>
 #include <utility>
 #include <QElapsedTimer>
@@ -145,7 +146,11 @@ void Worker::decodeLoop(unsigned lane) noexcept {
     try {
         // Stable ownership keeps reference order and platform codec destruction
         // on the creating thread. Larger jams share the three workers fairly.
-        struct Context { quint64 generation; std::unique_ptr<Decoder> codec; bool ready=false; };
+        struct Context {
+            quint64 generation=0, lastReceive=0, lastDecode=0;
+            std::unique_ptr<Decoder> codec;
+            bool ready=false;
+        };
         std::map<quint64,Context> contexts;
         quint64 previous=0;
         for (;;) {
@@ -178,9 +183,11 @@ void Worker::decodeLoop(unsigned lane) noexcept {
             if (!context.codec) { context.generation=generation; context.codec=std::make_unique<Decoder>(preference_); }
             if (frame.keyframe) context.ready=true;
             if (!context.ready) continue;
-            QString error; QElapsedTimer timer; timer.start();
+            const quint64 started=jam2::monotonic_us();
+            QString error;
             auto image=context.codec->decode(frame,error);
-            const auto elapsed=static_cast<quint64>(timer.nsecsElapsed()/1000);
+            const quint64 finished=jam2::monotonic_us();
+            const auto elapsed=finished-started;
             std::lock_guard lock(mutex_);
             auto stream=streams_.find(peer);
             if (stream==streams_.end() || stream->second.generation!=generation) continue;
@@ -189,6 +196,20 @@ void Worker::decodeLoop(unsigned lane) noexcept {
             output.error=error;
             if (!error.isEmpty()) { context.ready=false; refreshPeers_.insert(peer); notifyTransport(); }
             if (!image.isValid()) continue;
+            if (frame.receivedUs && started>=frame.receivedUs)
+                output.queueMaxUs=std::max(output.queueMaxUs,started-frame.receivedUs);
+            if (context.lastReceive && frame.receivedUs>=context.lastReceive)
+                output.receiveGapMaxUs=std::max(output.receiveGapMaxUs,frame.receivedUs-context.lastReceive);
+            if (context.lastDecode) {
+                const auto gap=finished-context.lastDecode;
+                output.decodeGapMaxUs=std::max(output.decodeGapMaxUs,gap);
+                if (gap>50000) {
+                    ++output.gapsOver50Ms;
+                    if (frame.keyframe) ++output.keyGapsOver50Ms;
+                }
+            }
+            context.lastReceive=frame.receivedUs; context.lastDecode=finished;
+            if (frame.keyframe) ++output.keyframes;
             output.sequence=frame.sequence; ++output.decodedFrames; output.image=std::move(image);
             ++results_.decodedFrames; results_.decodeUs+=elapsed;
             results_.decodeMaxUs=std::max(results_.decodeMaxUs,elapsed);

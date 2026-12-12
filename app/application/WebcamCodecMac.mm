@@ -113,7 +113,7 @@ struct Encoder::Impl {
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_ProfileLevel,kVTProfileLevel_H264_Baseline_AutoLevel),"Set H264 baseline");
         number(session,kVTCompressionPropertyKey_AverageBitRate,encoderBitrate(value));
         limitBurst(session,value);
-        number(session,kVTCompressionPropertyKey_MaxKeyFrameInterval,30);
+        number(session,kVTCompressionPropertyKey_MaxKeyFrameInterval,keyframeInterval(value));
         number(session,kVTCompressionPropertyKey_ExpectedFrameRate,30);
         check(VTCompressionSessionPrepareToEncodeFrames(session),"Prepare video encoder");
         stats.hardware=usingHardware(session,kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder);
@@ -160,7 +160,7 @@ std::optional<Frame> Encoder::encode(const QVideoFrame& source,Quality quality,b
         for (int attempt=0;;++attempt) {
             state.output.reset(); state.error.clear();
             Owned<CFDictionaryRef> options;
-            if (force || state.count%30==0) {
+            if (force || state.count%keyframeInterval(quality)==0) {
                 const void* key=kVTEncodeFrameOptionKey_ForceKeyFrame; const void* value=kCFBooleanTrue;
                 options.value=CFDictionaryCreate(kCFAllocatorDefault,&key,&value,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
             }

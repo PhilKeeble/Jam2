@@ -17,6 +17,10 @@ public:
         QVideoFrame image;
         QString error;
         quint64 sequence=0, decodedFrames=0;
+        // Maxima cover every completed picture since take(), even if the UI
+        // only presents the newest one. All timestamps use the local clock.
+        quint64 receiveGapMaxUs=0, decodeGapMaxUs=0, queueMaxUs=0;
+        quint64 keyframes=0, gapsOver50Ms=0, keyGapsOver50Ms=0;
         bool hardware=false;
         QString fallback;
     };

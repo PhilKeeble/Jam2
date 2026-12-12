@@ -1,4 +1,10 @@
 #include "WebcamCodecMesh.hpp"
+#include "UdpCandidateNetwork.hpp"
+#include <QtEndian>
+#include <algorithm>
+#include <deque>
+#include <map>
+#include <vector>
 #include "WebcamWorker.hpp"
 #include <QElapsedTimer>
 #include <QPainter>
@@ -9,7 +15,7 @@
 namespace {
 void require(bool okay,const char* message) { if (!okay) throw std::runtime_error(message); }
 }
-void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultiplexTransport>,4>& peers,
+void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam2::application::UdpMultiplexTransport>,4>& peers,
     const std::array<quint64,4>& ids,const std::function<void()>& pump,const std::function<void()>& audio,
     const std::function<void()>& checkAudio) {
     using namespace jam2::video;
@@ -27,10 +33,39 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
         settings[i]={true,{},Quality::P720}; workers[i]->configure(settings[i]);
     }
     QElapsedTimer time; time.start(); qint64 nextAudioUs=0,nextGuiMs=0;
+    // Model a shared 12 Mbps video uplink at each sender, with 18-26 ms
+    // one-way delay, ordered delivery and one missing fragment per sender.
+    // The existing proxy forwards all non-video traffic unchanged.
+    struct Packet { qint64 due; QByteArray bytes; CandidateNetwork::Delivery deliver; };
+    struct Uplink { qint64 free=0; int packets=0; bool lost=false; std::deque<Packet> queue; };
+    std::map<quint64,Uplink> uplinks;
+    bool impaired=false;
+    network.datagramForwarder=[&](const QString&,const QString&,const QByteArray& data,CandidateNetwork::Delivery deliver) {
+        if (!impaired || !data.startsWith("J2VC")) { deliver(data); return; }
+        require(data.size()>=48,"truncated multiplex video header");
+        const auto now=time.nsecsElapsed()/1000;
+        auto& link=uplinks[qFromBigEndian<quint64>(data.constData()+24)];
+        if (data[5]==1 && !data[7] && time.elapsed()-phaseStart>=2700 && !link.lost) {
+            link.lost=true;
+            return;
+        }
+        link.free=std::max(now,link.free)+((data.size()+28)*8+11)/12;
+        const auto due=link.free+18000+(++link.packets*7919LL)%8001;
+        link.queue.push_back({link.queue.empty() ? due : std::max<qint64>(due,link.queue.back().due),data,std::move(deliver)});
+    };
+    std::vector<quint64> receiveGaps,decodeGaps,queueWait;
+    quint64 frames=0,keyframes=0,longGaps=0,longKeys=0;
     const auto tick=[&] {
         const auto now=time.nsecsElapsed()/1000;
         if (now>=nextAudioUs) { audio(); nextAudioUs+=2667; }
         pump();
+        for (auto& [id,link] : uplinks) {
+            while (!link.queue.empty() && link.queue.front().due<=now) {
+                auto& packet=link.queue.front();
+                require(packet.deliver(packet.bytes),"failed to forward delayed video");
+                link.queue.pop_front();
+            }
+        }
         if (time.elapsed()<nextGuiMs) { QThread::msleep(1); return; }
         nextGuiMs=time.elapsed()+16; // Display snapshots never drive codec or transport delivery.
         for (int i=0;i<4;++i) {
@@ -45,6 +80,13 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
                 if (!it->image.isValid() || it->image.size()!=resolution(expected)) continue;
                 int sender=-1; for (int j=0;j<4;++j) if (ids[j]==it.key()) sender=j;
                 require(sender>=0 && sender!=i,"decoded camera has an invalid mesh identity");
+                if (time.elapsed()-phaseStart>=1000 && it->decodedFrames) {
+                    frames+=it->decodedFrames; keyframes+=it->keyframes;
+                    longGaps+=it->gapsOver50Ms; longKeys+=it->keyGapsOver50Ms;
+                    receiveGaps.push_back(it->receiveGapMaxUs);
+                    decodeGaps.push_back(it->decodeGapMaxUs);
+                    queueWait.push_back(it->queueMaxUs);
+                }
                 decoded[sender][i]+=it->decodedFrames; heights[sender][i]=it->image.height();
                 if (!firstPicture[sender][i]) firstPicture[sender][i]=time.elapsed()-phaseStart;
                 else maxGap[sender][i]=std::max(maxGap[sender][i],time.elapsed()-lastDecoded[sender][i]);
@@ -71,6 +113,8 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
                 }
             }
         }
+        receiveGaps.clear(); decodeGaps.clear(); queueWait.clear();
+        frames=keyframes=longGaps=longKeys=0;
         const auto before=decoded; const auto encodedBefore=encodedCount;
         maxBytes={}; maxEncodeUs={}; maxDecodeUs={}; captureDrops={}; decodeDrops={};
         const auto start=time.elapsed(); qint64 nextFrame=start;
@@ -90,6 +134,20 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
                 nextFrame=start+((time.elapsed()-start)*30/1000+1)*1000/30+1;
             }
             tick();
+        }
+        if (quality==Quality::P1080) {
+            require(frames && (!impaired || keyframes) && !decodeGaps.empty(),"missing 1080p decoder timing samples");
+            const auto p99=[](auto& times) {
+                std::sort(times.begin(),times.end());
+                return times[(times.size()*99-1)/100]/1000.;
+            };
+            std::cout<<"timing impaired="<<impaired<<" frames="<<frames<<" keys="<<keyframes
+                <<" gaps_over_50ms="<<longGaps<<" key_gaps_over_50ms="<<longKeys
+                <<" samples="<<decodeGaps.size()<<" receive_p99_ms="<<p99(receiveGaps)
+                <<" decode_p99_ms="<<p99(decodeGaps)<<" queue_p99_ms="<<p99(queueWait)
+                <<" decode_max_ms="<<decodeGaps.back()/1000.<<'\n';
+            require(receiveGaps.back()>0 && decodeGaps.back()>0 && longKeys<=keyframes && longKeys<=longGaps,
+                "inconsistent video timing counters");
         }
         for (int i=0;i<4;++i) {
             std::cout<<resolution(quality).height()<<"p source "<<i<<": encoded="<<encodedCount[i]-encodedBefore[i]<<" max_bytes="<<maxBytes[i]
@@ -115,6 +173,12 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
     };
     phase(Quality::P720,3000,false);
     phase(Quality::P1080,6000,false);
+    impaired=true;
+    phase(Quality::P1080,6000,false);
+    impaired=false;
+    require(uplinks.size()==4,"video impairment missed a sender");
+    for (const auto& [id,link] : uplinks) require(link.lost,"missing fragment injection did not run");
+    network.datagramForwarder={};
     phase(Quality::P480,1800,true);
     phase(Quality::P720,3000,false);
     // Stop reading the presentation mailbox for longer than the six-frame

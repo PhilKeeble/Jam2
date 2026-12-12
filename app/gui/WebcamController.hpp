@@ -49,6 +49,8 @@ private:
     struct StreamRate {
         quint64 received=0, previousReceived=0, decoded=0, previousDecoded=0;
         double receiveFps=0, decodeFps=0;
+        quint64 receiveGapMaxUs=0, decodeGapMaxUs=0, queueMaxUs=0;
+        quint64 keyframes=0, gapsOver50Ms=0, keyGapsOver50Ms=0;
         bool hardware=false;
         QString fallback;
     };
