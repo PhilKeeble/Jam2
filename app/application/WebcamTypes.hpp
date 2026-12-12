@@ -22,6 +22,9 @@ inline int bitrate(Quality value) {
     default: return 1800000;
     }
 }
+inline constexpr int kEncoderBufferMs=100;
+inline int encoderBitrate(Quality value) { return bitrate(value)*3/4; }
+inline int encoderBufferBytes(Quality value) { return encoderBitrate(value)*kEncoderBufferMs/8000; }
 struct ToggleState {
     bool available=false, enabled=false;
     bool operator==(const ToggleState&) const = default;
@@ -44,6 +47,7 @@ struct Stats {
     quint64 framesReceived = 0, incompleteFrames = 0, staleFrames = 0;
     quint64 rejectedPackets = 0, sendDrops = 0;
     quint64 refreshRequests = 0, audioDeferrals = 0, queueAgeMaxUs = 0;
+    quint64 queueDrops = 0, sendQueueDepth = 0, receiveQueueDepth = 0;
     bool receiving = false;
     Quality quality = Quality::P720;
 };

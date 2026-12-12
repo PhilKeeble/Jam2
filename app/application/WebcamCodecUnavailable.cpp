@@ -4,6 +4,7 @@ struct Encoder::Impl {};
 struct Decoder::Impl {};
 Encoder::Encoder()=default;
 Encoder::~Encoder()=default;
+Encoder::Stats Encoder::stats() const { return {}; }
 Decoder::Decoder()=default;
 Decoder::~Decoder()=default;
 std::optional<Frame> Encoder::encode(const QImage&,Quality,bool,QString& error) {

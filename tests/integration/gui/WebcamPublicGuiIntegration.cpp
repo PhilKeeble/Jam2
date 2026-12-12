@@ -96,6 +96,13 @@ int main(int argc,char** argv) {
         QElapsedTimer waiting; waiting.start();
         while (!state(snapshot(*process,"webcam.self-preview")).value("visible").toBool() && waiting.elapsed()<3000) QThread::msleep(20);
         require(state(snapshot(*process,"webcam.self-preview")).value("checked").toBool(),"self preview not enabled by default");
+        const auto video=snapshot(*process,"webcam.self-preview").value("jam").toObject().value("webcam").toObject();
+        for (const auto* field : {"capture_fps","encode_fps","encode_max_us","decode_max_us","decode_queue_drops"})
+            require(video.value(field).isDouble(),"public webcam diagnostics omitted measured pipeline performance");
+        require(video.value("encoded_queue_capacity").toInt()==6 && video.value("encoder_buffer_ms").toInt()==100,
+            "public webcam diagnostics omitted its encoded queue and burst bounds");
+        require(video.value("capture_fps").toDouble()==0 && video.value("encode_fps").toDouble()==0,
+            "unavailable camera reported invented frame rates");
         require(state(snapshot(*process,"webcam.settings")).value("text")=="Settings","camera panel settings label was not renamed");
         invoke(*process,"webcam.settings","click-async");
         require(snapshot(*process,"webcam.quality").value("window").toObject().value("active_modal_title")=="Webcam","panel Settings did not open live camera controls");

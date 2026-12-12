@@ -9,6 +9,7 @@
 #include <QColor>
 #include <iostream>
 #include <future>
+#include <vector>
 
 using namespace jam2::video;
 namespace {
@@ -16,6 +17,34 @@ void require(bool okay,const char* why) { if (!okay) throw std::runtime_error(wh
 Packet packet(quint64 sequence,int index,int bytes=2600,bool key=true) {
     Packet p{Kind::Frame,Quality::P720,key,7,sequence,static_cast<quint32>(bytes),static_cast<quint16>(index),static_cast<quint16>((bytes+kChunkBytes-1)/kChunkBytes)};
     p.payload=QByteArray(std::min(kChunkBytes,bytes-index*kChunkBytes),static_cast<char>('a'+index)); return p;
+}
+void orderedFrames() {
+    FrameQueue queue;
+    const auto frame=[](quint64 sequence,bool key) { return Frame{QByteArray(10,'x'),Quality::P720,key,sequence}; };
+    require(!queue.push(frame(1,false)) && queue.takeRefresh(),"new stream accepted a dependent picture before a keyframe");
+    for (quint64 sequence=2;sequence<8;++sequence)
+        require(queue.push(frame(sequence,sequence==2)),"ordinary ordered burst overflowed its bound");
+    require(queue.size()==FrameQueue::kCapacity,"ordered video burst was silently replaced");
+    for (quint64 sequence=2;sequence<8;++sequence) {
+        const auto output=queue.take();
+        require(output && output->sequence==sequence,"encoded reference chain was reordered or overwritten");
+    }
+    require(!queue.push(frame(9,false)) && queue.takeRefresh(),"sequence gap retained a broken reference chain");
+    for (quint64 sequence=10;sequence<16;++sequence) queue.push(frame(sequence,sequence==10));
+    require(!queue.push(frame(16,false)) && queue.empty() && queue.dropped()>=7 && queue.takeRefresh(),
+        "overloaded video queue exceeded its bound or failed to request recovery");
+    require(!queue.push(frame(17,false)) && queue.push(frame(18,true)),"video queue failed to recover at a fresh keyframe");
+    require(queue.take()->sequence==18,"recovery retained obsolete video");
+    queue.clear(); require(!queue.push(frame(19,false)),"cleared stream reused old H264 references");
+
+    Receiver receiver;
+    for (quint64 sequence=1;sequence<=6;++sequence) receiver.receive(packet(sequence,0,100,sequence==1),sequence*100);
+    require(receiver.stats.receiveQueueDepth==6 && receiver.stats.queueDrops==0,"receiver discarded a complete reference frame before GUI polling");
+    for (quint64 sequence=1;sequence<=6;++sequence) {
+        const auto output=receiver.take();
+        require(output && output->sequence==sequence,"receiver mailbox skipped a complete reference frame");
+    }
+    require(receiver.stats.receiveQueueDepth==0,"receiver drain left queued pictures behind");
 }
 void wire() {
     const QByteArray key(16,'k'); auto raw=encode(packet(1,0),42,99,key);
@@ -81,6 +110,30 @@ void codec() {
         }
     }
 }
+void detailedCodecBudget() {
+    Encoder encoder; Decoder decoder; quint64 sequence=0;
+    for (auto quality : {Quality::P480,Quality::P720,Quality::P1080}) {
+        QImage image(resolution(quality),QImage::Format_RGB32);
+        for (int y=0;y<image.height();++y) {
+            auto* row=reinterpret_cast<QRgb*>(image.scanLine(y));
+            for (int x=0;x<image.width();++x) {
+                const int detail=((x/8)^(y/8))*7;
+                row[x]=qRgb((x/3+detail)%256,(y/3+detail)%256,((x+y)/5+detail)%256);
+            }
+        }
+        QString error;
+        for (int i=0;i<4;++i) {
+            auto frame=encoder.encode(image,quality,i==0,error);
+            require(error.isEmpty(),qPrintable(error)); require(frame.has_value(),"detailed camera picture was not encoded");
+            require(frame->bytes.size()<=encoderBufferBytes(quality),"detailed H264 frame cannot fit the configured burst budget");
+            require(i!=0 || frame->keyframe,"bitrate retry lost the independent keyframe");
+            frame->sequence=++sequence;
+            const auto decoded=decoder.decode(*frame,error);
+            require(error.isEmpty(),qPrintable(error)); require(decoded.size()==image.size(),"bounded encoder retry broke its reference chain");
+        }
+        require(encoder.stats().minimumQp>=0 && encoder.stats().minimumQp<=51,"encoder quantizer diagnostics outside H264 bounds");
+    }
+}
 void worker() {
     Worker worker; worker.retain({1,2,3});
     Settings settings{true,{},Quality::P480}; worker.configure(settings);
@@ -106,9 +159,35 @@ void worker() {
     worker.retain({}); worker.receive(1,*frame); QThread::msleep(10);
     require(worker.take().decoded.isEmpty(),"departed peer retained a decode mailbox");
 }
+void workerBurst() {
+    const auto frames=std::async(std::launch::async,[] {
+        Encoder encoder; std::vector<Frame> frames; QString error;
+        QImage image(resolution(Quality::P480),QImage::Format_RGB32);
+        for (int i=0;i<6;++i) {
+            image.fill(QColor(30+i*5,100,180));
+            auto frame=encoder.encode(image,Quality::P480,i==0,error);
+            require(error.isEmpty(),qPrintable(error)); require(frame.has_value(),"native encoder buffered a low-latency burst");
+            frame->sequence=i+1; frames.push_back(std::move(*frame));
+        }
+        return frames;
+    }).get();
+    Worker receiver; receiver.retain({77});
+    for (const auto& frame : frames) receiver.receive(77,frame);
+    QElapsedTimer time; time.start(); quint64 decoded=0,lastSequence=0;
+    while (decoded<frames.size() && time.elapsed()<5000) {
+        auto result=receiver.take();
+        require(result.error.isEmpty() && result.decodeQueueDrops==0,"ordinary decode burst dropped a reference picture");
+        const auto output=result.decoded.constFind(77);
+        if (output!=result.decoded.cend()) {
+            require(output->error.isEmpty(),qPrintable(output->error)); decoded+=output->decodedFrames; lastSequence=output->sequence;
+        }
+        QThread::msleep(2);
+    }
+    require(decoded==6 && lastSequence==6,"worker replaced H264 reference pictures before decoding a GUI-sized burst");
+}
 }
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
-    try { wire(); quality(); std::async(std::launch::async,codec).get(); worker(); std::cout<<"video wire, expiry, recovery, native H264 and bounded worker passed\n"; return 0; }
+    try { wire(); orderedFrames(); quality(); std::async(std::launch::async,codec).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

@@ -33,13 +33,14 @@ ComPtr<IMFMediaType> mediaType(GUID subtype,QSize size,int bits=0) {
     if (bits) { check(type->SetUINT32(MF_MT_AVG_BITRATE,bits),"Set video bitrate"); check(type->SetUINT32(MF_MT_MPEG2_PROFILE,66),"Set H264 baseline"); }
     return type;
 }
-void property(IMFTransform* transform,const GUID& key,ULONG value,bool boolean=false) {
+HRESULT property(IMFTransform* transform,const GUID& key,ULONG value,bool boolean=false) {
     ComPtr<ICodecAPI> codec;
-    if (FAILED(transform->QueryInterface(IID_PPV_ARGS(&codec)))) return;
+    const auto queried=transform->QueryInterface(IID_PPV_ARGS(&codec));
+    if (FAILED(queried)) return queried;
     VARIANT v; VariantInit(&v); v.vt=boolean ? VT_BOOL : VT_UI4;
     if (boolean) v.boolVal=value ? VARIANT_TRUE : VARIANT_FALSE; else v.ulVal=value;
     // Optional driver tuning: unsupported properties retain the codec's defaults.
-    codec->SetValue(&key,&v);
+    return codec->SetValue(&key,&v);
 }
 void begin(IMFTransform* transform) {
     check(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0),"Begin webcam stream");
@@ -105,18 +106,23 @@ struct Encoder::Impl {
     Quality quality=Quality::P720;
     quint64 count=0;
     QByteArray parameters;
+    Encoder::Stats stats;
     void configure(Quality value) {
         transform.Reset(); quality=value; count=0;
         check(CoCreateInstance(CLSID_CMSH264EncoderMFT,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&transform)),"Open H264 encoder");
         property(transform.Get(),CODECAPI_AVLowLatencyMode,1,true);
-        property(transform.Get(),CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_CBR);
-        property(transform.Get(),CODECAPI_AVEncCommonMeanBitRate,bitrate(value)*3/4);
         property(transform.Get(),CODECAPI_AVEncMPVGOPSize,30);
         property(transform.Get(),CODECAPI_AVEncMPVDefaultBPictureCount,0);
         property(transform.Get(),CODECAPI_AVEncNumWorkerThreads,1);
-        auto out=mediaType(MFVideoFormat_H264,resolution(value),bitrate(value)*3/4);
+        check(property(transform.Get(),CODECAPI_AVEncVideoMinQP,stats.minimumQp),"Set H264 minimum quantizer");
+        auto out=mediaType(MFVideoFormat_H264,resolution(value),encoderBitrate(value));
         check(transform->SetOutputType(0,out.Get(),0),"Set H264 output");
         auto in=mediaType(MFVideoFormat_NV12,resolution(value)); check(transform->SetInputType(0,in.Get(),0),"Set NV12 input");
+        // An average bitrate alone allows keyframes larger than the transport's
+        // entire frame lifetime. Bound the H.264 HRD buffer in bytes as well.
+        check(property(transform.Get(),CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_CBR),"Set H264 constant bitrate");
+        check(property(transform.Get(),CODECAPI_AVEncCommonMeanBitRate,encoderBitrate(value)),"Set H264 target bitrate");
+        check(property(transform.Get(),CODECAPI_AVEncCommonBufferSize,encoderBufferBytes(value)),"Bound H264 bitrate burst");
         UINT32 length=0; parameters.clear();
         if (SUCCEEDED(out->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER,&length)) && length) {
             parameters.resize(length); check(out->GetBlob(MF_MT_MPEG_SEQUENCE_HEADER,reinterpret_cast<UINT8*>(parameters.data()),length,nullptr),"Read H264 parameters");
@@ -126,23 +132,40 @@ struct Encoder::Impl {
 };
 Encoder::Encoder()=default;
 Encoder::~Encoder()=default;
+Encoder::Stats Encoder::stats() const { return impl_ ? impl_->stats : Stats{}; }
 std::optional<Frame> Encoder::encode(const QImage& image,Quality quality,bool force,QString& error) {
     error.clear();
     try {
         if (image.isNull()) return {};
         if (!impl_) impl_=std::make_unique<Impl>();
-        if (!impl_->transform || impl_->quality!=quality) impl_->configure(quality);
+        if (!impl_->transform || impl_->quality!=quality) { impl_->stats.minimumQp=0; impl_->configure(quality); }
         auto& state=*impl_;
-        if (force || state.count%30==0) property(state.transform.Get(),CODECAPI_AVEncVideoForceKeyFrame,1);
-        auto input=sample(nv12(image,resolution(quality)),static_cast<LONGLONG>(state.count++)*10000000/30);
-        check(state.transform->ProcessInput(0,input.Get(),0),"Encode webcam frame");
-        HRESULT status; auto encoded=output(state.transform.Get(),status);
-        if (status==MF_E_TRANSFORM_NEED_MORE_INPUT) return {};
-        check(status,"Get H264 frame");
-        UINT32 clean=0; encoded->GetUINT32(MFSampleExtension_CleanPoint,&clean);
-        Frame frame{bytes(encoded.Get()),quality,clean!=0};
-        if (frame.keyframe && !state.parameters.isEmpty()) frame.bytes.prepend(state.parameters);
-        return frame;
+        const auto pixels=nv12(image,resolution(quality));
+        QString attempts;
+        for (int attempt=0;attempt<8;++attempt) {
+            const bool key=force || state.count%30==0;
+            const auto minimumQp=state.stats.minimumQp;
+            if (key) property(state.transform.Get(),CODECAPI_AVEncVideoForceKeyFrame,1);
+            auto input=sample(pixels,static_cast<LONGLONG>(state.count++)*10000000/30);
+            check(state.transform->ProcessInput(0,input.Get(),0),"Encode webcam frame");
+            HRESULT status; auto encoded=output(state.transform.Get(),status);
+            if (status==MF_E_TRANSFORM_NEED_MORE_INPUT) return {};
+            check(status,"Get H264 frame");
+            UINT32 clean=0; encoded->GetUINT32(MFSampleExtension_CleanPoint,&clean);
+            Frame frame{bytes(encoded.Get()),quality,clean!=0};
+            if (frame.keyframe && !state.parameters.isEmpty()) frame.bytes.prepend(state.parameters);
+            if (frame.bytes.size()<=encoderBufferBytes(quality)) return frame;
+            UINT64 actualQp=0; encoded->GetUINT64(MFSampleExtension_VideoEncodeQP,&actualQp);
+            attempts+=QStringLiteral(" min_qp=%1 actual_qp=%2 bytes=%3;").arg(minimumQp).arg(actualQp).arg(frame.bytes.size());
+            // The inbox CBR encoder may overshoot its HRD setting on detailed
+            // intra pictures. Retry this raw picture as a stronger-compressed
+            // keyframe before any dependent picture can leave the encoder.
+            if (minimumQp>=51) break;
+            ++state.stats.rateRetries;
+            state.stats.minimumQp=std::min(51,std::max({28,minimumQp+4,state.stats.minimumQp}));
+            state.configure(quality); force=true;
+        }
+        throw std::runtime_error((QStringLiteral("H264 picture cannot fit the configured video burst budget:")+attempts).toStdString());
     } catch (const std::exception& e) { error=QString::fromUtf8(e.what()); impl_.reset(); return {}; }
 }
 struct Decoder::Impl {

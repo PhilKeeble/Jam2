@@ -18,7 +18,7 @@ if(NOT Qt6_FOUND)
 endif()
 
 add_library(jam2_webcam STATIC
-    application/WebcamTypes.hpp application/LiveVideoChannel.hpp
+    application/WebcamTypes.hpp application/WebcamFrameQueue.hpp application/LiveVideoChannel.hpp
     application/WebcamCodec.hpp application/WebcamCapture.cpp application/WebcamCapture.hpp
     application/WebcamWorker.cpp application/WebcamWorker.hpp
     gui/WebcamWidgets.cpp gui/WebcamWidgets.hpp

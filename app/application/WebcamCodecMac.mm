@@ -21,6 +21,17 @@ void number(VTCompressionSessionRef session,CFStringRef key,int value) {
     if (!number.value) throw std::runtime_error("Unable to allocate video property");
     check(VTSessionSetProperty(session,key,number.value),"Configure H264 encoder");
 }
+void limitBurst(VTCompressionSessionRef session,Quality quality) {
+    const int bytes=encoderBufferBytes(quality); const double seconds=kEncoderBufferMs/1000.0;
+    Owned<CFNumberRef> size,duration;
+    size.value=CFNumberCreate(kCFAllocatorDefault,kCFNumberIntType,&bytes);
+    duration.value=CFNumberCreate(kCFAllocatorDefault,kCFNumberDoubleType,&seconds);
+    if (!size.value || !duration.value) throw std::runtime_error("Unable to allocate video rate limit");
+    const void* values[]={size.value,duration.value};
+    Owned<CFArrayRef> limits; limits.value=CFArrayCreate(kCFAllocatorDefault,values,2,&kCFTypeArrayCallBacks);
+    if (!limits.value) throw std::runtime_error("Unable to allocate video rate limits");
+    check(VTSessionSetProperty(session,kVTCompressionPropertyKey_DataRateLimits,limits.value),"Bound H264 bitrate burst");
+}
 void appendNal(QByteArray& bytes,const void* nal,std::size_t count) {
     bytes.append("\0\0\0\1",4); bytes.append(static_cast<const char*>(nal),count);
 }
@@ -84,7 +95,8 @@ struct Encoder::Impl {
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue),"Set realtime video");
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse),"Disable video reordering");
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_ProfileLevel,kVTProfileLevel_H264_Baseline_AutoLevel),"Set H264 baseline");
-        number(session,kVTCompressionPropertyKey_AverageBitRate,bitrate(value)*3/4);
+        number(session,kVTCompressionPropertyKey_AverageBitRate,encoderBitrate(value));
+        limitBurst(session,value);
         number(session,kVTCompressionPropertyKey_MaxKeyFrameInterval,30);
         number(session,kVTCompressionPropertyKey_ExpectedFrameRate,30);
         check(VTCompressionSessionPrepareToEncodeFrames(session),"Prepare video encoder");
@@ -92,6 +104,7 @@ struct Encoder::Impl {
 };
 Encoder::Encoder()=default;
 Encoder::~Encoder()=default;
+Encoder::Stats Encoder::stats() const { return {}; }
 std::optional<Frame> Encoder::encode(const QImage& source,Quality quality,bool force,QString& error) {
     error.clear();
     try {

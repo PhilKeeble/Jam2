@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WebcamTypes.hpp"
+#include "WebcamFrameQueue.hpp"
 #include "ControlProtocol.hpp"
 #include <QCryptographicHash>
 #include <QMessageAuthenticationCode>
@@ -71,8 +72,8 @@ public:
         if (p.kind!=Kind::Frame && p.kind!=Kind::Off) return;
         if (p.sequence<=completed_ || p.sequence<sequence_) return;
         if (p.kind==Kind::Off) {
-            completed_=p.sequence; sequence_=p.sequence; assembly_.clear(); ready_.reset();
-            stats.receiving=false; waitingKeyframe_=true; return;
+            completed_=p.sequence; sequence_=p.sequence; assembly_.clear(); ready_.clear();
+            stats.receiving=false; stats.receiveQueueDepth=0; waitingKeyframe_=true; return;
         }
         if (p.sequence!=sequence_) {
             if (!assembly_.isEmpty()) { ++stats.incompleteFrames; waitingKeyframe_=true; refreshNeeded=true; }
@@ -90,17 +91,19 @@ public:
         completed_=sequence_;
         if (waitingKeyframe_ && !keyframe_) { assembly_.clear(); refreshNeeded=true; return; }
         waitingKeyframe_=false; lastFrame_=now; stats.receiving=true; stats.quality=quality_;
-        ready_=Frame{std::move(assembly_),quality_,keyframe_,sequence_,now}; ++stats.framesReceived;
+        ready_.push(Frame{std::move(assembly_),quality_,keyframe_,sequence_,now});
+        if (ready_.takeRefresh()) refreshNeeded=true;
+        stats.queueDrops=ready_.dropped(); stats.receiveQueueDepth=ready_.size(); ++stats.framesReceived;
     }
     void expire(quint64 now) {
         if (!assembly_.isEmpty() && now>=began_ && now-began_>kFrameLifetimeUs) {
             assembly_.clear(); completed_=sequence_; ++stats.staleFrames; waitingKeyframe_=true; refreshNeeded=true;
         }
         if (stats.receiving && now>=lastFrame_ && now-lastFrame_>kStreamTimeoutUs) {
-            stats.receiving=false; ready_.reset(); waitingKeyframe_=true; refreshNeeded=true;
+            stats.receiving=false; ready_.clear(); stats.receiveQueueDepth=0; waitingKeyframe_=true; refreshNeeded=true;
         }
     }
-    std::optional<Frame> take() { auto result=std::move(ready_); ready_.reset(); return result; }
+    std::optional<Frame> take() { auto result=ready_.take(); stats.receiveQueueDepth=ready_.size(); return result; }
 private:
     quint64 sequence_=0, completed_=0, began_=0, lastFrame_=0;
     quint32 total_=0;
@@ -109,6 +112,6 @@ private:
     int fragments_=0;
     QByteArray assembly_;
     std::array<bool,kMaximumFrameBytes/kChunkBytes> seen_{};
-    std::optional<Frame> ready_;
+    FrameQueue ready_;
 };
 } // namespace jam2::video

@@ -46,5 +46,15 @@ private:
     qint64 lastCapture_=0, lastHealthSample_=0, lastAudioSample_=-10000;
     bool audioConstrained_=false;
     quint64 lastErrors_=0, lastRefreshes_=0, captureDrops_=0;
+    struct StreamRate {
+        quint64 received=0, previousReceived=0, decoded=0, previousDecoded=0;
+        double receiveFps=0, decodeFps=0;
+    };
+    QMap<quint64,StreamRate> streamRates_;
+    quint64 captureFrames_=0, encodedFrames_=0, previousCapture_=0, previousEncoded_=0, decodeQueueDrops_=0;
+    quint64 encodeMaxUs_=0, decodeMaxUs_=0;
+    qint64 lastRateSample_=0;
+    double captureFps_=0, encodeFps_=0;
+    video::Encoder::Stats encoderStats_;
 };
 } // namespace jam2::gui

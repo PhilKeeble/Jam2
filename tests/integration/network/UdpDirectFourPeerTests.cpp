@@ -244,6 +244,16 @@ int main(int argc,char** argv)
                 for (const auto& peer : peers[i]->takeVideo()) std::cout<<"video peer "<<i<<" remote "<<peer.id<<" tx="<<peer.stats.packetsSent<<" rx="<<peer.stats.packetsReceived<<" complete="<<peer.stats.framesReceived<<" rejected="<<peer.stats.rejectedPackets<<" expired="<<peer.stats.staleFrames<<" audio_deferrals="<<peer.stats.audioDeferrals<<'\n';
                 for (int j=0;j<4;++j) if (i!=j) { std::cout<<"video path "<<i<<"->"<<j<<" frames="<<videoFrames[i][j]<<'\n'; require(videoFrames[i][j]>3,"a remote camera starved during four-peer audio flow"); }
             }
+            const auto beforeBurst=videoFrames;
+            for (int i=0;i<4;++i) for (int frame=0;frame<6;++frame)
+                peers[i]->submitVideo({QByteArray(2048,static_cast<char>(i+1)),Quality::P720,frame==0});
+            QElapsedTimer burstAudio; burstAudio.start(); qint64 nextBurstAudioUs=0;
+            until([&] {
+                if (burstAudio.nsecsElapsed()/1000>=nextBurstAudioUs) { sendAudio(); nextBurstAudioUs+=2667; }
+                collect();
+                for (int i=0;i<4;++i) for (int j=0;j<4;++j) if (i!=j && videoFrames[i][j]<beforeBurst[i][j]+6) return false;
+                return true;
+            },"bounded encoded burst skipped a reference picture on a four-peer edge",2000);
             impair=true; phase(Quality::P720,1200,true); impair=false;
             require(videoDropped>0 && videoReordered>0,"video impairment injection did not run");
             peers[1]->stopVideo();
