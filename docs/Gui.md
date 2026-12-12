@@ -396,7 +396,9 @@ Range (R), Comp (C), Copy/Paste (Ctrl+C / Ctrl+V), Duplicate (Ctrl+D),
 Undo (Ctrl+Z), Redo (Ctrl+Shift+Z or Ctrl+Y), and Follow playhead (F).
 Range copying includes intersecting clips across tracks and preserves gaps.
 Duplicate timeline (Ctrl+Shift+D) repeats the whole timeline, including its trailing silence.
-Ctrl+R starts or stops recording on the armed track; arm a track first with its Arm control or Ctrl+A.
+Ctrl+R (Command+R on macOS) starts recording on the armed track in Track view;
+arm a track first with its Arm control or Ctrl+A. While your recording is active,
+Space or Ctrl+R/Command+R stops your capture from any view and leaves playback running.
 Alt temporarily bypasses beat snapping. Undo keeps 64 edits and refuses to
 overwrite a newer change to an affected clip. Opening a different project
 clears this session's edit history.

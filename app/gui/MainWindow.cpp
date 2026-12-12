@@ -1307,6 +1307,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             const bool shiftOnly = modifiers == Qt::ShiftModifier;
             const bool controlOnly = modifiers == Qt::ControlModifier;
             const bool repeated = keyEvent->isAutoRepeat();
+            const bool localRecordingActive = trackRecordingWorkflow_.inputTakeActive() || loopbackRecorder_.isRunning();
             const int key = keyEvent->key();
 
             const auto currentView = [this]() -> QString {
@@ -1354,7 +1355,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
                 return true;
             }
             if (noModifiers && key == Qt::Key_Space) {
-                if (!repeated && performanceTrackToggle_ &&
+                if (!repeated && localRecordingActive) {
+                    startArmedLooperLaneRecording();
+                } else if (!repeated && performanceTrackToggle_ &&
                     performanceTrackToggle_->isEnabled()) {
                     performanceTrackToggle_->click();
                 }
@@ -1397,7 +1400,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
                 return true;
             }
             if (controlOnly && key == Qt::Key_R) {
-                if (!repeated && currentView() == QStringLiteral("looper") &&
+                if (!repeated && localRecordingActive) {
+                    startArmedLooperLaneRecording();
+                } else if (!repeated && currentView() == QStringLiteral("looper") &&
                     (trackRecordingWorkflow_.laneArmed() || trackRecordingWorkflow_.inputTakeActive() ||
                      loopbackRecorder_.isRunning()) && startArmedLaneRecordingButton_ &&
                     startArmedLaneRecordingButton_->isEnabled()) {
@@ -9799,6 +9804,12 @@ void MainWindow::handleRecordingGroupStart(const QJsonObject& message)
     const std::uint64_t targetFrame = rawFrameFromMusicalFrame(
         targetMusical, position.renderOffsetFrames);
 
+    // Loop markers are authoritative and ordered before this group start on
+    // the control stream. Listening peers may have an unrelated old take plan.
+    const auto loop = trackController_.effectiveLoop(activeTrackSampleRate(),
+        bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()));
+    const auto sourceFrame = static_cast<std::uint64_t>(loop.startFrame);
+
     activeRecordingGroupId_ = groupId;
     activeRecordingGroupParticipants_ = participantsForGroup;
     activeRecordingGroupStartMessage_ = message;
@@ -9814,14 +9825,14 @@ void MainWindow::handleRecordingGroupStart(const QJsonObject& message)
             message.value(QStringLiteral("count_in_bars")).toInt());
     } else if (!sessionController_.isServer()) {
         if (!trackRecordingWorkflow_.scheduleRecordingTransport(
-                countdownFrame, targetFrame, targetMusical, true)) {
+                countdownFrame, targetFrame, targetMusical, sourceFrame, true)) {
             appendLog(QStringLiteral(
                 "could not adopt the synced recording group transport"));
         }
     }
     if (sessionController_.isServer()) {
         if (!trackRecordingWorkflow_.scheduleRecordingTransport(
-                countdownFrame, targetFrame, targetMusical)) {
+                countdownFrame, targetFrame, targetMusical, sourceFrame)) {
             appendLog(QStringLiteral(
                 "could not publish the synced recording group transport"));
         }
@@ -11036,12 +11047,15 @@ void MainWindow::applyPreparedMixResult(PreparedMixResult result)
         track.acceptedBpm = bankMetronomePattern(resultBank).bpm;
         updateTrackControls();
         loadTrackWaveform();
+        const auto timelineFrames = static_cast<qint64>(std::llround(
+            bankExactOutputFrames(resultBank, activeTrackSampleRate()) / preparedMixLifecycle_.active().listeningSpeed));
+        const auto loop = trackController_.effectiveLoop(activeTrackSampleRate(), timelineFrames);
         const TrackRecordingWorkflow::PreparedAttachPlan attachPlan =
             trackRecordingWorkflow_.preparedAttachPlan(
                 metronomeTransport_.grid().position(),
-                static_cast<qint64>(std::llround(bankExactOutputFrames(resultBank, activeTrackSampleRate()) /
-                    preparedMixLifecycle_.active().listeningSpeed)),
-                preparedMixLifecycle_.active().listeningSpeed);
+                qMax(timelineFrames, loop.endFrame),
+                preparedMixLifecycle_.active().listeningSpeed,
+                {static_cast<std::uint64_t>(loop.startFrame), static_cast<std::uint64_t>(loop.endFrame)});
         loadPreparedMixIntoEngine(
             attachPlan.targetFrame,
             attachPlan.sourceFrame,

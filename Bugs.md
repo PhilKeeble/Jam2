@@ -22,9 +22,12 @@ trimming in track view restarts track, seeking?, more daw like?
 
 in the 3 pooper jam, jacks wifi network caused me and james to have higher latency between eachother when it shouldnt have needed too. It should have only increased latency between jack and me for example.
 
+MNaybe make like an initial setup guide thing
+
 ## Bugs Global
 
-
+robbie recorded bars 5 but i heard bar 1, only of first - fixed
+record shortcut - fixed
 
 ## Bugs - Windows
 
@@ -40,8 +43,7 @@ in the 3 pooper jam, jacks wifi network caused me and james to have higher laten
 save defaults on join jam doesnt save name to general
 
 # DAW mode
-takes can lead to a double bounce of the track - fixed maybe 
-loop bar not syncing - fixed
+
 
 
 ### Sound references

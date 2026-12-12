@@ -650,14 +650,69 @@ void testInputTakeLifecycle()
         "owned command rejection must fail the take, release GUI state, and cancel the recorder");
 
     fake.clearCommands();
-    require(!workflow.scheduleRecordingTransport(30, 20, 25) && fake.commands.empty(),
+    require(!workflow.scheduleRecordingTransport(30, 20, 25, 0) && fake.commands.empty(),
         "recording transport must reject inverted schedule");
-    require(workflow.scheduleRecordingTransport(10, 20, 25, true),
+    require(workflow.scheduleRecordingTransport(10, 20, 25, 0, true),
         "recording transport must accept valid local schedule");
     requireTypes(fake.commands, {
         jam2::EngineCommandType::PreparedSeek,
         jam2::EngineCommandType::PreparedPlay,
         jam2::EngineCommandType::ScheduleTransport}, "recording transport");
+}
+
+void testSharedLoopRecordingTransport()
+{
+    FakeRuntime fake;
+    fake.snapshot.sample_rate = 48000;
+    auto workflow = fake.workflow();
+    TrackRecordingPlan plan;
+    plan.loopStart = plan.firstFrame = 0;
+    plan.loopEnd = 576000; // A listener retains its previous bar-1 recording plan.
+    require(workflow.configureRecording(plan), "configure bars 5-9 recording");
+    require(workflow.scheduleRecordingTransport(10000, 20000, 20000, 576000),
+        "schedule a stopped shared recording in bars 5-9");
+    require(fake.commands.front().frame_end == 576000 &&
+            fake.commands.back().transport_source_frame == 576000,
+        "the local playback seek and published recording transport must both start at bar 5");
+    require(workflow.recordingPlan().firstFrame == 0,
+        "scheduling another peer's recording must not rewrite the listener's take plan");
+    auto snapshot = fake.snapshot;
+    snapshot.transport_revision = snapshot.transport_commit_count = 1;
+    snapshot.transport_action = jam2::EngineTransportAction::RecordStart;
+    snapshot.transport_source_frame = 576000;
+    snapshot.transport_target_frame = 20000;
+    snapshot.engine_frame = 32000;
+    workflow.consumeSnapshot(snapshot, {});
+    auto position = runningPosition();
+    position.rawCurrentFrame = snapshot.engine_frame;
+    require(workflow.currentAudiblePositionMs(position, 12000, 12000, 24000) == 12250,
+        "silent recording playback starts at the shared source origin even without a prepared WAV");
+    position.rawCurrentFrame = position.currentFrame = 608000;
+    position.absoluteBeat = 25;
+    const TrackRecordingWorkflow::PlaybackLoop loop{576000, 1152000};
+    const auto silentAttach = workflow.preparedAttachPlan(position, 1152000, 1.0, loop);
+    require(silentAttach.alignToTransport && silentAttach.sourceFrame ==
+                576000 + (silentAttach.targetFrame - 20000) % 576000,
+        "the first received WAV joins the selected passage after an odd loop wrap");
+    snapshot.engine_frame = position.rawCurrentFrame;
+    snapshot.prepared_source_playing = true;
+    snapshot.prepared_source_frame = 700000;
+    workflow.consumeSnapshot(snapshot, {});
+    const auto runningAttach = workflow.preparedAttachPlan(position, 1152000, 1.0, loop);
+    require(runningAttach.alignToTransport && runningAttach.sourceFrame ==
+                700000 + runningAttach.targetFrame - snapshot.engine_frame,
+        "replacement WAV follows the actual engine source rather than an old recording origin");
+    fake.clearCommands();
+    require(!workflow.scheduleRecordingTransport(10000, 20000, 20000, 300ULL * 48000 + 1) && fake.commands.empty(),
+        "out-of-range recording source is rejected without submitting commands");
+    for (int rejected = 0; rejected < 3; ++rejected) {
+        FakeRuntime unavailable;
+        auto failed = unavailable.workflow();
+        unavailable.rejectAt = rejected;
+        require(!failed.scheduleRecordingTransport(10000, 20000, 20000, 576000) &&
+                unavailable.commands.size() == static_cast<std::size_t>(rejected + 1),
+            "recording transport submission failures stop at the rejected command");
+    }
 }
 
 void testLoopPunchCountdownSnapshots()
@@ -1061,6 +1116,7 @@ int main(int argc, char** argv)
         testPreparedAndTransportCommands();
         testSnapshotsAndCountdown();
         testInputTakeLifecycle();
+        testSharedLoopRecordingTransport();
         testLoopPunchCountdownSnapshots();
         testInputTakeSubmissionFailures();
         testRecordingMetronomeOverrides();

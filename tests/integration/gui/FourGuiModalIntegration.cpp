@@ -1556,6 +1556,152 @@ bool exerciseLoopbackSharing(
     return true;
 }
 
+// Start with a WAV at bar 1, then record into an empty bar-5 loop. Observe
+// every real engine, including the creator and the two listening joiners.
+bool exerciseEmptyLoopRecording(FourPeerCoordinator& coordinator, bool shortenSection)
+{
+    std::array<QJsonObject, FourPeerCoordinator::kPeerCount> states;
+    auto& creator = coordinator.peer(0);
+    if (!send(creator, {{"type", "song.resize"}, {"id", "empty-loop-extend"}, {"section", 0}, {"beats", 36}}) ||
+        !receiveApplied(creator, "empty-loop-extend") ||
+        !send(creator, {{"type", "performance.metronome"}, {"id", "empty-loop-tempo"},
+            {"enabled", true}, {"bpm", 240}}) || !receiveApplied(creator, "empty-loop-tempo")) return false;
+    if (!waitForAll(coordinator, "extended ruler and prepared audio before selecting an empty loop",
+            [](std::size_t, const QJsonObject& state) {
+                const auto c = state.value("content").toObject();
+                return c.value("first_section").toObject().value("beats").toInt() == 36 &&
+                    c.value("track_duration_ms").toInt() == 9000 &&
+                    !c.value("prepared_mix_worker_running").toBool();
+            }, states, 20s)) return false;
+    for (std::size_t i = 0; i < states.size(); ++i)
+        if (!invokeAndReceive(coordinator.peer(i), QStringLiteral("empty-loop-open-%1").arg(i), "workspace.open.looper", "click")) return false;
+    if (!invokeAndReceive(creator, "empty-loop-unsnap", "looper.grid-lock", "set-checked", false)) return false;
+    for (const auto [ms, control] : {std::pair{4000, "looper.loop.start"}, std::pair{8000, "looper.loop.end"}}) {
+        if (!invokeAndReceive(creator, QStringLiteral("empty-loop-seek-%1").arg(ms), "looper.playback-cursor", "set-value", ms) ||
+            !waitForAll(coordinator, "stopped cursor before loop edit", [=](std::size_t, const QJsonObject& state) {
+                return state.value("content").toObject().value("track_playhead_ms").toInteger() == ms;
+            }, states, 15s) ||
+            !invokeAndReceive(creator, QStringLiteral("empty-loop-marker-%1").arg(ms), control, "click")) return false;
+    }
+    if (!send(creator, {{"type", "song.resize"}, {"id", "empty-loop-shorten"}, {"section", 0}, {"beats", shortenSection ? 16 : 32}}) ||
+            !receiveApplied(creator, "empty-loop-shorten")) return false;
+    if (!waitForAll(coordinator, "empty-loop markers and section updates settle",
+            [=](std::size_t, const QJsonObject& state) {
+                const auto c = state.value("content").toObject();
+                return c.value("first_section").toObject().value("beats").toInt() == (shortenSection ? 16 : 32) &&
+                    c.value("track_loop_start_seconds").toDouble() == 4 &&
+                    c.value("track_loop_end_seconds").toDouble() == 8 &&
+                    !c.value("prepared_mix_worker_running").toBool() &&
+                    c.value("file_tasks_active").toInt() == 0;
+            }, states, 20s)) return false;
+    for (const auto& state : states) {
+        const auto c = state.value("content").toObject();
+        if (!c.value("track_loop_effective_enabled").toBool() ||
+            c.value("track_loop_effective_start_frame").toInteger() != 192000 ||
+            c.value("track_loop_effective_end_frame").toInteger() != 384000) {
+            fail("empty bars 5-9 must keep exact engine loop bounds even when existing content/section ends at bar 5");
+            return false;
+        }
+    }
+    // A joiner records first; the creator records after the WAV has arrived.
+    // This also exercises Space and the configured Record shortcut as Stop.
+    for (const std::size_t recordingPeer : {std::size_t{1}, std::size_t{0}}) {
+        auto& recorder = coordinator.peer(recordingPeer);
+        if (!invokeAndReceive(recorder, "empty-loop-add", "looper.lane.add-empty", "click")) return false;
+        const auto added = runtimeSnapshot(recorder, "empty-loop-added");
+        if (!added) return false;
+        const auto ids = added->value("content").toObject().value("active_bank_lane_ids").toArray();
+        const auto lane = QStringLiteral("looper.lane.%1").arg(ids.size() - 1);
+        if (!invokeAndReceive(recorder, "empty-loop-select", lane + ".select", "click") ||
+            !invokeAndReceive(recorder, "empty-loop-arm", lane + ".arm", "click") ||
+            !invokeAndReceive(recorder, "empty-loop-count-in", "looper.recording.count-in", "set-checked", true) ||
+            !invokeAndReceive(recorder, "empty-loop-record", "looper.edit.record", "click")) return false;
+        if (!waitForAll(coordinator, "all four peers commit the bar-5 recording start",
+                [=](std::size_t i, const QJsonObject& state) {
+                    const auto c = state.value("content").toObject();
+                    return state.value("performance").toObject().value("global_transport_playing").toBool() &&
+                        (i != recordingPeer || (c.value("track_live_recording_active").toBool() &&
+                            c.value("track_record_frames").toInteger() > 4800));
+                }, states, 15s)) return false;
+        const auto deadline = std::chrono::steady_clock::now() + 15s;
+        bool wrapped = false;
+        do {
+            for (std::size_t i = 0; i < states.size(); ++i) {
+                const auto state = runtimeSnapshot(coordinator.peer(i), QStringLiteral("empty-loop-live-%1").arg(i));
+                if (!state) return false;
+                states[i] = *state;
+                const auto c = state->value("content").toObject();
+                const auto perf = state->value("performance").toObject();
+                const auto frame = perf.value("prepared_source_frame").toInteger(-1);
+                const auto marker = c.value("track_playhead_ms").toInteger(-1);
+                if (frame < 192000 || frame >= 384000 || marker < 4000 || marker > 8000) {
+                    fail(QStringLiteral("peer %1 left bars 5-9 during recording: source=%2 marker_ms=%3")
+                        .arg(i).arg(frame).arg(marker));
+                    return false;
+                }
+                if (i == recordingPeer) {
+                    const auto cursor = c.value("track_live_recording_cursor_frame").toInteger(-1);
+                    if (cursor < 192000 || cursor >= 384000) { fail("recorder cursor left selected loop"); return false; }
+                    wrapped = c.value("track_record_frames").toInteger() > (recordingPeer == 1 ? 1 : 2) * 192000 + 4800;
+                }
+            }
+        } while (!wrapped && std::chrono::steady_clock::now() < deadline);
+        if (!wrapped) { fail("recording did not complete the required loop wraps"); return false; }
+        if (recordingPeer == 1 && (!send(recorder, {{"type", "looper.transfer.pause"}, {"id", "empty-loop-delay-wav"},
+                {"point", "outgoing-validation"}}) || !receiveApplied(recorder, "empty-loop-delay-wav"))) return false;
+        if (recordingPeer == 0 && !invokeAndReceive(recorder, "empty-loop-other-view", "workspace.open.metronome", "click")) return false;
+        if (!invokeAndReceive(recorder, "empty-loop-stop-key", "workspace.open.looper", "key-press",
+                recordingPeer == 1 ? "Space" : "Ctrl+R")) return false;
+        if (recordingPeer == 1) {
+            if (!waitForAll(coordinator, "stopped recording while the first WAV is delayed",
+                    [=](std::size_t i, const QJsonObject& state) {
+                        const auto c = state.value("content").toObject();
+                        return !c.value("lane_recording_protected").toBool() &&
+                            (i != recordingPeer || c.value("transfer").toObject().value("pause_active").toString() == "outgoing-validation");
+                    }, states, 20s)) return false;
+            for (std::size_t i = 0; i < states.size(); ++i) {
+                const auto perf = states[i].value("performance").toObject();
+                const auto frame = perf.value("prepared_source_frame").toInteger();
+                const auto marker = states[i].value("content").toObject().value("track_playhead_ms").toInteger();
+                // During an asynchronous song load there may be no prepared
+                // source. The transport still owns the silent loop position.
+                if (!perf.value("global_transport_playing").toBool() || marker < 4000 || marker > 8000 ||
+                    (perf.value("prepared_source_playing").toBool() && (frame < 192000 || frame >= 384000))) {
+                    fail(QStringLiteral("delayed WAV moved peer %1 outside loop: frame=%2 marker=%3 prepared=%4")
+                        .arg(i).arg(frame).arg(marker).arg(perf.value("prepared_source_playing").toBool()));
+                    return false;
+                }
+            }
+            if (!send(recorder, {{"type", "looper.transfer.release"}, {"id", "empty-loop-release-wav"}}) ||
+                !receiveApplied(recorder, "empty-loop-release-wav")) return false;
+        }
+        if (!waitForAll(coordinator, "recording shortcut stops capture and preserves shared playback",
+                [](std::size_t, const QJsonObject& state) {
+                    const auto c = state.value("content").toObject();
+                    return !c.value("lane_recording_protected").toBool() &&
+                        !c.value("track_live_recording_active").toBool() &&
+                        state.value("performance").toObject().value("global_transport_playing").toBool() &&
+                        state.value("performance").toObject().value("prepared_source_playing").toBool() &&
+                        c.value("pending_asset_count").toInt() == 0 && c.value("file_tasks_active").toInt() == 0 &&
+                        c.value("pending_track_contributions").toArray().isEmpty() &&
+                        c.value("outgoing_track_batches").toArray().isEmpty() && !c.value("prepared_mix_worker_running").toBool();
+                }, states, 20s)) return false;
+        for (std::size_t i = 0; i < states.size(); ++i) {
+            const auto state = runtimeSnapshot(coordinator.peer(i), QStringLiteral("empty-loop-reloaded-%1").arg(i));
+            if (!state) return false;
+            const auto frame = state->value("performance").toObject().value("prepared_source_frame").toInteger();
+            if (frame < 192000 || frame >= 384000) { fail("completed WAV reload moved playback outside bars 5-9"); return false; }
+        }
+        if (!invokeAndReceive(recorder, "empty-loop-return-view", "workspace.open.looper", "click") ||
+            !invokeAndReceive(creator, "empty-loop-stop-playback", "performance.track-toggle", "click") ||
+            !waitForAll(coordinator, "shared playback stopped between recordings", [](std::size_t, const QJsonObject& state) {
+                return !state.value("performance").toObject().value("global_transport_playing").toBool();
+            }, states, 15s) ||
+            !invokeAndReceive(recorder, "empty-loop-disarm", lane + ".arm", "click")) return false;
+    }
+    return true;
+}
+
 bool exerciseLocalFakeAudioWorkflow(AutomationProcess& peer)
 {
     const QString prefix = QStringLiteral("local-fake-audio-");
@@ -1763,7 +1909,10 @@ int main(int argc, char* argv[])
     const bool loopbackSyncManual = argc == 3 &&
         QString::fromLocal8Bit(argv[2]) == QStringLiteral("loopback-sync-manual");
     const bool trackRevamp = argc == 3 && QString::fromLocal8Bit(argv[2]) == QStringLiteral("track-revamp");
-    const bool loopbackSync = loopbackSyncAuto || loopbackSyncManual || trackRevamp;
+    const bool emptyLoopStart = argc == 3 && QString::fromLocal8Bit(argv[2]) == "empty-loop-start";
+    const bool emptyLoopBounds = argc == 3 && QString::fromLocal8Bit(argv[2]) == "empty-loop-bounds";
+    const bool emptyLoop = emptyLoopStart || emptyLoopBounds;
+    const bool loopbackSync = loopbackSyncAuto || loopbackSyncManual || trackRevamp || emptyLoop;
     const bool groovesOnly = argc == 3 && QString::fromLocal8Bit(argv[2]) == QStringLiteral("grooves-only");
     if (argc == 3 && !startupOnly && !loopbackOnly && !loopbackSync && !groovesOnly) {
         std::cerr << "unknown modal test mode\n";
@@ -1899,8 +2048,9 @@ int main(int argc, char* argv[])
         if (loopbackSync)
         {
             if (!exerciseLoopbackSharing(coordinator, portReservations, ports,
-                                         loopbackSyncAuto || trackRevamp, trackRevamp))
+                                         loopbackSyncAuto || trackRevamp || emptyLoop, trackRevamp))
                 return 1;
+            if (emptyLoop && !exerciseEmptyLoopRecording(coordinator, emptyLoopBounds)) return 1;
             if (trackRevamp)
             {
                 std::array<QJsonObject, FourPeerCoordinator::kPeerCount> states;

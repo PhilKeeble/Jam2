@@ -163,10 +163,14 @@ public:
     qint64 currentTransportPositionMs(
         const PlaybackGrid::Position& enginePosition,
         qint64 durationMs) const noexcept;
+    struct PlaybackLoop {
+        std::uint64_t startFrame = 0, endFrame = 0;
+    };
     PreparedAttachPlan preparedAttachPlan(
         const PlaybackGrid::Position& enginePosition,
         qint64 preparedFrames,
-        double preparedSpeed = 1.0) const noexcept;
+        double preparedSpeed = 1.0,
+        PlaybackLoop loop = {0, 0}) const noexcept;
 
     void consumeSnapshot(
         const jam2::EngineSnapshot& snapshot,
@@ -201,6 +205,7 @@ public:
         std::uint64_t countdownStartFrame,
         std::uint64_t targetFrame,
         std::uint64_t targetMusicalFrame,
+        std::uint64_t sourceFrame,
         bool localOnly = false) noexcept;
     bool stopInputTake(std::uint64_t targetFrame) noexcept;
     TrackTakeCompletion consumeTrackTakeEvent(const jam2::EngineEvent& event);

@@ -781,7 +781,8 @@ TrackRecordingWorkflow::PreparedAttachPlan
 TrackRecordingWorkflow::preparedAttachPlan(
     const PlaybackGrid::Position& enginePosition,
     qint64 preparedFrames,
-    double preparedSpeed) const noexcept
+    double preparedSpeed,
+    PlaybackLoop loop) const noexcept
 {
     if (!global_transport_requested_playing_ || preparedFrames <= 0) {
         return {};
@@ -798,10 +799,20 @@ TrackRecordingWorkflow::preparedAttachPlan(
         return {};
     }
 
+    const bool passage = loop.endFrame > loop.startFrame;
+    const auto advance = [&](std::uint64_t source, std::uint64_t elapsed) {
+        return jam2::advance_looped_source(source, elapsed, passage ? loop.startFrame : 0,
+            passage ? loop.endFrame : static_cast<std::uint64_t>(preparedFrames),
+            static_cast<std::uint64_t>(preparedFrames));
+    };
+    // A newly received take replaces the WAV, not the running passage. Use
+    // the actual source anchor so odd loop passes cannot attach in the intro.
+    if (passage && prepared_playing_ && targetFrame >= static_cast<std::uint64_t>(prepared_engine_frame_)) {
+        return {true, targetFrame, advance(static_cast<std::uint64_t>(qMax<qint64>(0, prepared_source_frame_)),
+            targetFrame - static_cast<std::uint64_t>(prepared_engine_frame_))};
+    }
     if (manual_seek_valid_ && targetFrame >= manual_seek_engine_) {
-        const auto frames = static_cast<std::uint64_t>(preparedFrames);
-        const auto source = (manual_seek_source_ % frames + (targetFrame - manual_seek_engine_) % frames) % frames;
-        return {true,targetFrame,source};
+        return {true, targetFrame, advance(manual_seek_source_, targetFrame - manual_seek_engine_)};
     }
 
     const std::uint64_t elapsed = targetFrame >= songStart
@@ -814,12 +825,17 @@ TrackRecordingWorkflow::preparedAttachPlan(
             jam2::transport_musical_frame_from_raw(songStart, enginePosition.renderOffsetFrames));
         const double source = std::max(0.0, enginePosition.tempo.position(targetMusical) - origin) /
             std::clamp(preparedSpeed, 0.10, 2.0);
-        return {true, targetFrame, static_cast<std::uint64_t>(std::fmod(source, static_cast<double>(preparedFrames)))};
+        if (!passage)
+            return {true, targetFrame, static_cast<std::uint64_t>(std::fmod(source, static_cast<double>(preparedFrames)))};
+        if (source >= static_cast<double>(loop.endFrame))
+            return {true, targetFrame, loop.startFrame + static_cast<std::uint64_t>(std::fmod(
+                source - static_cast<double>(loop.endFrame), static_cast<double>(loop.endFrame - loop.startFrame)))};
+        return {true, targetFrame, advance(0, static_cast<std::uint64_t>(source))};
     }
     return {
         true,
         targetFrame,
-        elapsed % static_cast<std::uint64_t>(preparedFrames)};
+        advance(0, elapsed)};
 }
 
 void TrackRecordingWorkflow::consumeSnapshot(
@@ -847,12 +863,13 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (snapshot.transport_revision > observed_transport_revision_) {
         observed_transport_revision_ = snapshot.transport_revision;
-        if (snapshot.transport_action == jam2::EngineTransportAction::TrackRestart && snapshot.transport_source_frame > 0) {
+        const bool sourceStart = snapshot.transport_action == jam2::EngineTransportAction::TrackRestart ||
+            snapshot.transport_action == jam2::EngineTransportAction::RecordStart;
+        if (sourceStart && snapshot.transport_source_frame > 0) {
             noteManualPreparedSeek(snapshot.transport_source_frame, snapshot.transport_target_frame);
         }
-        if ((snapshot.transport_action == jam2::EngineTransportAction::TrackRestart &&
-             snapshot.transport_target_frame != manual_seek_engine_) ||
-            snapshot.transport_action == jam2::EngineTransportAction::RecordStart ||
+        if ((sourceStart && (snapshot.transport_source_frame == 0 ||
+             snapshot.transport_target_frame != manual_seek_engine_)) ||
             snapshot.transport_action == jam2::EngineTransportAction::TrackStop) manual_seek_valid_ = false;
         if (snapshot.transport_pending &&
             (snapshot.transport_action == jam2::EngineTransportAction::TrackRestart ||
@@ -1282,16 +1299,18 @@ bool TrackRecordingWorkflow::scheduleRecordingTransport(
     std::uint64_t countdownStartFrame,
     std::uint64_t targetFrame,
     std::uint64_t targetMusicalFrame,
+    std::uint64_t sourceFrame,
     bool localOnly) noexcept
 {
-    if (targetFrame == 0 || countdownStartFrame > targetFrame) return false;
+    if (targetFrame == 0 || countdownStartFrame > targetFrame ||
+        sourceFrame > 300ULL * static_cast<std::uint64_t>(qMax(1, prepared_sample_rate_))) return false;
     const auto snapshot = snapshot_provider_ ? snapshot_provider_() : jam2::EngineSnapshot{};
     if (snapshot.prepared_source_playing || global_transport_playing_)
         return true;
     jam2::EngineCommand seek;
     seek.type = jam2::EngineCommandType::PreparedSeek;
     seek.frame = targetFrame;
-    seek.frame_end = recording_plan_.looping() ? recording_plan_.firstFrame : 0;
+    seek.frame_end = sourceFrame;
     if (!submit(seek)) return false;
     jam2::EngineCommand play;
     play.type = jam2::EngineCommandType::PreparedPlay;
@@ -1301,6 +1320,7 @@ bool TrackRecordingWorkflow::scheduleRecordingTransport(
     transport.type = jam2::EngineCommandType::ScheduleTransport;
     transport.transport_local_only = localOnly;
     transport.transport_action = jam2::EngineTransportAction::RecordStart;
+    transport.transport_source_frame = sourceFrame;
     transport.transport_target_frame = targetFrame;
     transport.transport_musical_frame = targetMusicalFrame;
     transport.transport_countdown_start_frame = countdownStartFrame;

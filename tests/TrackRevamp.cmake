@@ -60,3 +60,15 @@ add_custom_target(jam2_tests_track_revamp DEPENDS jam2 jam2_track_revamp_tests j
 add_dependencies(jam2_tests_gui jam2_track_revamp_tests)
 add_dependencies(jam2_tests_unit jam2_track_revamp_tests)
 add_dependencies(jam2_tests_all jam2_track_revamp_tests)
+
+add_test(NAME jam2_four_empty_loop_start_integration COMMAND $<TARGET_FILE:jam2_four_gui_modal_integration>
+    "${JAM2_TEST_PUBLIC_EXECUTABLE}" empty-loop-start)
+add_test(NAME jam2_four_empty_loop_bounds_integration COMMAND $<TARGET_FILE:jam2_four_gui_modal_integration>
+    "${JAM2_TEST_PUBLIC_EXECUTABLE}" empty-loop-bounds)
+set_tests_properties(jam2_four_empty_loop_start_integration jam2_four_empty_loop_bounds_integration PROPERTIES
+    LABELS "integration;gui;track-revamp;four-peer;fake-audio;recording;transport;shared-content;wav"
+    TIMEOUT 120 PROCESSORS 4)
+if(WIN32)
+    set_tests_properties(jam2_four_empty_loop_start_integration jam2_four_empty_loop_bounds_integration PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()

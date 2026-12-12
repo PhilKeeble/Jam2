@@ -1231,7 +1231,7 @@ qint64 TrackTimelineWidget::extent() const
 {
     if (gesture_.kind != Drag::None && gesture_.extent > 0)
         return gesture_.extent;
-    qint64 end = qMax(minimumFrames_, liveEnd_);
+    qint64 end = qMax(qMax(minimumFrames_, liveEnd_), loop_.valid() ? loop_.end : 0LL);
     if (recording_.active)
         end = qMax(end, recording_.startFrame + recording_.frames);
     for (const auto& v : laneViews())
@@ -1514,7 +1514,7 @@ void TrackTimelineWidget::setRecordingStatus(bool active, const QString& summary
     syncRecordingControls();
     recordButton_->setEnabled(recordActionAvailable());
     recordButton_->setText(active ? QStringLiteral("Stop") : QStringLiteral("Record"));
-    recordButton_->setToolTip(active ? QStringLiteral("Stop recording; playback keeps running")
+    recordButton_->setToolTip(active ? QStringLiteral("Stop recording (Space or %1+R); playback keeps running").arg(primaryModifierLabel())
                                      : QStringLiteral("Start recording on the armed track"));
     recordButton_->setIcon(editIcon(active ? QStringLiteral("record-stop") : QStringLiteral("record")));
     const auto settingsCaption = QStringLiteral("SETTINGS \u00b7 %1").arg(summary);

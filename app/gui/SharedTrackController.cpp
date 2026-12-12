@@ -178,27 +178,32 @@ SharedTrackController::EffectiveLoop SharedTrackController::effectiveLoop(
     qint64 frames) const noexcept
 {
     EffectiveLoop result;
-    if (!model_.loopEnabled || sampleRate <= 0 || frames <= 0) return result;
+    if (!model_.loopEnabled || sampleRate <= 0 || frames < 0) return result;
 
-    const auto frameAt = [sampleRate, frames](double seconds, qint64 fallback) {
+    const auto frameAt = [sampleRate](double seconds, qint64 fallback) {
         if (!std::isfinite(seconds) || seconds < 0.0) return fallback;
         const long double scaled = static_cast<long double>(seconds) *
             static_cast<long double>(sampleRate);
-        if (scaled >= static_cast<long double>(frames)) return frames;
+        constexpr auto maximum = (std::numeric_limits<qint64>::max)() - 1;
+        if (scaled >= static_cast<long double>(maximum)) return maximum;
         return qMax<qint64>(0, static_cast<qint64>(std::llround(scaled)));
     };
+    const qint64 requestedEnd = model_.loopEndSeconds > model_.loopStartSeconds
+        ? frameAt(model_.loopEndSeconds, frames)
+        : frames;
+    // Explicit markers own the playback passage, including unrecorded space.
+    // The source renders silence past the loaded WAV until the passage wraps.
+    const qint64 timelineFrames = qMax(frames, requestedEnd);
+    if (timelineFrames <= 0) return result;
     result.enabled = true;
     result.startFrame = qBound<qint64>(
         0,
         frameAt(model_.loopStartSeconds, 0),
-        frames - 1);
-    const qint64 requestedEnd = model_.loopEndSeconds > model_.loopStartSeconds
-        ? frameAt(model_.loopEndSeconds, frames)
-        : frames;
+        timelineFrames - 1);
     result.endFrame = qBound<qint64>(
         result.startFrame + 1,
         requestedEnd,
-        frames);
+        timelineFrames);
     return result;
 }
 

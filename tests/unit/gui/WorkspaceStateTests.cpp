@@ -466,6 +466,25 @@ void testSharedTrackLoopAndProjectState(const QString& fixtureRoot)
         "failed project decoding must not mutate the live shared-track model");
 }
 
+void testLoopBeyondRecordedContent()
+{
+    SharedTrackController controller;
+    controller.model().loopStartSeconds = 12.0;
+    controller.model().loopEndSeconds = 24.0;
+    for (const qint64 contentFrames : {0LL, 576000LL, 1152000LL}) {
+        const auto loop = controller.effectiveLoop(48000, contentFrames);
+        require(loop.enabled && loop.startFrame == 576000 && loop.endFrame == 1152000,
+            "bars 5-9 must keep their exact playback bounds before and after the first WAV arrives");
+    }
+    controller.model().loopStartSeconds = -1;
+    const auto openStart = controller.effectiveLoop(48000, 576000);
+    require(openStart.enabled && openStart.startFrame == 0 && openStart.endFrame == 1152000,
+        "an explicit loop end includes empty space beyond recorded content");
+    controller.clearLoop();
+    require(!controller.effectiveLoop(48000, 0).enabled,
+        "an empty timeline without explicit markers has no finite audio loop");
+}
+
 void testLooperRename()
 {
     LooperProject project;
@@ -499,6 +518,7 @@ int main(int argc, char** argv)
         testSharedTrackState();
         testListeningToolsSummary();
         testSharedTrackLoopAndProjectState(root.path());
+        testLoopBeyondRecordedContent();
         testLooperRename();
         std::cout << "Workspace state tests passed\n";
         return 0;

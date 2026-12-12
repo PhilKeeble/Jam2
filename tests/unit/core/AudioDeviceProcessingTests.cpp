@@ -1562,6 +1562,43 @@ void testLoopedPunchMetronomePhase()
     }
 }
 
+void testRecordingIntoSilentLoopTail()
+{
+    using Source = jam2::audio::PreparedTrackSource;
+    Source source(64);
+    const int slot = source.claimLoadingSlot();
+    expect(slot >= 0, "empty loop fixture claims its initial WAV");
+    if (slot < 0) return;
+    std::fill_n(source.loadingData(slot), 16, std::int16_t{8000});
+    expect(source.publishReady(slot, 16, 48000), "publish audio in the preceding passage");
+    Source::Command swap, loop, seek, play;
+    swap.type = Source::CommandType::Swap; swap.slot = slot;
+    loop.type = Source::CommandType::SetLoop; loop.sourceFrame = 16; loop.loopEndFrame = 32; loop.timelineEndFrame = 16;
+    seek.type = Source::CommandType::Seek; seek.sourceFrame = 16;
+    play.type = Source::CommandType::Play;
+    expect(source.enqueueBatch(std::array{swap, loop, seek, play}), "start audio at the empty loop passage");
+    std::array<std::int32_t, 37> output{};
+    for (std::uint64_t raw = 0; raw < 4 * output.size(); raw += output.size()) {
+        output.fill(0);
+        source.mix(output.data(), output.size(), raw);
+        expect(std::all_of(output.begin(), output.end(), [](auto sample) { return sample == 0; }) &&
+                source.playing() && source.sourceFrame() >= 16 && source.sourceFrame() < 32,
+            "empty loop renders silence over multiple wraps without replaying preceding content");
+    }
+    const int received = source.claimLoadingSlot();
+    expect(received >= 0, "claim received loop WAV");
+    if (received < 0) return;
+    std::fill_n(source.loadingData(received), 16, std::int16_t{8000});
+    std::fill_n(source.loadingData(received) + 16, 16, std::int16_t{4000});
+    expect(source.publishReady(received, 32, 48000), "publish the first completed loop take");
+    swap.slot = received; swap.sourceFrame = source.sourceFrame();
+    expect(source.enqueue(swap), "attach received WAV at the running loop position");
+    output.fill(0);
+    source.mix(output.data(), output.size(), 4 * output.size());
+    expect(std::all_of(output.begin(), output.end(), [](auto sample) { return sample == (4000 << 16); }),
+        "received loop content plays throughout wraps without leaking preceding audio");
+}
+
 void testRecordingMetronomePriority()
 {
     for (const bool global : {false, true})
@@ -1837,6 +1874,7 @@ int main()
     testMetronomeOutput();
     testMetronomeSeekPhase();
     testLoopedPunchMetronomePhase();
+    testRecordingIntoSilentLoopTail();
     testRecordingMetronomePriority();
     testHeadlessUsesSharedPipeline();
     if (failures != 0) {

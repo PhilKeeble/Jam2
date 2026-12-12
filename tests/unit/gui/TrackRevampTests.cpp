@@ -1432,6 +1432,9 @@ void recordingControls()
                 !button(widget, "export")->isEnabled() && !button(widget, "share-now")->isEnabled(),
             "recording protection locks options and sharing actions");
     widget.setRecordingStatus(true, "RECORDING");
+    require(button(widget, "record")->toolTip().contains("Space") &&
+                button(widget, "record")->toolTip().contains("+R"),
+        "the active recording action describes both Stop shortcuts");
     require(controls.recordingClick->isEnabled() && !controls.countIn->isEnabled(),
             "the recording click remains usable while local recording protects setup controls");
     const bool clickBefore = controls.recordingClick->isChecked();
@@ -2409,7 +2412,7 @@ void punchSchedule()
                     "overdub gates map across wrapping punch window and exclude backing from capture");
     }
     const auto commandCount = loopCommands.size();
-    require(looping.scheduleRecordingTransport(10000, 12000, 12000, true) &&
+    require(looping.scheduleRecordingTransport(10000, 12000, 12000, 0, true) &&
                 loopCommands.size() == commandCount,
             "coordinator and observers preserve running playback when joining recording group");
     require(looping.stopInputTake(60000) &&
@@ -2767,6 +2770,19 @@ void emptyTimelinePlayback()
     workflow.consumeSnapshot(snapshot, {});
     require(workflow.currentAudiblePositionMs(position, 10000) == 0, "stopping empty playback resets the playhead");
 }
+void emptyLoopTimelineExtent()
+{
+    TrackTimelineWidget widget;
+    widget.setLanes({}, -1, 0, -1, 48000, 576000, 80, 1, false);
+    widget.setLoopEnabled(true);
+    widget.setPlaybackMarkers(12000, 12000, 24000);
+    require(widget.timelineFrames() == 1152000 && widget.selectedLoopRange() &&
+                widget.selectedLoopRange()->start == 576000 && widget.selectedLoopRange()->end == 1152000,
+        "an empty selected loop stays visible and supplies exact recording bounds beyond the section end");
+    widget.setPlaybackMarkers(0, -1, -1);
+    require(widget.timelineFrames() == 576000 && !widget.selectedLoopRange(),
+        "clearing the empty loop restores the section's natural ruler length");
+}
 void renderedFades()
 {
     QTemporaryDir dir;
@@ -2894,6 +2910,7 @@ int main(int argc, char** argv)
         punchRangeValidation();
         punchSchedule();
         emptyTimelinePlayback();
+        emptyLoopTimelineExtent();
         renderedFades();
         std::cout << "Track revamp native checks passed\n";
         return 0;
