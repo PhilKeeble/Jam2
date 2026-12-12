@@ -87,6 +87,8 @@ int main(int argc, char** argv)
         require(UserPreferencesStore::load().create.strategy == jam2::ConnectionStrategy::Jam2Server,
             "new preferences default to Server strategy");
         expected.create.strategy = jam2::ConnectionStrategy::Direct;
+        expected.create.webcam={true,QByteArrayLiteral("camera-a"),jam2::video::Quality::P1080};
+        expected.join.webcam={false,QByteArrayLiteral("camera-b"),jam2::video::Quality::P480};
         expected.create.name = QStringLiteral("Alice");
         expected.join.name = QStringLiteral("\u00c9lodie");
         expected.sync.listeningTools = false;
@@ -119,6 +121,16 @@ int main(int argc, char** argv)
             "CoreAudio setup and stable input identity round-trip");
         require(actual.create.strategy == jam2::ConnectionStrategy::Direct && actual.create.noStun,
             "typed connection strategy round-trips");
+        require(actual.create.webcam==expected.create.webcam && actual.join.webcam==expected.join.webcam,"create/join webcam settings did not round-trip");
+        {
+            QSettings malformed(directory.filePath(QStringLiteral("preferences.ini")),QSettings::IniFormat);
+            malformed.setValue("create/webcam_quality",QStringLiteral("broken"));
+            malformed.setValue("join/webcam_quality",99); malformed.sync();
+        }
+        const auto malformedCamera=UserPreferencesStore::load();
+        require(malformedCamera.create.webcam.quality==jam2::video::Quality::P720 && malformedCamera.join.webcam.quality==jam2::video::Quality::P720,"invalid saved camera quality did not restore 720p");
+        UserPreferencesStore::save(expected);
+
         require(actual.create.name==expected.create.name && actual.join.name==expected.join.name,"create/join names did not round-trip");
         require(!actual.sync.listeningTools, "listening sync preference round-trips disabled state");
         require(actual.recording.preferredMode == expected.recording.preferredMode &&

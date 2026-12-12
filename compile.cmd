@@ -63,11 +63,14 @@ if /I "%~1"=="--hardware-profile" (
     goto parse_arguments
 )
 echo ERROR: Unknown compile option: %~1
-echo Supported options: --tests recovery, --tests secondary-input, --tests delivery, --tests coreaudio, --tests wasapi, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests grooves, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH
+echo Supported options: --tests webcam, --tests recovery, --tests secondary-input, --tests delivery, --tests coreaudio, --tests wasapi, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests grooves, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH
 exit /b 2
 
 :arguments_ready
-if /I "%JAM2_TEST_SUITE%"=="track-revamp" (
+if /I "%JAM2_TEST_SUITE%"=="webcam" (
+    set "JAM2_TEST_TARGET=jam2_tests_webcam"
+    set "JAM2_TEST_LABEL=webcam"
+) else if /I "%JAM2_TEST_SUITE%"=="track-revamp" (
     set "JAM2_TEST_TARGET=jam2_tests_track_revamp"
     set "JAM2_TEST_LABEL=track-revamp"
 ) else if /I "%JAM2_TEST_SUITE%"=="recovery" (
@@ -116,7 +119,7 @@ if /I "%JAM2_TEST_SUITE%"=="track-revamp" (
     set "JAM2_TEST_TARGET=jam2_tests_all"
 ) else if not "%JAM2_TEST_SUITE%"=="" (
     echo ERROR: Test suite "%JAM2_TEST_SUITE%" is not implemented yet.
-    echo Available suites: recovery, delivery, coreaudio, wasapi, unit, plugin, hardware, gui, grooves, jam-sync, shared-content, performance, network, full
+    echo Available suites: webcam, recovery, delivery, coreaudio, wasapi, unit, plugin, hardware, gui, grooves, jam-sync, shared-content, performance, network, full
     exit /b 2
 )
 if "%JAM2_TEST_SHOW_GUI%"=="1" (

@@ -1,0 +1,50 @@
+#pragma once
+
+#include <QByteArray>
+#include <QSize>
+#include <QString>
+#include <cstdint>
+
+namespace jam2::video {
+enum class Quality : std::uint8_t { P480 = 0, P720 = 1, P1080 = 2 };
+inline bool validQuality(int value) { return value >= 0 && value <= 2; }
+inline QSize resolution(Quality value) {
+    switch (value) {
+    case Quality::P480: return {854, 480};
+    case Quality::P1080: return {1920, 1080};
+    default: return {1280, 720};
+    }
+}
+inline int bitrate(Quality value) {
+    switch (value) {
+    case Quality::P480: return 800000;
+    case Quality::P1080: return 4000000;
+    default: return 1800000;
+    }
+}
+struct ToggleState {
+    bool available=false, enabled=false;
+    bool operator==(const ToggleState&) const = default;
+};
+struct Settings {
+    bool enabled = false;
+    QByteArray deviceId;
+    Quality quality = Quality::P720;
+    bool operator==(const Settings&) const = default;
+};
+struct Frame {
+    QByteArray bytes; // One Annex B H.264 access unit, SPS/PPS included at every IDR.
+    Quality quality = Quality::P720;
+    bool keyframe = false;
+    quint64 sequence = 0;
+    quint64 receivedUs = 0;
+};
+struct Stats {
+    quint64 packetsSent = 0, bytesSent = 0, packetsReceived = 0, bytesReceived = 0;
+    quint64 framesReceived = 0, incompleteFrames = 0, staleFrames = 0;
+    quint64 rejectedPackets = 0, sendDrops = 0;
+    quint64 refreshRequests = 0, audioDeferrals = 0, queueAgeMaxUs = 0;
+    bool receiving = false;
+    Quality quality = Quality::P720;
+};
+} // namespace jam2::video

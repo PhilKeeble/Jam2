@@ -8,6 +8,7 @@ CMAKE_VERSION=""
 NINJA_BIN=""
 NINJA_VERSION=""
 QT_DIR="${QT_DIR:-}"
+QT_MULTIMEDIA_PREFIX=""
 BUILD_TESTING="OFF"
 TEST_SUITE=""
 TEST_TARGET=""
@@ -60,7 +61,7 @@ while (( $# > 0 )); do
             ;;
         *)
             print_error "Unknown compile option: $1"
-            printf 'Supported options: --tests coreaudio, --tests secondary-input, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH\n' >&2
+            printf 'Supported options: --tests webcam, --tests coreaudio, --tests secondary-input, --tests unit, --tests plugin, --tests hardware, --tests gui, --tests jam-sync, --tests shared-content, --tests performance, --tests network, --tests full, --tests-full, --test-name NAME, --show-gui, --hardware-profile PATH\n' >&2
             exit 2
             ;;
     esac
@@ -68,6 +69,10 @@ done
 
 case "$TEST_SUITE" in
     "") ;;
+    webcam)
+        TEST_TARGET="jam2_tests_webcam"
+        TEST_LABEL="webcam"
+        ;;
     unit)
         TEST_TARGET="jam2_tests_unit"
         TEST_LABEL="unit"
@@ -113,7 +118,7 @@ case "$TEST_SUITE" in
         ;;
     *)
         print_error "Test suite '$TEST_SUITE' is not implemented yet."
-        printf 'Available suites: coreaudio, secondary-input, unit, plugin, hardware, gui, jam-sync, shared-content, performance, network, full\n' >&2
+        printf 'Available suites: webcam, coreaudio, secondary-input, unit, plugin, hardware, gui, jam-sync, shared-content, performance, network, full\n' >&2
         exit 2
         ;;
 esac
@@ -263,6 +268,12 @@ ensure_qt() {
         QT_DIR="$(brew --prefix qtbase)"
     fi
 
+    if ! brew list --versions qtmultimedia >/dev/null 2>&1; then
+        printf '\nInstalling Qt Multimedia for webcam capture...\n'
+        brew install qtmultimedia
+    fi
+    QT_MULTIMEDIA_PREFIX="$(brew --prefix qtmultimedia)"
+
     if ! validate_qt "$QT_DIR"; then
         print_error "Homebrew Qt is missing one or more required packages: $QT_DIR"
         printf 'Try running: brew reinstall qtbase\n' >&2
@@ -335,6 +346,7 @@ if ! "$CMAKE_BIN" \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$QT_DIR" \
+    -DQT_ADDITIONAL_PACKAGES_PREFIX_PATH="$QT_MULTIMEDIA_PREFIX" \
     -DBUILD_TESTING="$BUILD_TESTING" \
     -DJAM2_HARDWARE_PROFILE:FILEPATH="$HARDWARE_PROFILE"; then
     printf '\nCONFIGURE FAILED.\n' >&2

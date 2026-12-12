@@ -1,5 +1,6 @@
 #include "SessionStartupDialogs.hpp"
 #include "PeerName.hpp"
+#include "WebcamWidgets.hpp"
 
 #include "GuiControlContract.hpp"
 #include "GuiPresentation.hpp"
@@ -423,6 +424,10 @@ StartJamDialog::StartJamDialog(
     auto* audioBox = new QGroupBox(QStringLiteral("Local Audio"), content);
     audioBox->setLayout(audioForm);
     contentLayout->addWidget(audioBox);
+    auto* webcamBox=new QGroupBox(QStringLiteral("Webcam"),content);
+    auto* webcamLayout=new QVBoxLayout(webcamBox);
+    webcam_=new WebcamSettingsWidget(initial.create.webcam,webcamBox);
+    webcamLayout->addWidget(webcam_); contentLayout->addWidget(webcamBox);
 
     waitMs_ = spin(content, 0, 24 * 60 * 60 * 1000, initial.create.runtime.waitMs);
     streamMs_ = spin(
@@ -633,6 +638,7 @@ StartJamDialogState StartJamDialog::state() const
 {
     StartJamDialogState result;
     result.create = createTemplate_;
+    result.create.webcam = webcam_->settings();
     const auto name = jam2::application::PeerName::fromInput(name_->text());
     result.create.name = name ? name->text() : QString{};
     result.create.bindHost = bindHost_->text().trimmed();
@@ -798,6 +804,10 @@ JoinJamDialog::JoinJamDialog(
     auto* audioBox = new QGroupBox(QStringLiteral("Local Audio"), content);
     audioBox->setLayout(audioForm);
     contentLayout->addWidget(audioBox);
+    auto* webcamBox=new QGroupBox(QStringLiteral("Webcam"),content);
+    auto* webcamLayout=new QVBoxLayout(webcamBox);
+    webcam_=new WebcamSettingsWidget(initial.join.webcam,webcamBox);
+    webcamLayout->addWidget(webcam_); contentLayout->addWidget(webcamBox);
 
     diagnostics_ = new QCheckBox(QStringLiteral("Connection diagnostics"), content);
     diagnostics_->setChecked(initial.join.runtime.diagnostics);
@@ -970,6 +980,7 @@ JoinJamDialogState JoinJamDialog::state() const
     JoinJamDialogState result;
     result.inviteUrl = inviteUrl_->text().trimmed();
     result.join = joinTemplate_;
+    result.join.webcam = webcam_->settings();
     const auto name = jam2::application::PeerName::fromInput(name_->text());
     result.join.name = name ? name->text() : QString{};
     result.join.bindHost = bindHost_->text().trimmed();

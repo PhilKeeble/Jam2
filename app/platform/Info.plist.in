@@ -20,6 +20,8 @@
     <string>@MACOSX_BUNDLE_SHORT_VERSION_STRING@</string>
     <key>CFBundleVersion</key>
     <string>@MACOSX_BUNDLE_BUNDLE_VERSION@</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Jam2 uses your selected webcam when you enable video sharing or preview your camera.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Jam2 uses the microphone or selected audio input so you can send and record instrument audio.</string>
     <key>NSAudioCaptureUsageDescription</key>

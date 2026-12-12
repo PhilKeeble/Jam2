@@ -24,6 +24,7 @@
 #include "RecordingCalibrationController.hpp"
 #include "InputPluginBackend.hpp"
 #include "IdeaHeaderRow.hpp"
+#include "WebcamController.hpp"
 
 #include "metronome.hpp"
 #include "midi.hpp"
@@ -609,6 +610,7 @@ private:
     QMap<QString, jam2::audio::DeviceTestResult> deviceCapabilitiesCache_;
     GuiLoopbackRecorder loopbackRecorder_;
     SharedSessionController sessionController_;
+    std::unique_ptr<jam2::gui::WebcamController> webcam_;
     TrackWorkspaceController trackWorkspace_;
     SharedTrackController& trackController_;
     MixerStatsViewModel mixerStatsViewModel_;
@@ -636,6 +638,8 @@ private:
     QToolButton* jamSyncButton_ = nullptr;
     QPushButton* stopButton_ = nullptr;
     QPushButton* leaveJamButton_ = nullptr;
+    QPushButton* startJamHeaderButton_ = nullptr;
+    QPushButton* joinJamHeaderButton_ = nullptr;
     QPushButton* refreshControlButton_ = nullptr;
     QString sessionHeaderRtt_;
     QString sessionHeaderIncomingAudio_;

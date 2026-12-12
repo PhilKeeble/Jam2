@@ -3,6 +3,7 @@
 #include "protocol.hpp"
 #include "stun.hpp"
 #include "PeerBootstrap.hpp"
+#include "LiveVideoChannel.hpp"
 #include "PeerIntroductionCoordinator.hpp"
 
 #include "RendezvousWire.hpp"
@@ -19,6 +20,11 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
+#if defined(_WIN32)
+#include <mmsystem.h>
+#pragma comment(lib,"winmm.lib")
+#endif
 
 namespace jam2::application {
 namespace {
@@ -42,12 +48,31 @@ UdpMuxChannel muxChannel(std::span<const std::uint8_t> packet)
 }
 
 struct UdpMultiplexTransport::Impl {
+    struct VideoTimerResolution {
+        bool active=false;
+        quint32 error=0;
+        void enable(bool enabled) {
+#if defined(_WIN32)
+            if (enabled && !active && !error) { error=timeBeginPeriod(1); active=error==TIMERR_NOERROR; }
+            if (!enabled && active) { timeEndPeriod(1); active=false; }
+#else
+            (void)enabled;
+#endif
+        }
+        ~VideoTimerResolution() { enable(false); }
+    } videoTimerResolution;
     struct Wake {
         jam2::RealtimeWakeSignal signal;
         Wake() { signal.requestWake(); }
         void notify() { signal.signal(jam2::monotonic_us()); }
     };
     struct Link {
+        jam2::video::Receiver videoReceiver;
+        std::shared_ptr<const jam2::video::Frame> videoSending;
+        quint64 videoSequence=0, videoQueuedUs=0, videoNextUs=0, videoLastRefreshUs=0, videoRefreshSequence=0;
+        quint16 videoIndex=0;
+        jam2::video::Stats videoStats;
+        std::atomic<quint64> lastAudioSendUs{0}, audioIntervalUs{3000};
         QString peer, request;
         QString route = QStringLiteral("public");
         Phase phase = Phase::Preparing;
@@ -137,8 +162,11 @@ struct UdpMultiplexTransport::Impl {
     std::atomic<bool> receiverOwned{false};
     // Apple libc++ requires the shared_ptr atomic free functions.
     std::shared_ptr<const ReadRoutes> readRoutes{std::make_shared<ReadRoutes>()};
-    IngressQueue controlIngress, assetIngress;
-    quint64 ingressDrops = 0, ingressHighWater = 0;
+    IngressQueue controlIngress, assetIngress, videoIngress;
+    std::shared_ptr<const jam2::video::Frame> latestVideo;
+    quint64 videoSequence=0, videoOffSequence=0, videoOffNextUs=0, videoRequestSequence=0;
+    bool videoEverEnabled=false, videoRefreshRequested=false, requestRemoteVideoRefresh=false;
+    quint64 ingressDrops = 0, ingressHighWater = 0, videoIngressDrops=0;
     std::atomic<quint64> nativeSent{0}, nativeReceived{0}, nativeDelivered{0}, bootstrapDiscarded{0};
     std::atomic<quint64> controlQueued{0}, assetQueued{0}, invalidClassified{0}, classificationYields{0};
     std::atomic<quint64> classificationSamples{0}, classificationSumNs{0}, classificationMaxNs{0};
@@ -493,14 +521,14 @@ struct UdpMultiplexTransport::Impl {
             (muxKind(packet)==UdpMuxKind::Data || muxKind(packet)==UdpMuxKind::DataAck);
         {
             std::lock_guard lock(ingressMutex);
-            auto& queue = asset ? assetIngress : controlIngress;
-            if (queue.count == queue.packets.size()) { ++ingressDrops; return false; }
+            auto& queue = jam2::video::isVideo(packet) ? videoIngress : (asset ? assetIngress : controlIngress);
+            if (queue.count == queue.packets.size()) { ++ingressDrops; if (&queue==&videoIngress) ++videoIngressDrops; return false; }
             auto& slot = queue.packets[queue.write];
             slot.link = route.link; slot.signal = signal; slot.size = static_cast<quint16>(packet.size());
             slot.bootstrap=bootstrap; slot.proof=proof; slot.source=source;
             slot.queuedUs = jam2::monotonic_us(); std::copy(packet.begin(), packet.end(), slot.bytes.begin());
             queue.write = (queue.write + 1) % queue.packets.size(); ++queue.count;
-            ingressHighWater = (std::max<quint64>)(ingressHighWater, controlIngress.count + assetIngress.count);
+            ingressHighWater = (std::max<quint64>)(ingressHighWater, controlIngress.count + assetIngress.count + videoIngress.count);
         }
         (asset ? assetQueued : controlQueued).fetch_add(1, std::memory_order_relaxed);
         commandWake->notify(); return true;
@@ -515,7 +543,7 @@ struct UdpMultiplexTransport::Impl {
     }
     void processIngress()
     {
-        for (auto* queue : {&controlIngress, &assetIngress}) for (std::size_t work = 0; work < 64; ++work) {
+        for (auto* queue : {&controlIngress, &assetIngress, &videoIngress}) for (std::size_t work = 0; work < 64; ++work) {
             IngressPacket* slot;
             { std::lock_guard lock(ingressMutex);
                 if (!queue->count) break;
@@ -541,12 +569,13 @@ struct UdpMultiplexTransport::Impl {
             }
             if (!packet.link || !packet.link->readable.load(std::memory_order_acquire) || packet.link->phase != Phase::Active) continue;
             if (packet.signal) receiveSignalBytes(bytes(contents), now);
+            else if (jam2::video::isVideo(contents)) videoReceive(packet.link,contents,now);
             else muxReceive(packet.link, contents, now);
         }
     }
     bool ingressPending() const
     {
-        std::lock_guard lock(ingressMutex); return controlIngress.count || assetIngress.count;
+        std::lock_guard lock(ingressMutex); return controlIngress.count || assetIngress.count || videoIngress.count;
     }
     struct ClassificationTimer {
         Impl* owner;
@@ -654,7 +683,7 @@ struct UdpMultiplexTransport::Impl {
                         }
                         ++nativeReceived; ++nativeDelivered; return packet;
                     }
-                    if (payload.size() >= 8 && std::equal(payload.begin(),payload.begin()+4,"J2MX")) queueIngress(route,payload,false);
+                    if (jam2::video::isVideo(payload) || (payload.size() >= 8 && std::equal(payload.begin(),payload.begin()+4,"J2MX"))) queueIngress(route,payload,false);
                     else ++invalidClassified;
                 } else if (!rendezvous() && config.creator && payload.size()>=jam2::protocol::kHeaderSize &&
                     std::equal(payload.begin(),payload.begin()+4,"JAM2")) queueIngress(route,payload,false,false,true,packet->endpoint);
@@ -1119,6 +1148,10 @@ struct UdpMultiplexTransport::Impl {
             if (same && link->intentAcknowledged) { ++intentRepeatsSuppressed; return {}; }
             if (!same) { std::copy(payload.begin(),payload.end(),link->lastIntent.begin()); link->intentSent=true; link->intentAcknowledged=false; }
         }
+        if (packet.size()>=jam2::protocol::kHeaderSize && packet[5]==static_cast<std::uint8_t>(jam2::protocol::PacketType::Audio)) {
+            const auto now=jam2::monotonic_us(); const auto previous=link->lastAudioSendUs.exchange(now);
+            if (previous && now>previous && now-previous<20000) link->audioIntervalUs.store(now-previous);
+        }
         const auto result=observeSend(link,socket->send_to(endpoint,packet));
         if (result.outcome==jam2::UdpSendOutcome::Sent) ++nativeSent;
         return result;
@@ -1147,8 +1180,67 @@ struct UdpMultiplexTransport::Impl {
             if (self.onStreamReady) self.onStreamReady(peer, channel, connection, incoming);
         });
     }
+    void videoReceive(const std::shared_ptr<Link>& link,std::span<const std::uint8_t> packet,quint64 now)
+    {
+        auto parsed=jam2::video::decode(packet,session,link->introduction,peerId(link->peer),key);
+        if (!parsed) { ++link->videoStats.rejectedPackets; return; }
+        ++link->videoStats.packetsReceived; link->videoStats.bytesReceived+=packet.size()+28;
+        if (parsed->kind==jam2::video::Kind::Refresh) {
+            if (parsed->sequence>link->videoRefreshSequence) {
+                link->videoRefreshSequence=parsed->sequence; videoRefreshRequested=true; ++link->videoStats.refreshRequests;
+            }
+        } else link->videoReceiver.receive(*parsed,now);
+    }
+    void videoPoll(quint64 now,quint64& wait)
+    {
+        using namespace jam2::video;
+        videoTimerResolution.enable(static_cast<bool>(latestVideo));
+        const bool offDue=videoEverEnabled && !latestVideo && now>=videoOffNextUs;
+        for (const auto& [peer,link] : links) {
+            (void)peer;
+            if (link->phase!=Phase::Active || !link->socket) continue;
+            link->videoReceiver.expire(now);
+            const auto transmitVideo=[&](const Packet& packet) {
+                const auto encoded=encode(packet,session,link->introduction,key);
+                const auto result=link->socket->send_to(link->remote,view(encoded));
+                if (result.outcome!=jam2::UdpSendOutcome::Sent) { ++link->videoStats.sendDrops; return false; }
+                ++link->videoStats.packetsSent; link->videoStats.bytesSent+=encoded.size()+28; return true;
+            };
+            if ((requestRemoteVideoRefresh || link->videoReceiver.refreshNeeded) && now>=link->videoLastRefreshUs+500000) {
+                transmitVideo({Kind::Refresh,Quality::P720,false,peerId(config.localToken),++videoRequestSequence});
+                link->videoLastRefreshUs=now; link->videoReceiver.refreshNeeded=false;
+            }
+            if (offDue) { transmitVideo({Kind::Off,Quality::P720,false,peerId(config.localToken),videoOffSequence}); link->videoSending.reset(); }
+            if (link->videoSending && now-link->videoQueuedUs>kFrameLifetimeUs) {
+                link->videoSending.reset(); ++link->videoStats.staleFrames; videoRefreshRequested=true;
+            }
+            if (!link->videoSending && latestVideo && now-latestVideo->receivedUs<=kFrameLifetimeUs && latestVideo->sequence>link->videoSequence) {
+                link->videoSending=latestVideo; link->videoSequence=latestVideo->sequence; link->videoIndex=0; link->videoQueuedUs=now;
+            }
+            if (!link->videoSending) continue;
+            if (now<link->videoNextUs) { wait=(std::min)(wait,link->videoNextUs-now); continue; }
+            const auto audio=link->lastAudioSendUs.load(), interval=link->audioIntervalUs.load();
+            if (audio && now>audio+interval+2000 && now<audio+100000) {
+                ++link->videoStats.audioDeferrals; wait=std::min<quint64>(wait,1000); continue;
+            }
+            const auto& frame=*link->videoSending;
+            link->videoStats.queueAgeMaxUs=(std::max)(link->videoStats.queueAgeMaxUs,now-link->videoQueuedUs);
+            const auto offset=static_cast<qsizetype>(link->videoIndex)*kChunkBytes;
+            Packet p{Kind::Frame,frame.quality,frame.keyframe,peerId(config.localToken),frame.sequence,
+                static_cast<quint32>(frame.bytes.size()),link->videoIndex,static_cast<quint16>((frame.bytes.size()+kChunkBytes-1)/kChunkBytes),frame.bytes.mid(offset,kChunkBytes)};
+            transmitVideo(p); ++link->videoIndex;
+            // Include protocol and UDP/IPv4 bytes; never accumulate burst credit.
+            const auto spacing=static_cast<quint64>((p.payload.size()+kHeaderBytes+kTagBytes+28)*8000000ULL/bitrate(frame.quality));
+            link->videoNextUs=now+std::max<quint64>(500,spacing);
+            if (link->videoIndex==p.count) link->videoSending.reset();
+            else wait=(std::min)(wait,link->videoNextUs-now);
+        }
+        if (offDue) videoOffNextUs=now+500000;
+        requestRemoteVideoRefresh=false;
+    }
     void muxReceive(const std::shared_ptr<Link>& link, std::span<const std::uint8_t> packet, quint64 now)
     {
+        if (jam2::video::isVideo(packet)) { videoReceive(link,packet,now); return; }
         counters.muxCopyBytesAvoided += packet.size();
         if (isCompactUdpMux(packet)) {
             const auto found=link->compactStreams.find(compactUdpMuxHandle(packet));
@@ -1267,7 +1359,7 @@ struct UdpMultiplexTransport::Impl {
                 if (traceWorker && receiveTimestamps) ++selected->readEvidence.datagrams_since_would_block;
                 selected->lastReceive=now; selected->stalledNotified=false;
                 if (selected->phase!=Phase::Active) directProof(selected,packet,received->endpoint);
-                else if (packet.size()>=4 && std::equal(packet.begin(),packet.begin()+4,"J2MX")) muxReceive(selected,packet,now);
+                else if (jam2::video::isVideo(packet) || (packet.size()>=4 && std::equal(packet.begin(),packet.begin()+4,"J2MX"))) muxReceive(selected,packet,now);
                 else if (packet.size()>=4 && std::equal(packet.begin(),packet.begin()+4,"JAM2")) queueAudio(selected,packet,*received);
             }
         };
@@ -1562,6 +1654,7 @@ struct UdpMultiplexTransport::Impl {
                     repairSockets(now);
                     processCommands(now); processIngress(); readSockets(now,scratch);
                     if (signalSocket) timers(now,scratch);
+                    videoPoll(jam2::monotonic_us(),wait);
                     publishReadRoutes();
                     if (ingressPending() || immediateSendWork) wait = 0;
                     if (immediateSendWork) ++counters.workerSendRepolls;
@@ -1650,6 +1743,50 @@ struct UdpMultiplexTransport::Impl {
 };
 
 UdpMultiplexTransport::UdpMultiplexTransport(QObject* parent) : QObject(parent) {}
+void UdpMultiplexTransport::submitVideo(jam2::video::Frame frame)
+{
+    if (!impl_ || frame.bytes.isEmpty() || frame.bytes.size()>jam2::video::kMaximumFrameBytes || !jam2::video::validQuality(static_cast<int>(frame.quality))) return;
+    std::lock_guard lock(impl_->mutex);
+    frame.sequence=++impl_->videoSequence; frame.receivedUs=jam2::monotonic_us();
+    impl_->latestVideo=std::make_shared<const jam2::video::Frame>(std::move(frame));
+    impl_->videoEverEnabled=true; impl_->commandWake->notify();
+}
+void UdpMultiplexTransport::stopVideo()
+{
+    if (!impl_) return;
+    std::lock_guard lock(impl_->mutex);
+    if (!impl_->latestVideo) return;
+    impl_->latestVideo.reset(); impl_->videoOffSequence=++impl_->videoSequence; impl_->videoOffNextUs=0;
+    for (const auto& [peer,link] : impl_->links) { (void)peer; link->videoSending.reset(); }
+    impl_->commandWake->notify();
+}
+bool UdpMultiplexTransport::takeVideoRefreshRequest()
+{
+    if (!impl_) return false;
+    std::lock_guard lock(impl_->mutex); return std::exchange(impl_->videoRefreshRequested,false);
+}
+void UdpMultiplexTransport::requestVideoRefresh()
+{
+    if (!impl_) return;
+    std::lock_guard lock(impl_->mutex); impl_->requestRemoteVideoRefresh=true; impl_->commandWake->notify();
+}
+std::vector<UdpMultiplexTransport::VideoPeer> UdpMultiplexTransport::takeVideo()
+{
+    std::vector<VideoPeer> result;
+    if (!impl_) return result;
+    std::lock_guard lock(impl_->mutex);
+    for (const auto& [peer,link] : impl_->links) {
+        if (link->phase!=Phase::Active) continue;
+        auto stats=link->videoReceiver.stats;
+        stats.packetsSent=link->videoStats.packetsSent; stats.bytesSent=link->videoStats.bytesSent;
+        stats.packetsReceived=link->videoStats.packetsReceived; stats.bytesReceived=link->videoStats.bytesReceived;
+        stats.rejectedPackets=link->videoStats.rejectedPackets; stats.sendDrops=link->videoStats.sendDrops;
+        stats.refreshRequests=link->videoStats.refreshRequests; stats.audioDeferrals=link->videoStats.audioDeferrals;
+        stats.queueAgeMaxUs=link->videoStats.queueAgeMaxUs; stats.staleFrames+=link->videoStats.staleFrames;
+        result.push_back({peerId(peer),stats,link->videoReceiver.take()});
+    }
+    return result;
+}
 UdpMultiplexTransport::~UdpMultiplexTransport() { stop(); }
 bool UdpMultiplexTransport::start(const Config& config, QString& error)
 {
@@ -1787,6 +1924,7 @@ UdpMultiplexTransport::Snapshot UdpMultiplexTransport::snapshot() const
         for (const auto& [peer,link] : *links) { (void)peer; if (link->socket) physical.insert(link->socket.get()); }
     result.physicalSocketCount=physical.size();
     result.reusesWorkerBuffers = impl_->config.reuseWorkerBuffers;
+    result.videoTimerResolutionActive=impl_->videoTimerResolution.active; result.videoTimerResolutionError=impl_->videoTimerResolution.error;
     result.compactFrames=impl_->config.compactFrames; result.combineAcks=impl_->config.combineAcks;
     result.fastRecovery=impl_->config.fastRecovery; result.acknowledgeNativeIntents=impl_->config.acknowledgeNativeIntents;
     result.fastReorderUs=impl_->config.fastReorderUs;
@@ -1822,6 +1960,7 @@ UdpMultiplexTransport::Snapshot UdpMultiplexTransport::snapshot() const
     if (impl_->receiveTrace) result.receiveTrace = impl_->receiveTrace->snapshot();
     { std::lock_guard ingress(impl_->ingressMutex);
         result.ingressQueueDrops = impl_->ingressDrops; result.ingressHighWater = impl_->ingressHighWater;
+        result.videoIngressDepth=impl_->videoIngress.count; result.videoIngressDrops=impl_->videoIngressDrops;
         result.controlIngressDepth = impl_->controlIngress.count; result.assetIngressDepth = impl_->assetIngress.count;
     }
     for (const auto& [peer, link] : impl_->links) {

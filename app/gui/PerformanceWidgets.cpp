@@ -1105,6 +1105,12 @@ void PerformanceHomeWidget::setJamTasterTaskStatus(bool active, int percent)
     update();
 }
 
+void PerformanceHomeWidget::setWebcamState(jam2::video::ToggleState state)
+{
+    if (webcamState_==state) return;
+    webcamState_=state; update();
+}
+
 void PerformanceHomeWidget::setJamRecordingState(
     bool enabled,
     bool active,
@@ -2085,12 +2091,10 @@ void PerformanceHomeWidget::paintHtmlStage()
         previewTop + previewHeight - railHeight,
         peerWidth,
         railHeight);
-    jamRecordingHitRect_ = QRect(
-        peerRailRect_.left(),
-        peerRailRect_.top() - 35,
-        peerRailRect_.width(),
-        29);
+    webcamHitRect_ = QRect(peerRailRect_.left(),peerRailRect_.top()-35,peerRailRect_.width(),29);
+    jamRecordingHitRect_ = webcamHitRect_.translated(0,-35);
     paintJamRecordingButton(painter, jamRecordingHitRect_);
+    paintWebcamButton(painter,webcamHitRect_);
     paintVerticalPeerRail(painter, peerRailRect_);
 
     currentBeatHitRect_ = beatPreviewVisible_
@@ -2457,11 +2461,13 @@ void PerformanceHomeWidget::paintEvent(QPaintEvent*)
 
     jamRecordingHitRect_ = QRect(margin, 118, 132, 48);
     paintJamRecordingButton(painter, jamRecordingHitRect_);
+    webcamHitRect_=QRect(margin,jamRecordingHitRect_.bottom()+8,132,29);
+    paintWebcamButton(painter,webcamHitRect_);
     peerRailRect_ = QRect(jamRecordingHitRect_.right() + 8, 118,
         qMax(0, qMin(width() - margin - jamRecordingHitRect_.right() - 8, 1080)), 48);
     if (peerRailRect_.intersects(chordHitRect_)) {
-        peerRailRect_ = QRect(margin, jamRecordingHitRect_.bottom() + 8, 112,
-            qMax(40, height() - margin - jamRecordingHitRect_.bottom() - 8));
+        peerRailRect_ = QRect(margin, webcamHitRect_.bottom() + 8, 132,
+            qMax(40, height() - margin - webcamHitRect_.bottom() - 8));
         paintVerticalPeerRail(painter, peerRailRect_);
     } else {
         paintPeerRail(painter, peerRailRect_);
@@ -3003,6 +3009,16 @@ void PerformanceHomeWidget::paintVerticalPeerRail(
     }
 }
 
+void PerformanceHomeWidget::paintWebcamButton(QPainter& painter,const QRect& bounds)
+{
+    painter.setPen(QPen(webcamState_.available ? QColor(102,212,207) : QColor(78,87,91),webcamState_.enabled ? 1.8 : 1.0));
+    painter.setBrush(QColor(8,11,13,225)); painter.drawRoundedRect(bounds,4,4);
+    painter.setPen(webcamState_.available ? QColor(240,234,226) : QColor(126,132,134));
+    QFont buttonFont(QStringLiteral("Bahnschrift")); buttonFont.setPointSizeF(8.5); buttonFont.setWeight(QFont::DemiBold); painter.setFont(buttonFont);
+    painter.drawText(bounds.adjusted(6,2,-6,-2),Qt::AlignCenter,
+        webcamState_.enabled ? QStringLiteral("DISABLE WEBCAM") : QStringLiteral("ENABLE WEBCAM"));
+}
+
 void PerformanceHomeWidget::paintJamRecordingButton(
     QPainter& painter,
     const QRect& bounds)
@@ -3482,6 +3498,10 @@ QVector<jam2::gui::GuiVirtualControl> PerformanceHomeWidget::guiVirtualControls(
             {QStringLiteral("active"), jamRecordingActive_},
             {QStringLiteral("take"), jamRecordingTake_},
         });
+    addClick(QStringLiteral("performance.home.webcam"),QStringLiteral("webcam.toggle"),
+        GuiControlAvailability::StateGated,QStringLiteral("performance.home.session"),
+        withBounds({{QStringLiteral("enabled"),webcamState_.available},{QStringLiteral("checked"),webcamState_.enabled},
+            {QStringLiteral("text"),webcamState_.enabled ? QStringLiteral("Disable Webcam") : QStringLiteral("Enable Webcam")}},webcamHitRect_));
     struct NavigationTarget { QString id; QString workspace; QRect bounds; };
     for (const auto& target : {
              NavigationTarget{QStringLiteral("performance.home.open.chords.current"), QStringLiteral("chords"), chordHitRect_},
@@ -3614,6 +3634,10 @@ bool PerformanceHomeWidget::invokeGuiVirtualControl(
         return call(onAddSection, QStringLiteral("add section"));
     if (id == QStringLiteral("performance.home.section.remove"))
         return call(onRemoveSection, QStringLiteral("remove section"));
+    if (id == QStringLiteral("performance.home.webcam")) {
+        if (!webcamState_.available) { error=QStringLiteral("webcam toggle requires an active jam"); return false; }
+        return call(onWebcamToggle,QStringLiteral("webcam toggle"));
+    }
     if (id == QStringLiteral("performance.home.recording")) {
         if (!jamRecordingEnabled_) {
             error = QStringLiteral("jam recording is disabled");
@@ -3760,6 +3784,10 @@ void PerformanceHomeWidget::mousePressEvent(QMouseEvent* event)
     }
     if (addSectionHitRect_.contains(point)) {
         if (onAddSection) onAddSection();
+        return;
+    }
+    if (webcamHitRect_.contains(point)) {
+        if (webcamState_.available && onWebcamToggle) onWebcamToggle();
         return;
     }
     if (jamRecordingHitRect_.contains(point)) {

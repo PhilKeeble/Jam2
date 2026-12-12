@@ -121,6 +121,10 @@ Recording defaults are independent for Perform Input and System Loopback, with
 separate output folders and a preferred recording mode. Finite recording limits
 are entered as bars and use the current BPM and beats-per-bar setting.
 
+## Webcams
+
+Start Jam and Join Jam include optional camera selection, a preview and 480p/720p/1080p send quality. The Enable/Disable Webcam button beside Record Jam toggles the camera live; Settings in the video panel changes the device and quality. Performance Jam shows the camera panel; navigating to Track or another page automatically pops it into a separate window when video is enabled. A manually popped-out window keeps its placement across navigation. See [Webcams](Webcam.md) for quality limits, recovery and diagnostics.
+
 ## Stats
 
 WASAPI's incoming-audio diagnostic area also shows the selected endpoints,

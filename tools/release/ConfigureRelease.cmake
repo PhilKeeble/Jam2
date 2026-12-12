@@ -11,8 +11,8 @@ if(WIN32)
     set(JAM2_PACKAGE_PLATFORM windows)
     set(JAM2_PACKAGE_ARCHITECTURES "x86_64")
     list(APPEND JAM2_PACKAGE_APP_FILES
-        jam2.exe Qt6Core.dll Qt6Gui.dll Qt6Network.dll Qt6Widgets.dll qt.conf
-        platforms/qwindows.dll tls/qschannelbackend.dll
+        jam2.exe Qt6Core.dll Qt6Gui.dll Qt6Network.dll Qt6Widgets.dll Qt6Multimedia.dll qt.conf
+        platforms/qwindows.dll tls/qschannelbackend.dll multimedia/windowsmediaplugin.dll
         components/jamtaster/jamtaster-worker.exe
         components/jamtaster/onnxruntime.dll
         components/pluginhost/jam2-plugin-worker.exe

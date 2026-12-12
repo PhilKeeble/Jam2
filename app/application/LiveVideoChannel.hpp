@@ -1,0 +1,114 @@
+#pragma once
+
+#include "WebcamTypes.hpp"
+#include "ControlProtocol.hpp"
+#include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QtEndian>
+#include <array>
+#include <algorithm>
+#include <optional>
+#include <span>
+
+namespace jam2::video {
+// Independent, authenticated, disposable datagrams on an already proven mesh edge.
+// This code is used only by the multiplex worker, never the audio callback.
+inline constexpr int kChunkBytes = 1024, kHeaderBytes = 48, kTagBytes = 16;
+inline constexpr int kMaximumFrameBytes = 256 * 1024;
+inline constexpr quint64 kFrameLifetimeUs = 200000, kStreamTimeoutUs = 3000000;
+enum class Kind : std::uint8_t { Frame = 1, Off = 2, Refresh = 3 };
+inline bool isVideo(std::span<const std::uint8_t> packet) {
+    return packet.size() >= 4 && std::equal(packet.begin(), packet.begin()+4, "J2VC");
+}
+struct Packet {
+    Kind kind{};
+    Quality quality{};
+    bool keyframe = false;
+    quint64 sender = 0, sequence = 0;
+    quint32 total = 0;
+    quint16 index = 0, count = 0;
+    QByteArray payload;
+};
+inline QByteArray encode(const Packet& p, quint64 session, quint64 introduction, const QByteArray& key) {
+    QByteArray out(kHeaderBytes, '\0');
+    out.replace(0, 4, "J2VC"); out[4]=1; out[5]=static_cast<char>(p.kind);
+    out[6]=static_cast<char>(p.quality); out[7]=p.keyframe ? 1 : 0;
+    const auto put=[&](int at, quint64 value) { qToBigEndian(value, reinterpret_cast<uchar*>(out.data()+at)); };
+    put(8,session); put(16,introduction); put(24,p.sender); put(32,p.sequence);
+    qToBigEndian(p.total,reinterpret_cast<uchar*>(out.data()+40));
+    qToBigEndian(p.index,reinterpret_cast<uchar*>(out.data()+44));
+    qToBigEndian(p.count,reinterpret_cast<uchar*>(out.data()+46));
+    out+=p.payload;
+    out+=QMessageAuthenticationCode::hash(out,key,QCryptographicHash::Sha256).first(kTagBytes);
+    return out;
+}
+inline std::optional<Packet> decode(std::span<const std::uint8_t> raw, quint64 session,
+    quint64 introduction, quint64 sender, const QByteArray& key) {
+    if (key.size()!=16 || raw.size()<kHeaderBytes+kTagBytes || raw.size()>kHeaderBytes+kTagBytes+kChunkBytes || !isVideo(raw)) return {};
+    const auto get=[&](int at) { return qFromBigEndian<quint64>(raw.data()+at); };
+    if (raw[4]!=1 || raw[5]<1 || raw[5]>3 || !validQuality(raw[6]) || raw[7]>1 ||
+        get(8)!=session || get(16)!=introduction || get(24)!=sender || !get(32)) return {};
+    const QByteArrayView authenticated(reinterpret_cast<const char*>(raw.data()),raw.size()-kTagBytes);
+    const auto tag=QMessageAuthenticationCode::hash(authenticated,key,QCryptographicHash::Sha256).first(kTagBytes);
+    if (!control_protocol::constantTimeEqual(tag,QByteArray::fromRawData(reinterpret_cast<const char*>(raw.data()+raw.size()-kTagBytes),kTagBytes))) return {};
+    Packet p; p.kind=static_cast<Kind>(raw[5]); p.quality=static_cast<Quality>(raw[6]); p.keyframe=raw[7]!=0;
+    p.sender=sender; p.sequence=get(32); p.total=qFromBigEndian<quint32>(raw.data()+40);
+    p.index=qFromBigEndian<quint16>(raw.data()+44); p.count=qFromBigEndian<quint16>(raw.data()+46);
+    const auto length=raw.size()-kHeaderBytes-kTagBytes;
+    if (p.kind==Kind::Frame) {
+        if (!p.total || p.total>kMaximumFrameBytes || p.count!=(p.total+kChunkBytes-1)/kChunkBytes ||
+            p.index>=p.count || length!=std::min<quint32>(kChunkBytes,p.total-p.index*kChunkBytes)) return {};
+    } else if (length || p.total || p.index || p.count || p.keyframe) return {};
+    p.payload=QByteArray(reinterpret_cast<const char*>(raw.data()+kHeaderBytes),length);
+    return p;
+}
+
+class Receiver {
+public:
+    Stats stats;
+    bool refreshNeeded = false;
+    void receive(const Packet& p, quint64 now) {
+        if (p.kind!=Kind::Frame && p.kind!=Kind::Off) return;
+        if (p.sequence<=completed_ || p.sequence<sequence_) return;
+        if (p.kind==Kind::Off) {
+            completed_=p.sequence; sequence_=p.sequence; assembly_.clear(); ready_.reset();
+            stats.receiving=false; waitingKeyframe_=true; return;
+        }
+        if (p.sequence!=sequence_) {
+            if (!assembly_.isEmpty()) { ++stats.incompleteFrames; waitingKeyframe_=true; refreshNeeded=true; }
+            if (completed_ && p.sequence>completed_+1) { waitingKeyframe_=true; refreshNeeded=true; }
+            sequence_=p.sequence; began_=now; total_=p.total; quality_=p.quality; keyframe_=p.keyframe;
+            assembly_.resize(p.total); seen_.fill(false); fragments_=0;
+        }
+        if (p.total!=total_ || p.quality!=quality_ || p.keyframe!=keyframe_ || seen_[p.index]) return;
+        if (now>=began_ && now-began_>kFrameLifetimeUs) {
+            ++stats.staleFrames; assembly_.clear(); completed_=sequence_; waitingKeyframe_=true; refreshNeeded=true; return;
+        }
+        std::copy(p.payload.begin(),p.payload.end(),assembly_.begin()+p.index*kChunkBytes);
+        seen_[p.index]=true; ++fragments_;
+        if (fragments_!=p.count) return;
+        completed_=sequence_;
+        if (waitingKeyframe_ && !keyframe_) { assembly_.clear(); refreshNeeded=true; return; }
+        waitingKeyframe_=false; lastFrame_=now; stats.receiving=true; stats.quality=quality_;
+        ready_=Frame{std::move(assembly_),quality_,keyframe_,sequence_,now}; ++stats.framesReceived;
+    }
+    void expire(quint64 now) {
+        if (!assembly_.isEmpty() && now>=began_ && now-began_>kFrameLifetimeUs) {
+            assembly_.clear(); completed_=sequence_; ++stats.staleFrames; waitingKeyframe_=true; refreshNeeded=true;
+        }
+        if (stats.receiving && now>=lastFrame_ && now-lastFrame_>kStreamTimeoutUs) {
+            stats.receiving=false; ready_.reset(); waitingKeyframe_=true; refreshNeeded=true;
+        }
+    }
+    std::optional<Frame> take() { auto result=std::move(ready_); ready_.reset(); return result; }
+private:
+    quint64 sequence_=0, completed_=0, began_=0, lastFrame_=0;
+    quint32 total_=0;
+    Quality quality_=Quality::P720;
+    bool keyframe_=false, waitingKeyframe_=true;
+    int fragments_=0;
+    QByteArray assembly_;
+    std::array<bool,kMaximumFrameBytes/kChunkBytes> seen_{};
+    std::optional<Frame> ready_;
+};
+} // namespace jam2::video

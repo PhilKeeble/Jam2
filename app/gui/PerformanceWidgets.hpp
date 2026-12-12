@@ -4,6 +4,7 @@
 #include "ActionTileRow.hpp"
 #include "GuiControlContract.hpp"
 #include "RuntimeContracts.hpp"
+#include "../application/WebcamTypes.hpp"
 #include "engine.hpp"
 
 #include <QElapsedTimer>
@@ -152,6 +153,7 @@ public:
     void setWavGenerationActive(bool active);
     void setJamTasterTaskStatus(bool active, int percent);
     void setJamRecordingState(bool enabled, bool active, const QString& takeName);
+    void setWebcamState(jam2::video::ToggleState state);
     bool jamRecordingEnabled() const noexcept { return jamRecordingEnabled_; }
     bool jamRecordingActive() const noexcept { return jamRecordingActive_; }
     const QString& jamRecordingTake() const noexcept { return jamRecordingTake_; }
@@ -184,6 +186,7 @@ public:
     std::function<void()> onJamTaster;
     std::function<void(bool)> onTunerEnabledChanged;
     std::function<void()> onJamRecordingToggle;
+    std::function<void()> onWebcamToggle;
     std::function<void(int)> onBankLaunch;
     std::function<void()> onAddSection;
     std::function<void()> onRemoveSection;
@@ -269,6 +272,7 @@ private:
     void paintGenerationActions(QPainter& painter, int top, int right, const QRect& chordExclusion);
     void paintPeerRail(QPainter& painter, const QRect& bounds);
     void paintVerticalPeerRail(QPainter& painter, const QRect& bounds);
+    void paintWebcamButton(QPainter& painter, const QRect& bounds);
     void paintJamRecordingButton(QPainter& painter, const QRect& bounds);
     void paintBankStrip(QPainter& painter, int left, int top);
     void paintLooperLaunch(QPainter& painter, const QRect& bounds);
@@ -311,6 +315,7 @@ private:
     bool wavGenerationActive_ = false;
     bool jamTasterTaskActive_ = false;
     int jamTasterTaskProgress_ = 0;
+    jam2::video::ToggleState webcamState_;
     bool jamRecordingEnabled_ = false;
     bool jamRecordingActive_ = false;
     QString jamRecordingTake_;
@@ -366,6 +371,7 @@ private:
     QRect nextBeatHitRect_;
     QRect peerRailRect_;
     QRect jamRecordingHitRect_;
+    QRect webcamHitRect_;
     QRect arrangementHitRect_;
     QRect addSectionHitRect_;
     QRect removeSectionHitRect_;

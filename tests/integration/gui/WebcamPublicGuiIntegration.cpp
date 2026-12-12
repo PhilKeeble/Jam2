@@ -1,0 +1,113 @@
+#include "AutomationProcess.hpp"
+#include "LoopbackPortReservations.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QElapsedTimer>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QThread>
+#include <iostream>
+#include <stdexcept>
+
+using namespace std::chrono_literals;
+namespace {
+void require(bool okay,const char* why) { if (!okay) throw std::runtime_error(why); }
+QJsonObject receive(AutomationProcess& process,const QString& expected) {
+    QJsonObject event; QString error;
+    if (!process.readEvent(event,15s,error)) throw std::runtime_error(error.toStdString());
+    if (event.value("event").toString()!=expected) throw std::runtime_error(QJsonDocument(event).toJson(QJsonDocument::Compact).toStdString());
+    return event;
+}
+QJsonObject request(AutomationProcess& process,QJsonObject command,const QString& expected="command_applied") {
+    static int sequence=0; command["id"]=QStringLiteral("webcam-ui-%1").arg(++sequence); QString error;
+    require(process.send(command,error),qPrintable(error)); return receive(process,expected);
+}
+QJsonObject snapshot(AutomationProcess& process,const QString& control) {
+    return request(process,{{"type","snapshot"},{"control",control}},"snapshot");
+}
+QJsonObject state(const QJsonObject& snapshot) {
+    if (!snapshot.value("control_found").toBool()) throw std::runtime_error((QStringLiteral("Public webcam control missing: ")+snapshot.value("requested_control").toString()).toStdString());
+    return snapshot.value("control").toObject().value("state").toObject();
+}
+void invoke(AutomationProcess& process,const QString& control,const QString& operation="click",QJsonValue value={}) {
+    QJsonObject command{{"type","invoke"},{"control",control},{"operation",operation}};
+    if (!value.isUndefined()) command["value"]=value;
+    request(process,command);
+}
+}
+int main(int argc,char** argv) {
+    QCoreApplication app(argc,argv); if (argc!=2) return 2;
+    try {
+        QTemporaryDir storage; require(storage.isValid(),"webcam GUI test storage unavailable");
+        const auto preferences=QDir(storage.path()).filePath("config/preferences.ini");
+        require(QDir().mkpath(QFileInfo(preferences).absolutePath()),"create isolated camera preferences");
+        const QByteArray missingCamera("jam2-unavailable-camera-for-defaults-test");
+        { QSettings settings(preferences,QSettings::IniFormat);
+          settings.setValue("create/webcam_device",missingCamera); settings.setValue("join/webcam_device",missingCamera);
+          settings.setValue("create/name","Alice"); settings.setValue("join/name","Alex"); settings.sync(); }
+        QString error;
+        auto launch=[&](const QString& instance) {
+            auto child=AutomationProcess::launch(QString::fromLocal8Bit(argv[1]),
+                {"debug","gui-agent","--instance-id",instance,"--storage-root",storage.path()},error);
+            require(bool(child),qPrintable(error)); receive(*child,"hello");
+            const auto initial=snapshot(*child,"session.start");
+            if (initial.value("window").toObject().value("active_modal_title")=="Start Local Engine") invoke(*child,"application.local-engine.cancel");
+            return child;
+        };
+        auto shutdown=[&](AutomationProcess& child) {
+            request(child,{{"type","shutdown"}}); receive(child,"shutdown"); int exit=-1;
+            require(child.waitForExit(10s,exit,error) && exit==0,"public app did not shut down cleanly");
+        };
+        auto process=launch("webcam-public");
+        require(!snapshot(*process,"webcam.open-settings").value("control_found").toBool(),"removed top-toolbar camera button still exists");
+        require(!state(snapshot(*process,"performance.home.webcam")).value("enabled").toBool(),"webcam toggle is active outside a jam");
+        for (const auto& role : {QStringLiteral("start"),QStringLiteral("join")}) {
+            invoke(*process,"session."+role,"click-async");
+            require(state(snapshot(*process,"webcam.quality")).value("index").toInt()==1,"startup camera quality did not default to 720p");
+            invoke(*process,"webcam.enabled","set-checked",true);
+            invoke(*process,"webcam.quality","set-index",role=="start" ? 2 : 0);
+            invoke(*process,"session."+role+"-dialog.save-defaults");
+            invoke(*process,"session."+role+"-dialog.cancel");
+            invoke(*process,"session."+role,"click-async");
+            require(state(snapshot(*process,"webcam.enabled")).value("checked").toBool(),"Save Defaults did not restore webcam enabled state");
+            require(state(snapshot(*process,"webcam.quality")).value("index").toInt()==(role=="start" ? 2 : 0),"Save Defaults did not restore webcam quality");
+            require(state(snapshot(*process,"webcam.device")).value("text")=="Selected camera unavailable","Save Defaults lost selected webcam identity");
+            invoke(*process,"session."+role+"-dialog.cancel");
+        }
+        shutdown(*process); process.reset(); process=launch("webcam-reloaded");
+        for (const auto& role : {QStringLiteral("start"),QStringLiteral("join")}) {
+            invoke(*process,"session."+role,"click-async");
+            require(state(snapshot(*process,"webcam.enabled")).value("checked").toBool(),"webcam default did not survive application restart");
+            require(state(snapshot(*process,"webcam.quality")).value("index").toInt()==(role=="start" ? 2 : 0),"role-specific webcam quality did not survive restart");
+            if (role=="start") invoke(*process,"session.start-dialog.save-defaults");
+            invoke(*process,"session."+role+"-dialog.cancel");
+        }
+        { QSettings saved(preferences,QSettings::IniFormat);
+          require(saved.value("create/webcam_device").toByteArray()==missingCamera && saved.value("join/webcam_device").toByteArray()==missingCamera,"role-specific webcam device defaults did not persist"); }
+        LoopbackPortReservations ports; require(ports.reserve(1,error),qPrintable(error)); const int port=ports.port(0); ports.release();
+        request(*process,{{"type","jam.create"},{"port",port},{"name","Alice"},{"strategy","direct"},{"test_input","tone-440"}});
+        require(!state(snapshot(*process,"session.start")).value("enabled").toBool() && !state(snapshot(*process,"session.join")).value("enabled").toBool(),"creator waiting for its first peer still enables Start/Join");
+        auto camera=state(snapshot(*process,"performance.home.webcam"));
+        require(camera.value("enabled").toBool(),"performance webcam action unavailable during waiting jam");
+        if (!camera.value("checked").toBool()) invoke(*process,"performance.home.webcam");
+        QElapsedTimer waiting; waiting.start();
+        while (!state(snapshot(*process,"webcam.self-preview")).value("visible").toBool() && waiting.elapsed()<3000) QThread::msleep(20);
+        require(state(snapshot(*process,"webcam.self-preview")).value("checked").toBool(),"self preview not enabled by default");
+        require(state(snapshot(*process,"webcam.settings")).value("text")=="Settings","camera panel settings label was not renamed");
+        invoke(*process,"webcam.settings","click-async");
+        require(snapshot(*process,"webcam.quality").value("window").toObject().value("active_modal_title")=="Webcam","panel Settings did not open live camera controls");
+        invoke(*process,"webcam.settings.close");
+        invoke(*process,"performance.home.webcam");
+        require(state(snapshot(*process,"performance.home.webcam")).value("text")=="Enable Webcam","disabling webcam did not update its painted label");
+        invoke(*process,"performance.home.open.looper");
+        require(!state(snapshot(*process,"webcam.pop-out")).value("visible").toBool(),"Track navigation opened a video overlay with every camera off");
+        invoke(*process,"workspace.close"); request(*process,{{"type","jam.leave"}});
+        require(state(snapshot(*process,"session.start")).value("enabled").toBool() && state(snapshot(*process,"session.join")).value("enabled").toBool(),"leaving jam did not restore Start/Join");
+        shutdown(*process);
+        std::cout<<"public GUI: role camera defaults/restart, waiting-session buttons and live webcam action passed\n";
+        return 0;
+    } catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
+}

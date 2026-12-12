@@ -1,6 +1,7 @@
 #pragma once
 #include "UdpStreamConnection.hpp"
 #include "RendezvousWire.hpp"
+#include "WebcamTypes.hpp"
 #include "udp_socket.hpp"
 #include <QObject>
 #include <functional>
@@ -67,6 +68,9 @@ public:
         int sendBufferBytes=0, receiveBufferBytes=0;
     };
     struct Snapshot {
+        bool videoTimerResolutionActive=false;
+        quint32 videoTimerResolutionError=0;
+        quint64 videoIngressDepth=0, videoIngressDrops=0;
         bool running = false, registered = false, admissionPaused = false, pauseConfirmed = false;
         bool usesRendezvous = false;
         jam2::Endpoint bootstrapLocal, bootstrapPublic;
@@ -138,6 +142,12 @@ public:
     QString coordinatorToken() const;
     std::optional<jam2::Endpoint> bootstrapEndpoint() const;
     Snapshot snapshot() const;
+    void submitVideo(jam2::video::Frame frame);
+    void stopVideo();
+    bool takeVideoRefreshRequest();
+    void requestVideoRefresh();
+    struct VideoPeer { quint64 id; jam2::video::Stats stats; std::optional<jam2::video::Frame> frame; };
+    std::vector<VideoPeer> takeVideo();
     std::optional<jam2::NetworkTransportInfo> transportInfo() const override;
     void receiverAttached() override;
     void receiverDetached() noexcept override;

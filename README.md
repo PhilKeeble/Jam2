@@ -35,6 +35,7 @@ Normal jamming does not require these models. See
 | [GUI](docs/Gui.md) | How to use the unified `jam2` application to start, join, tune, share songs, and share tracks. |
 | [JamTaster](app/jamtaster/README.md) | Bundled native WAV analysis, song-local results, worker protocol, and model notices. |
 | [Engine](docs/Engine.md) | `jam2` CLI commands, runtime commands, audio/network tuning flags, and stats logging. |
+| [Webcams](docs/Webcam.md) | Optional camera setup, live quality controls, pop-out views, transport limits and tests. |
 | [Mesh](docs/Mesh.md) | Experimental direct full-mesh audio usage, GUI launch flow, peer-list behavior, and scaling considerations. |
 | [Metronome](docs/Metronome.md) | Metronome modes, timing behavior, levels, and when to compare modes. |
 | [Profiles](docs/Profiles.md) | Current tested tuning profiles and what each numeric field does. |

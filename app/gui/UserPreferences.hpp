@@ -2,6 +2,7 @@
 
 #include <QString>
 #include "common.hpp"
+#include "../application/WebcamTypes.hpp"
 #include "RecordingCalibrationProfile.hpp"
 #include "audio_device.hpp"
 
@@ -57,6 +58,7 @@ struct RuntimePreference {
 };
 
 struct CreatePreference {
+    jam2::video::Settings webcam;
     jam2::ConnectionStrategy strategy = jam2::ConnectionStrategy::Jam2Server;
     jam2::Endpoint rendezvousServer{"jam2gether.com", 40440}; // In-memory test/CLI override; the GUI uses the default.
     QString bindHost = QStringLiteral("0.0.0.0");
@@ -77,6 +79,7 @@ struct CreatePreference {
 };
 
 struct JoinPreference {
+    jam2::video::Settings webcam;
     QString bindHost = QStringLiteral("0.0.0.0");
     int port = 40440;
     LocalTuningPreference tuning;

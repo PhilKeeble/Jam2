@@ -20,6 +20,7 @@ class QSpinBox;
 class QWidget;
 
 namespace jam2::gui {
+class WebcamSettingsWidget;
 
 using SessionAudioDeviceChoice = AudioDeviceChoice;
 
@@ -130,6 +131,7 @@ private:
     void setDeviceList(SessionAudioDeviceList devices);
     void updateConnectionStrategy();
 
+    WebcamSettingsWidget* webcam_ = nullptr;
     StartJamDialogCallbacks callbacks_;
     CreatePreference createTemplate_;
     QLineEdit* name_ = nullptr;
@@ -196,6 +198,7 @@ private:
     void applyJoinProfile(const QString& name);
     void setDeviceList(SessionAudioDeviceList devices);
 
+    WebcamSettingsWidget* webcam_ = nullptr;
     JoinJamDialogCallbacks callbacks_;
     JoinPreference joinTemplate_;
     QLineEdit* name_ = nullptr;

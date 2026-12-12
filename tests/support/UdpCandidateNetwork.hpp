@@ -85,7 +85,7 @@ public:
     // Bootstrap/rendezvous packets retain their existing handshake behavior.
     std::function<void(const QString&, const QString&, const QByteArray&, Delivery)> datagramForwarder;
     void forward(const QString& from, const QString& to, const QByteArray& packet, Delivery deliver) {
-        if (datagramForwarder && (packet.startsWith("JAM2") || packet.startsWith("J2MX")))
+        if (datagramForwarder && (packet.startsWith("JAM2") || packet.startsWith("J2MX") || packet.startsWith("J2VC")))
             datagramForwarder(from, to, packet, std::move(deliver));
         else if (nativeForwarder && packet.startsWith("JAM2")) nativeForwarder(from, to, packet, std::move(deliver));
         else deliver(packet);

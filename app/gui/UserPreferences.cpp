@@ -556,6 +556,10 @@ UserPreferences UserPreferencesStore::load()
     }
     settings.beginGroup(QStringLiteral("create"));
     out.create.name = settings.value(QStringLiteral("name"),out.create.name).toString();
+    out.create.webcam.enabled=settings.value(QStringLiteral("webcam_enabled"),false).toBool();
+    out.create.webcam.deviceId=settings.value(QStringLiteral("webcam_device")).toByteArray();
+    { bool valid=false; const int quality=settings.value(QStringLiteral("webcam_quality"),1).toInt(&valid);
+       out.create.webcam.quality=valid && jam2::video::validQuality(quality) ? static_cast<jam2::video::Quality>(quality) : jam2::video::Quality::P720; }
     out.create.bindHost = settings.value(QStringLiteral("bind_host"), out.create.bindHost).toString();
     out.create.port = settings.value(QStringLiteral("port"), out.create.port).toInt();
     out.create.publicHost = settings.value(QStringLiteral("public_host"), out.create.publicHost).toString();
@@ -580,6 +584,10 @@ UserPreferences UserPreferencesStore::load()
     settings.endGroup();
     settings.beginGroup(QStringLiteral("join"));
     out.join.name = settings.value(QStringLiteral("name"),out.join.name).toString();
+    out.join.webcam.enabled=settings.value(QStringLiteral("webcam_enabled"),false).toBool();
+    out.join.webcam.deviceId=settings.value(QStringLiteral("webcam_device")).toByteArray();
+    { bool valid=false; const int quality=settings.value(QStringLiteral("webcam_quality"),1).toInt(&valid);
+       out.join.webcam.quality=valid && jam2::video::validQuality(quality) ? static_cast<jam2::video::Quality>(quality) : jam2::video::Quality::P720; }
     out.join.bindHost = settings.value(QStringLiteral("bind_host"), out.join.bindHost).toString();
     out.join.port = settings.value(QStringLiteral("port"), out.join.port).toInt();
     settings.beginGroup(QStringLiteral("tuning")); loadTuning(settings, out.join.tuning); settings.endGroup();
@@ -854,6 +862,9 @@ bool UserPreferencesStore::saveChecked(const UserPreferences& p)
     settings.beginGroup(QStringLiteral("join_jam_audio")); saveAudio(settings, p.joinJamAudio); settings.endGroup();
     settings.beginGroup(QStringLiteral("create"));
     settings.setValue(QStringLiteral("name"),p.create.name);
+    settings.setValue(QStringLiteral("webcam_enabled"),p.create.webcam.enabled);
+    settings.setValue(QStringLiteral("webcam_device"),p.create.webcam.deviceId);
+    settings.setValue(QStringLiteral("webcam_quality"),static_cast<int>(p.create.webcam.quality));
     settings.setValue(QStringLiteral("bind_host"), p.create.bindHost);
     settings.setValue(QStringLiteral("port"), p.create.port);
     settings.setValue(QStringLiteral("public_host"), p.create.publicHost);
@@ -872,6 +883,9 @@ bool UserPreferencesStore::saveChecked(const UserPreferences& p)
     settings.endGroup();
     settings.beginGroup(QStringLiteral("join"));
     settings.setValue(QStringLiteral("name"),p.join.name);
+    settings.setValue(QStringLiteral("webcam_enabled"),p.join.webcam.enabled);
+    settings.setValue(QStringLiteral("webcam_device"),p.join.webcam.deviceId);
+    settings.setValue(QStringLiteral("webcam_quality"),static_cast<int>(p.join.webcam.quality));
     settings.setValue(QStringLiteral("bind_host"), p.join.bindHost);
     settings.setValue(QStringLiteral("port"), p.join.port);
     settings.beginGroup(QStringLiteral("tuning")); saveTuning(settings, p.join.tuning); settings.endGroup();

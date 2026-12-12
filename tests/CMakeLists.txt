@@ -2,7 +2,7 @@ set(JAM2_TEST_BIN_DIR "${CMAKE_BINARY_DIR}/tests")
 
 # Imported CMake targets are directory scoped unless promoted globally. Tests
 # are a sibling of app/, so resolve the Qt components they link directly.
-find_package(Qt6 REQUIRED COMPONENTS Core Network Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Network Widgets Multimedia)
 
 if(WIN32)
     set(JAM2_TEST_PUBLIC_EXECUTABLE
@@ -3030,3 +3030,73 @@ if(WIN32)
     set_tests_properties(jam2_csv_serialization_performance PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
+
+# Startup dialogs share the same camera controls as the live jam.
+target_link_libraries(jam2_gui_widget_boundary_tests PRIVATE jam2_webcam)
+foreach(backend IN ITEMS wasapi coreaudio)
+    if(TARGET jam2_${backend}_gui_tests)
+        target_link_libraries(jam2_${backend}_gui_tests PRIVATE jam2_webcam)
+    endif()
+endforeach()
+
+add_executable(jam2_webcam_tests EXCLUDE_FROM_ALL unit/application/LiveVideoTests.cpp
+    "${CMAKE_SOURCE_DIR}/app/application/ControlProtocol.cpp")
+jam2_configure_test_target(jam2_webcam_tests)
+target_link_libraries(jam2_webcam_tests PRIVATE jam2_webcam jam2_control_wire)
+add_test(NAME jam2_webcam_units COMMAND $<TARGET_FILE:jam2_webcam_tests>)
+set_tests_properties(jam2_webcam_units PROPERTIES LABELS "unit;application;webcam;network;four-peer;fake-audio" TIMEOUT 45)
+
+add_executable(jam2_webcam_widget_tests EXCLUDE_FROM_ALL unit/gui/WebcamWidgetTests.cpp
+    "${CMAKE_SOURCE_DIR}/app/gui/SessionStartupDialogs.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/AudioDeviceUiSupport.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GuiControlContract.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GuiPresentation.cpp")
+jam2_configure_test_target(jam2_webcam_widget_tests)
+target_link_libraries(jam2_webcam_widget_tests PRIVATE jam2_webcam)
+add_test(NAME jam2_webcam_widget_units COMMAND $<TARGET_FILE:jam2_webcam_widget_tests>)
+set_tests_properties(jam2_webcam_widget_units PROPERTIES LABELS "unit;gui;webcam;dialog;four-peer" TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_test(NAME jam2_webcam_four_peer_runtime COMMAND $<TARGET_FILE:jam2_udp_direct_four_peer_tests> --webcam)
+add_test(NAME jam2_webcam_four_peer_queued COMMAND $<TARGET_FILE:jam2_udp_direct_four_peer_tests> --webcam --queued)
+set_tests_properties(jam2_webcam_four_peer_runtime jam2_webcam_four_peer_queued PROPERTIES
+    LABELS "integration;network;webcam;four-peer;fake-audio;network-impairment;udp-multiplex" TIMEOUT 90 RUN_SERIAL TRUE)
+if(WIN32)
+    set_tests_properties(jam2_webcam_units jam2_webcam_widget_units jam2_webcam_four_peer_runtime jam2_webcam_four_peer_queued
+        PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
+add_custom_target(jam2_tests_webcam DEPENDS jam2_webcam_tests jam2_webcam_widget_tests jam2_udp_direct_four_peer_tests)
+add_dependencies(jam2_tests_unit jam2_webcam_tests jam2_webcam_widget_tests)
+add_dependencies(jam2_tests_gui jam2_webcam_widget_tests)
+add_dependencies(jam2_tests_network jam2_webcam_tests jam2_webcam_widget_tests)
+add_dependencies(jam2_tests_all jam2_webcam_tests jam2_webcam_widget_tests)
+
+target_sources(jam2_udp_direct_four_peer_tests PRIVATE integration/network/WebcamCodecMesh.cpp)
+target_link_libraries(jam2_udp_direct_four_peer_tests PRIVATE jam2_webcam)
+add_test(NAME jam2_webcam_four_peer_native_codec COMMAND $<TARGET_FILE:jam2_udp_direct_four_peer_tests> --webcam-codec)
+set_tests_properties(jam2_webcam_four_peer_native_codec PROPERTIES
+    LABELS "integration;network;webcam;four-peer;fake-audio;native-codec;udp-multiplex" TIMEOUT 90 RUN_SERIAL TRUE)
+if(WIN32)
+    set_tests_properties(jam2_webcam_four_peer_native_codec PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
+
+add_executable(jam2_webcam_public_gui_tests EXCLUDE_FROM_ALL integration/gui/WebcamPublicGuiIntegration.cpp)
+jam2_configure_test_target(jam2_webcam_public_gui_tests)
+target_link_libraries(jam2_webcam_public_gui_tests PRIVATE jam2_test_process_support Qt6::Core)
+add_dependencies(jam2_webcam_public_gui_tests jam2)
+add_test(NAME jam2_webcam_public_gui COMMAND $<TARGET_FILE:jam2_webcam_public_gui_tests> "${JAM2_TEST_PUBLIC_EXECUTABLE}")
+set_tests_properties(jam2_webcam_public_gui PROPERTIES LABELS "integration;gui;webcam;dialog;public-executable" TIMEOUT 60 RUN_SERIAL TRUE)
+if(WIN32)
+    set_tests_properties(jam2_webcam_public_gui PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
+add_dependencies(jam2_tests_webcam jam2_webcam_public_gui_tests jam2_user_preferences_tests)
+set_property(TEST jam2_user_preferences_units APPEND PROPERTY LABELS "webcam")
+add_dependencies(jam2_tests_gui jam2_webcam_public_gui_tests)
+add_dependencies(jam2_tests_all jam2_webcam_public_gui_tests)
+
+add_dependencies(jam2_tests_webcam jam2_gui_widget_boundary_tests)
+set_property(TEST jam2_gui_widget_boundary_units APPEND PROPERTY LABELS "webcam")
+
+add_dependencies(jam2_tests_webcam jam2_release_packaging_tests)
+set_property(TEST jam2_release_packaging_units APPEND PROPERTY LABELS "webcam")
+
+add_dependencies(jam2_tests_webcam jam2_four_peer_departure_tests)

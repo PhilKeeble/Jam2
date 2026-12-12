@@ -199,6 +199,13 @@ public:
     QString peerName(quint64 id) const;
     jam2::application::UdpMultiplexTransport::Snapshot multiplexSnapshot() const;
     QJsonObject multiplexDiagnostics() const;
+    void submitVideo(jam2::video::Frame frame) { if (multiplex_) multiplex_->submitVideo(std::move(frame)); }
+    void stopVideo() { if (multiplex_) multiplex_->stopVideo(); }
+    void requestVideoRefresh() { if (multiplex_) multiplex_->requestVideoRefresh(); }
+    bool takeVideoRefreshRequest() { return multiplex_ && multiplex_->takeVideoRefreshRequest(); }
+    std::vector<jam2::application::UdpMultiplexTransport::VideoPeer> takeVideo() {
+        return multiplex_ ? multiplex_->takeVideo() : std::vector<jam2::application::UdpMultiplexTransport::VideoPeer>{};
+    }
     std::function<void(const QString&)> onConnectionWarning;
     std::function<void(const QString&)> onSignalerStatus;
     ControlServer::Stats serverStats() const { return server_.stats(); }

@@ -1870,6 +1870,20 @@ void testPerformanceWidget()
                 QStringLiteral("performance.home.recording"), QStringLiteral("click"), {}, error) &&
             recordingToggles == 1,
         "performance recording state and action are consistent");
+    int webcamToggles=0; bool webcamEnabled=false;
+    widget.onWebcamToggle=[&] { ++webcamToggles; webcamEnabled=!webcamEnabled; widget.setWebcamState({true,webcamEnabled}); };
+    expect(!widget.invokeGuiVirtualControl(QStringLiteral("performance.home.webcam"),QStringLiteral("click"),{},error),"webcam action requires an active jam");
+    widget.setWebcamState({true,false}); processPaint(widget);
+    expect(widget.invokeGuiVirtualControl(QStringLiteral("performance.home.webcam"),QStringLiteral("click"),{},error) && webcamToggles==1,"webcam virtual action enables the local camera");
+    processPaint(widget);
+    for (const auto& control : widget.guiVirtualControls()) if (control.id==QStringLiteral("performance.home.webcam")) {
+        expect(control.state.value(QStringLiteral("checked")).toBool() && control.state.value(QStringLiteral("text"))==QStringLiteral("Disable Webcam"),"enabled webcam has the matching typed state and label");
+        const auto bounds=control.state.value(QStringLiteral("bounds")).toMap();
+        const QRect target(bounds.value(QStringLiteral("x")).toInt(),bounds.value(QStringLiteral("y")).toInt(),bounds.value(QStringLiteral("width")).toInt(),bounds.value(QStringLiteral("height")).toInt());
+        expect(!target.isEmpty() && widget.rect().contains(target.center()),"webcam button exposes a real painted hit target");
+        sendMouse(widget,QEvent::MouseButtonPress,target.center(),Qt::LeftButton,Qt::LeftButton);
+    }
+    expect(webcamToggles==2 && !webcamEnabled,"painted webcam button disables the camera");
     const QStringList navigation{
         QStringLiteral("performance.home.open.chords.current"),
         QStringLiteral("performance.home.open.chords.runway"),

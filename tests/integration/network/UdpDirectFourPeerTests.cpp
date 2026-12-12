@@ -1,4 +1,5 @@
 #include "UdpCandidateNetwork.hpp"
+#include "WebcamCodecMesh.hpp"
 #include "UdpMultiplexTransport.hpp"
 #include "ControlClient.hpp"
 #include "ControlServer.hpp"
@@ -28,6 +29,9 @@ int main(int argc,char** argv)
 {
     QCoreApplication app(argc,argv);
     try {
+        const bool codec=app.arguments().contains("--webcam-codec");
+        const bool webcam=app.arguments().contains("--webcam") || codec;
+        const bool queued=app.arguments().contains("--queued");
         const bool stun=app.arguments().contains("--stun");
         QUdpSocket discovery;
         int stunRequests=0;
@@ -87,6 +91,7 @@ int main(int argc,char** argv)
             if (message.value("type")=="session.udp.recover") peers[0]->introduce(peer,message.value("peer").toString(),nonce());
         };
         UdpMultiplexTransport::Config creator;
+        if (queued) creator.receiveModel=UdpMultiplexTransport::ReceiveModel::QueuedWorker;
         creator.creator=true; creator.strategy=stun ? jam2::ConnectionStrategy::Stun : jam2::ConnectionStrategy::Direct;
         creator.stunServer={"127.0.0.1",discovery.localPort()}; creator.bindHost="127.0.0.1";
         creator.socketBuffers={32768,65536};
@@ -106,6 +111,9 @@ int main(int argc,char** argv)
         CandidateNetwork network(actual->port, CandidateNetwork::IsolatedHosts{0x0123456789abcdefULL, keyBytes});
         network.impairMultiplex=false;
         std::set<std::pair<int,int>> audioPaths;
+        std::array<quint64,4> sentAudio{};
+        std::array<std::array<quint64,4>,4> receivedAudio{};
+        std::array<std::array<quint32,4>,4> lastAudioSequence{};
         auto pump=[&] {
             network.pump(); QCoreApplication::processEvents(QEventLoop::AllEvents,5);
             for (int i=0;i<4;++i) if (attached[i]) {
@@ -117,7 +125,9 @@ int main(int argc,char** argv)
                     if (parsed.header.type==jam2::protocol::PacketType::Audio) {
                         const int sender=static_cast<int>(parsed.header.timing_value)-1;
                         require(sender>=0 && sender<4 && buffer[jam2::protocol::kHeaderSize]==sender+1,"native audio payload altered");
-                        audioPaths.insert({sender,i});
+                        audioPaths.insert({sender,i}); ++receivedAudio[sender][i];
+                        if (webcam) require(parsed.header.sequence>lastAudioSequence[sender][i],"video load reordered or duplicated native audio");
+                        lastAudioSequence[sender][i]=parsed.header.sequence;
                     }
                 }
             }
@@ -179,12 +189,74 @@ int main(int argc,char** argv)
         }
         auto sendAudio=[&] {
             for (int i=0;i<4;++i) {
-                std::array<std::uint8_t,192> payload{}; payload[0]=static_cast<std::uint8_t>(i+1);
-                const auto packet=jam2::protocol::encode_packet({jam2::protocol::PacketType::Audio,0x0123456789abcdefULL,1,static_cast<quint64>(i+1)},payload,nativeKey,jam2::NetworkAudioFormat::Pcm24Mono);
+                std::array<std::uint8_t,384> payload{}; payload[0]=static_cast<std::uint8_t>(i+1);
+                const auto packet=jam2::protocol::encode_packet({jam2::protocol::PacketType::Audio,0x0123456789abcdefULL,static_cast<quint32>(++sentAudio[i]),static_cast<quint64>(i+1)},payload,nativeKey,jam2::NetworkAudioFormat::Pcm24Mono);
                 for (int j=0;j<4;++j) if (i!=j) peers[i]->sendToPeer(id(j),{},packet);
             }
         };
         sendAudio(); until([&] { return audioPaths.size()==12; },"not all twelve native audio paths delivered");
+        if (codec) {
+            runWebcamCodecMesh(peers,{id(0),id(1),id(2),id(3)},pump,sendAudio,[&] {
+                for (int i=0;i<4;++i) for (int j=0;j<4;++j) if (i!=j)
+                    require(receivedAudio[i][j]==sentAudio[i],"native H264 camera load lost an audio packet on one of twelve mesh paths");
+            });
+        } else if (webcam) {
+            using jam2::video::Quality;
+            std::array<std::array<quint64,4>,4> videoFrames{};
+            quint64 videoPackets=0, videoDropped=0, videoReordered=0;
+            bool impair=false; QByteArray heldVideo; CandidateNetwork::Delivery heldDelivery;
+            network.datagramForwarder=[&](const QString&,const QString&,const QByteArray& data,CandidateNetwork::Delivery deliver) {
+                if (!data.startsWith("J2VC") || data[5]!=1) { deliver(data); return; }
+                ++videoPackets;
+                if (impair && videoPackets%37==0) { ++videoDropped; return; }
+                if (impair && videoPackets%41==0 && heldVideo.isEmpty()) { heldVideo=data; heldDelivery=std::move(deliver); return; }
+                deliver(data);
+                if (!heldVideo.isEmpty()) { heldDelivery(heldVideo); heldVideo.clear(); heldDelivery={}; ++videoReordered; }
+            };
+            const auto collect=[&] {
+                for (int i=0;i<4;++i) for (auto& peer : peers[i]->takeVideo()) if (peer.frame) {
+                    int sender=-1; for (int j=0;j<4;++j) if (id(j)==peer.id) sender=j;
+                    require(sender>=0 && sender!=i,"video delivered with wrong peer identity");
+                    require(!peer.frame->bytes.isEmpty() && peer.frame->bytes[0]==sender+1,"reassembled video was corrupted");
+                    ++videoFrames[sender][i];
+                }
+            };
+            auto phase=[&](Quality quality,int duration,bool enabled) {
+                QElapsedTimer timer; timer.start(); qint64 nextAudioUs=0,nextVideoMs=0;
+                while (timer.elapsed()<duration) {
+                    const auto now=timer.nsecsElapsed()/1000;
+                    if (now>=nextAudioUs) { sendAudio(); nextAudioUs+=2667; }
+                    if (enabled && timer.elapsed()>=nextVideoMs) {
+                        const int count=quality==Quality::P1080 ? 12*1024 : quality==Quality::P720 ? 4*1024 : 2*1024;
+                        for (int i=0;i<4;++i) peers[i]->submitVideo({QByteArray(count,static_cast<char>(i+1)),quality,true});
+                        nextVideoMs+=33;
+                    }
+                    pump(); collect(); QThread::msleep(1);
+                }
+                QElapsedTimer drain; drain.start();
+                while (drain.elapsed()<300) { pump(); collect(); QThread::msleep(1); }
+                for (int i=0;i<4;++i) for (int j=0;j<4;++j) if (i!=j)
+                    require(receivedAudio[i][j]==sentAudio[i],"video traffic lost or blocked an audio packet on one of twelve mesh paths");
+            };
+            phase(Quality::P720,1000,false); // Baseline under the identical audio producer and measurement.
+            for (auto quality : {Quality::P720,Quality::P1080,Quality::P480}) phase(quality,1200,true);
+            for (int i=0;i<4;++i) {
+                for (const auto& peer : peers[i]->takeVideo()) std::cout<<"video peer "<<i<<" remote "<<peer.id<<" tx="<<peer.stats.packetsSent<<" rx="<<peer.stats.packetsReceived<<" complete="<<peer.stats.framesReceived<<" rejected="<<peer.stats.rejectedPackets<<" expired="<<peer.stats.staleFrames<<" audio_deferrals="<<peer.stats.audioDeferrals<<'\n';
+                for (int j=0;j<4;++j) if (i!=j) { std::cout<<"video path "<<i<<"->"<<j<<" frames="<<videoFrames[i][j]<<'\n'; require(videoFrames[i][j]>3,"a remote camera starved during four-peer audio flow"); }
+            }
+            impair=true; phase(Quality::P720,1200,true); impair=false;
+            require(videoDropped>0 && videoReordered>0,"video impairment injection did not run");
+            peers[1]->stopVideo();
+            until([&] { collect(); for (int i : {0,2,3}) for (auto& peer : peers[i]->takeVideo()) if (peer.id==id(1) && peer.stats.receiving) return false; return true; },"camera off did not clear receivers");
+            auto before=videoFrames; phase(Quality::P1080,1200,true);
+            for (int i : {0,2,3}) require(videoFrames[1][i]>before[1][i],"camera reconnection failed to refresh the stream");
+            peers[2]->requestVideoRefresh();
+            std::array<bool,4> refreshed{};
+            until([&] { for (int i : {0,1,3}) refreshed[i]=peers[i]->takeVideoRefreshRequest() || refreshed[i]; return refreshed[0] && refreshed[1] && refreshed[3]; },"refresh request did not reach every remote sender");
+            for (auto& peer : peers) peer->stopVideo();
+            network.datagramForwarder={};
+            std::cout<<"four cameras: 720p/1080p/480p, video loss/reorder, stop/reconnect and refresh; all twelve audio paths preserved exact packet counts\n";
+        }
         network.blockCurrentPair(token(1),token(2)); audioPaths.clear();
         QElapsedTimer traffic; traffic.start(); qint64 nextAudio=0;
         until([&] {

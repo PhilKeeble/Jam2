@@ -736,6 +736,8 @@ MainWindow::MainWindow(
     looperProject_.ensureInitialEmptyLanes();
     jamStorage_.startNew(initialJamName);
     projectPersistence_.initializeWorkspace(jamStorage_.rootFolder());
+    webcam_=std::make_unique<jam2::gui::WebcamController>(sessionController_,*this);
+    webcam_->onLog=[this](const QString& message) { appendLog(message); };
     MainWindowPages::build(*this);
     initializeListeningTools();
     applyPreferencesToControls();
@@ -2065,6 +2067,8 @@ void MainWindow::updateJamSessionHeaderStatus(
     const bool activeJam = snapshot.role == SharedSessionController::Role::Creator ||
         snapshot.role == SharedSessionController::Role::Joiner;
     if (leaveJamButton_) leaveJamButton_->setEnabled(activeJam);
+    if (startJamHeaderButton_) startJamHeaderButton_->setEnabled(!activeJam);
+    if (joinJamHeaderButton_) joinJamHeaderButton_->setEnabled(!activeJam);
     if (!activeJam) {
         if (jam2_.isRunning()) showLocalSessionHeaderStatus();
         else showAudioOffSessionHeaderStatus();
@@ -2580,6 +2584,7 @@ QJsonObject MainWindow::automationJamSnapshot() const
         {QStringLiteral("asset_client_connection_attempts"), static_cast<qint64>(
             sessionController_.assetClientStats().connectionAttempts)},
         {QStringLiteral("udp_multiplex"), sessionController_.multiplexDiagnostics()},
+        {QStringLiteral("webcam"), webcam_ ? webcam_->diagnostics() : QJsonObject{}},
         {QStringLiteral("asset_server_active_connections"), static_cast<qint64>(
             sessionController_.serverStats().assetActiveConnections)},
         {QStringLiteral("last_startup_failure"), lastJamFailureDialog_},
@@ -4099,6 +4104,7 @@ void MainWindow::applyStartJamDialogState(
     const jam2::gui::StartJamDialogState& state)
 {
     sessionRuntimeDraft_.configuration = state.create;
+    if (webcam_) webcam_->configure(state.create.webcam);
     sessionRuntimeDraft_.audio = state.audio;
     sessionRuntimeDraft_.selectedDeviceId = state.selectedDeviceId;
 }
@@ -4106,6 +4112,8 @@ void MainWindow::applyStartJamDialogState(
 void MainWindow::applyJoinJamDialogState(
     const jam2::gui::JoinJamDialogState& state)
 {
+    if (webcam_) webcam_->configure(state.join.webcam);
+    sessionRuntimeDraft_.configuration.webcam=state.join.webcam;
     CreatePreference& configuration = sessionRuntimeDraft_.configuration;
     configuration.bindHost = state.join.bindHost;
     configuration.name = state.join.name;
@@ -4569,6 +4577,7 @@ void MainWindow::appendLog(const QString& line)
 
 void MainWindow::updateStatsDisplay(const ConnectionDiagnosticsSnapshot* stats)
 {
+    if (webcam_) webcam_->observeAudio(stats);
     QHash<quint64,QString> names;
     for (const auto& peer : sessionController_.snapshot().peers) names.insert(peer.peerId,peer.name.text());
     const MixerStatsLabels labels = mixerStatsViewModel_.present(stats,names);
@@ -4765,6 +4774,7 @@ void MainWindow::openWorkspace(const QString& page)
             detailIdentityPanel_->setVisible(false);
         }
         performanceStageStack_->setCurrentIndex(0);
+        if (webcam_) webcam_->views().setPerformanceVisible(true);
         return;
     }
     const auto found = workspacePages_.constFind(page);
@@ -4806,6 +4816,7 @@ void MainWindow::openWorkspace(const QString& page)
         }
         workspaceStack_->setCurrentIndex(found.value());
         performanceStageStack_->setCurrentIndex(1);
+        if (webcam_) webcam_->views().setPerformanceVisible(false);
         const QList<QPushButton*> buttons =
             findChildren<QPushButton*>(QStringLiteral("DetailTab"));
         for (QPushButton* button : buttons) {
@@ -5023,6 +5034,10 @@ void MainWindow::updateJamStartupState(const SharedSessionController::Snapshot& 
 
 void MainWindow::applySessionSnapshot(const SharedSessionController::Snapshot& snapshot)
 {
+    if (webcam_) webcam_->sessionChanged(snapshot);
+    const bool hasJam=snapshot.role==SharedSessionController::Role::Creator || snapshot.role==SharedSessionController::Role::Joiner;
+    if (startJamHeaderButton_) startJamHeaderButton_->setEnabled(!hasJam);
+    if (joinJamHeaderButton_) joinJamHeaderButton_->setEnabled(!hasJam);
     if (snapshot.role != SharedSessionController::Role::Creator &&
         snapshot.role != SharedSessionController::Role::Joiner) {
         return;
@@ -5635,6 +5650,7 @@ void MainWindow::saveJoinDefaults()
 {
     const CreatePreference& configuration = sessionRuntimeDraft_.configuration;
     JoinPreference& preference = preferences_.join;
+    preference.webcam=configuration.webcam;
     preference.bindHost = configuration.bindHost;
     preference.port = configuration.port;
     preference.tuning = configuration.tuning;

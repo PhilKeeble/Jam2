@@ -190,6 +190,7 @@ void MainWindowPages::build(MainWindow& w)
     header->addWidget(w.songTitleEdit_, 1);
     auto* startJamButton = new QPushButton(QStringLiteral("Start Jam"), &w);
     auto* joinJamButton = new QPushButton(QStringLiteral("Join Jam"), &w);
+    w.startJamHeaderButton_=startJamButton; w.joinJamHeaderButton_=joinJamButton;
     w.leaveJamButton_ = new QPushButton(QStringLiteral("Leave Jam"), &w);
     jam2::gui::registerGuiControl(
         *startJamButton, QStringLiteral("session.start"),
@@ -393,6 +394,9 @@ void MainWindowPages::build(MainWindow& w)
     w.performanceHome_->onTunerEnabledChanged = [&w](bool enabled) {
         w.setTunerEnabled(enabled);
     };
+    w.performanceHome_->onWebcamToggle=[&w] { w.webcam_->toggleEnabled(); };
+    w.webcam_->onStateChanged=[&w](jam2::video::ToggleState state) { w.performanceHome_->setWebcamState(state); };
+    w.performanceHome_->setWebcamState(w.webcam_->toggleState());
     w.performanceHome_->onJamRecordingToggle = [&w] {
         if (w.trackRecordingWorkflow_.jamRecordingActive()) w.stopJamRecording();
         else w.startJamRecording();
@@ -490,7 +494,12 @@ void MainWindowPages::build(MainWindow& w)
     detailLayout->addWidget(w.workspaceStack_, 1);
 
     w.performanceStageStack_ = new QStackedWidget(&w);
-    w.performanceStageStack_->addWidget(w.performanceHome_);
+    auto* performanceContainer=new QWidget(&w);
+    auto* performanceLayout=new QHBoxLayout(performanceContainer);
+    performanceLayout->setContentsMargins(0,0,0,0);
+    performanceLayout->addWidget(w.performanceHome_,1);
+    performanceLayout->addWidget(w.webcam_->views().embeddedHost());
+    w.performanceStageStack_->addWidget(performanceContainer);
     w.performanceStageStack_->addWidget(detailPanel);
     w.performanceStageStack_->setCurrentIndex(0);
 

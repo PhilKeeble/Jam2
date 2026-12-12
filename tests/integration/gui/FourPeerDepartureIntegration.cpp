@@ -62,6 +62,12 @@ int main(int argc, char** argv)
         ports.release();
         const auto created = command(peers.peer(0), {{"type", "jam.create"}, {"id", "create"},
             {"port", local[0]}, {"name", "Alice"}, {"strategy", "direct"}, {"test_input", "tone-440"}}, "command_applied");
+        const auto controlState=[&](int index,const QString& control) {
+            const auto event=command(peers.peer(index),{{"type","snapshot"},{"id","session-actions"},{"control",control}},"snapshot");
+            require(event.value("control_found").toBool(),"session action missing from real window");
+            return event.value("control").toObject().value("state").toObject();
+        };
+        require(!controlState(0,"session.start").value("enabled").toBool() && !controlState(0,"session.join").value("enabled").toBool(),"waiting creator must disable Start/Join before any peer arrives");
         const std::array<QString, 4> names{"Alice", "Alex", "Alex", QString::fromUtf8("\xc3\x89lodie")};
         for (int i = 1; i < 4; ++i) command(peers.peer(i), {{"type", "jam.join"}, {"id", "join"},
             {"port", local[i]}, {"name", names[i]}, {"invite_url", created.value("invite_url")},
@@ -74,6 +80,10 @@ int main(int argc, char** argv)
             }
             return true;
         }, "four-peer mesh did not establish");
+        for (int i=0;i<4;++i) {
+            require(!controlState(i,"session.start").value("enabled").toBool() && !controlState(i,"session.join").value("enabled").toBool(),"active four-peer jam leaves Start/Join enabled");
+            require(controlState(i,"performance.home.webcam").value("enabled").toBool(),"four-peer jam lacks its webcam toggle");
+        }
         command(peers.peer(3), {{"type", "jam.leave"}, {"id", "leave"}}, "command_applied");
         until([&] {
             for (int i = 0; i < 3; ++i) {
@@ -99,6 +109,7 @@ int main(int argc, char** argv)
                         state.value("window").toObject().value("active_modal_title").toString()));
             }
         }
+        require(controlState(3,"session.start").value("enabled").toBool() && controlState(3,"session.join").value("enabled").toBool(),"leaving a four-peer jam did not restore Start/Join");
         require(snapshot(peers.peer(3)).value("jam").toObject().value("peer_departure_count").toInt() == 0,
             "local leave announced remote departures");
         peers.markSuccessful();
