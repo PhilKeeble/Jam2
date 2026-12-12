@@ -940,6 +940,11 @@ elseif(APPLE)
         VERBATIM)
 endif()
 
+if(APPLE)
+    # add_executable does not run Qt's finalizers. Import the native permission
+    # handlers declared by our Info.plist so QCameraPermission can prompt.
+    qt_finalize_target(jam2)
+endif()
 # Keep release staging last so the completed macOS bundle includes the private
 # worker, runtime and models before it is copied into release/.
 jam2_set_app_output(jam2)

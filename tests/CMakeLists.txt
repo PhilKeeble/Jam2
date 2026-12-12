@@ -219,10 +219,14 @@ add_executable(jam2_release_build_configuration_tests EXCLUDE_FROM_ALL
     unit/build/ReleaseBuildConfigurationTests.cpp)
 jam2_configure_test_target(jam2_release_build_configuration_tests)
 target_link_libraries(jam2_release_build_configuration_tests PRIVATE Qt6::Core)
+if(APPLE)
+    add_dependencies(jam2_release_build_configuration_tests jam2)
+endif()
 add_test(NAME jam2_release_build_configuration_units
     COMMAND $<TARGET_FILE:jam2_release_build_configuration_tests>
         "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}/CMakeCache.txt"
-        "${PROJECT_SOURCE_DIR}" "${CMAKE_GENERATOR}")
+        "${PROJECT_SOURCE_DIR}" "${CMAKE_GENERATOR}"
+        "${JAM2_TEST_PUBLIC_EXECUTABLE}")
 set_tests_properties(jam2_release_build_configuration_units PROPERTIES
     LABELS "unit;build" TIMEOUT 60)
 if(WIN32)
@@ -3098,5 +3102,7 @@ set_property(TEST jam2_gui_widget_boundary_units APPEND PROPERTY LABELS "webcam"
 
 add_dependencies(jam2_tests_webcam jam2_release_packaging_tests)
 set_property(TEST jam2_release_packaging_units APPEND PROPERTY LABELS "webcam")
+add_dependencies(jam2_tests_webcam jam2_release_build_configuration_tests)
+set_property(TEST jam2_release_build_configuration_units APPEND PROPERTY LABELS "webcam")
 
 add_dependencies(jam2_tests_webcam jam2_four_peer_departure_tests)

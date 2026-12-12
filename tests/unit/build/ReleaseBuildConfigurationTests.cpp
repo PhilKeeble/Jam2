@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QTemporaryDir>
 
@@ -35,7 +36,7 @@ Result run(const QString& executable, const QStringList& arguments, const QStrin
 int main(int argc, char** argv) {
     try {
         QCoreApplication app(argc, argv);
-        require(argc == 5, "expected cmake, cache, source directory and generator");
+        require(argc == 6, "expected cmake, cache, source directory, generator and public executable");
         const QString cmake = QString::fromLocal8Bit(argv[1]);
         const QString source = QString::fromLocal8Bit(argv[3]);
         const QString generator = QString::fromLocal8Bit(argv[4]);
@@ -60,6 +61,15 @@ int main(int argc, char** argv) {
         require(!cacheValue(cache, QStringLiteral("CMAKE_EXE_LINKER_FLAGS_RELEASE")).contains(QStringLiteral("/PROFILE")),
             "Release linking does not enable native coverage instrumentation");
 #ifdef Q_OS_MACOS
+        const QString executable = QString::fromLocal8Bit(argv[5]);
+        QFile plist(QDir(QFileInfo(executable).absolutePath()).filePath(QStringLiteral("../Info.plist")));
+        require(plist.open(QIODevice::ReadOnly) && plist.readAll().contains("<key>NSCameraUsageDescription</key>"),
+            "the public app declares why it requests camera access");
+        // Qt hides the registration function in optimized macOS builds.
+        const auto symbols = run(QStringLiteral("/usr/bin/nm"), {QStringLiteral("-U"), executable}, source);
+        require(symbols.exitCode == 0 &&
+                symbols.output.contains(QStringLiteral("qt_static_plugin_QDarwinCameraPermissionPlugin")),
+            "the public app links the native Qt camera permission handler, not just its usage description");
         QTemporaryDir markerFixture;
         require(markerFixture.isValid(), "development marker rejection has a private fixture");
         const QString releaseRoot = markerFixture.filePath(QStringLiteral("release"));
