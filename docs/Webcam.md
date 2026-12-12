@@ -32,29 +32,47 @@ The selected quality is the maximum sent by this machine:
 | 720p (default) | 1280 × 720 | 1.8 Mbps |
 | 1080p | 1920 × 1080 | 4 Mbps |
 
-Capture delivery is limited to 30 fps. H.264 targets 75% of the wire-rate limit,
-leaving room for framing and keyframe variation. The codec burst budget is
-100 ms of encoded bitrate (7,500 / 16,875 / 37,500 bytes at 480p / 720p /
-1080p). Windows configures the HRD buffer and retries an oversized raw picture
-as a more strongly compressed keyframe, up to eight attempts and QP 51, before
-sending any dependent picture. The minimum QP is set before the media type is
-created, retained for that quality and exposed along with retry counts. macOS
-uses VideoToolbox's 100 ms data-rate limit. These limits keep detailed keyframes
-within the transport lifetime instead of repeatedly expiring and requesting
-another keyframe. Limits include video protocol
-and UDP/IPv4 headers, excluding Ethernet/Wi-Fi overhead. Audio and shared WAV
-traffic are additional. Each sender encodes once and sends a copy directly to
-each remote peer; four people require three outgoing copies per machine.
+Capture targets 30 fps. Camera format selection favours modes capable of 30 fps,
+then the requested size and NV12 pixels. A 5 ms early-arrival allowance keeps
+small timing variations from cutting the capture rate in half. Each participant
+encodes once and sends a copy directly to each peer. Four people require three
+outgoing copies per machine. The rate limits include UDP/IPv4 and video headers.
+Ethernet/Wi-Fi overhead, audio and shared WAV traffic are additional.
 
-Video is paced one datagram at a time on each edge, without accumulated burst
-credit. If the audio sender is overdue, video yields. Encoding and decoding run
-on a separate worker. Raw capture and decoded display images use latest-picture
-mailboxes. Encoded H.264 pictures retain their reference order in bounded
-six-frame queues per peer (send, completed receive and pending decode). The send
-path retains its 200 ms expiry; overflow discards the broken chain and requests
-a fresh keyframe. A full encoded-output mailbox pauses encoding while newer raw
-pictures replace older raw pictures, avoiding discarded H.264 references. No audio callback runs video code,
-and audio is never delayed to synchronise with a picture.
+H.264 targets 75% of the wire-rate limit. The burst budget is 100 ms of encoded
+bitrate (7,500 / 16,875 / 37,500 bytes at 480p / 720p / 1080p). Windows uses
+Media Foundation to enumerate hardware encoders and a shared D3D11 device for
+decoding. The driver determines which accelerators are available, including
+integrated graphics. If one encoder fails, Jam2 tries the remaining candidates
+before using the Windows software encoder. Hardware encoder event waits have a
+100 ms timeout. macOS requests acceleration through VideoToolbox. Both systems
+can fall back to software independently for encoding and each decoder.
+
+Oversized hardware pictures get up to two retries as independent pictures
+before fallback. Windows software encoding adjusts the minimum QP based on the
+measured overshoot, up to QP 51, and remembers the result per quality. VideoToolbox
+uses a 100 ms data-rate limit. Compatible NV12 camera frames bypass the RGB
+conversion. Resizing and other input formats use the conversion path. Decoders
+return NV12 frames to Qt MultimediaWidgets for display.
+
+An encoder and three lower-priority decoder workers run independently of display
+updates. Each remote stream stays on one decoder worker. Larger groups share
+the workers in round-robin order. Capture feeds the encoder directly. The UDP
+multiplex wakes on new encoded data and passes received frames straight to the
+decoder workers. The 16 ms GUI timer reads the latest pictures and statistics.
+
+Video sends one datagram per edge per pass and yields when the audio sender is
+overdue. The scheduler can compensate for up to 1 ms of timer lateness, with
+a minimum spacing of 500 microseconds and at least half a packet interval.
+It discards lateness of a full interval or more. No audio callback runs video
+code, and audio never waits for a picture.
+
+Raw capture and decoded display images use latest-picture mailboxes. Encoded
+H.264 pictures retain their reference order in bounded six-frame queues per
+peer (send, completed receive and pending decode). The send path retains its
+200 ms expiry. Overflow discards the broken chain and requests a fresh keyframe.
+A full encoded-output mailbox pauses encoding while newer raw pictures replace
+older raw pictures.
 
 Only sustained measured problems lower quality. Five seconds of constrained
 samples, with at least ten seconds between decisions, step 1080p to 720p and then
@@ -75,7 +93,10 @@ Camera errors do not end the jam.
 Incomplete frames expire after 200 ms; a silent incoming stream expires after
 three seconds. Lost dependent H.264 frames request a fresh keyframe rather than
 retransmitting obsolete pictures. Keyframe requests are limited to one per edge
-per 500 ms. The encoder also produces a keyframe every 30 encoded frames.
+per 500 ms. A decoder failure requests a keyframe only from that peer.
+A replacement keyframe clears pending recovery. Decoders keep their session
+across ordinary keyframes. The encoder requests a keyframe every 30 frames and
+when capture resumes after a three-second gap.
 
 ## Transport and measurements
 
@@ -92,7 +113,9 @@ per-peer receive/decode FPS, sent/received bytes and packets, encoded queue
 drops/depths, incomplete/expired frames, rejected
 packets, send drops, queue-age maximum, audio deferrals and refresh requests.
 The structured GUI snapshot includes `webcam` diagnostics, selected/effective
-quality, measured capture/encode FPS, maximum encode/decode time, decode queue
+quality, measured capture/encode FPS, hardware encoding and per-peer hardware
+decoding flags, fallback messages, native NV12 input, mean input preparation
+time, mean and maximum encode/decode times, decoder worker count, decode queue
 drops, encoded queue capacity, bitrate limits and fallback thresholds. FPS uses
 one-second measurement windows; maximum processing times and drop counters are
 cumulative for the controller lifetime. `udp_multiplex` exposes video
@@ -111,9 +134,13 @@ cmd.exe /d /c "call compile.cmd --in-dev-shell --tests webcam"
 
 The suite includes exactly four-peer audio/video workflows in runtime and queued
 receive modes, injected video loss/reordering, real native H.264 encode/decode on
-all twelve directed paths with detailed moving images and the real 20 ms GUI
-polling cadence, ordered H.264 burst/overflow recovery, public `release/jam2.exe` controls, preview/draft state
-and preference persistence. Physical camera unplug/replug and macOS validation
+all twelve directed paths with detailed moving images, an 800 ms pause in
+display polling, ordered H.264 burst/overflow recovery, public `release/jam2.exe` controls, preview/draft state
+and preference persistence. The mesh test measures first-picture delay separately
+from playback gaps and reports steady FPS after one second. A separate 1080p
+NV12 test measures one encoder and three decoders in automatic and software modes, including
+process CPU seconds per wall second, excluding display and network costs.
+Physical camera unplug/replug and macOS validation
 still require their respective hardware/platform runs.
 
 Native rate-control references: [Microsoft H.264 encoder](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder), [H.264 HRD buffer units](https://learn.microsoft.com/en-us/windows/win32/directshow/avenccommonbuffersize-property), [VideoToolbox sliding-window data-rate limits](https://developer.apple.com/library/archive/qa/qa1958/_index.html).

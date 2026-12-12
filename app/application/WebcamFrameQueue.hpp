@@ -18,6 +18,7 @@ public:
         }
         lastSequence_=frame.sequence;
         if (waitingKeyframe_ && !frame.keyframe) { ++dropped_; refresh_=true; return false; }
+        if (frame.keyframe) refresh_=false;
         waitingKeyframe_=false;
         frames_.push_back(std::move(frame));
         return true;

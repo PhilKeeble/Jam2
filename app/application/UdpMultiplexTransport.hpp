@@ -142,6 +142,7 @@ public:
     QString coordinatorToken() const;
     std::optional<jam2::Endpoint> bootstrapEndpoint() const;
     Snapshot snapshot() const;
+    void setVideoEndpoint(std::shared_ptr<jam2::video::VideoEndpoint> endpoint);
     void submitVideo(jam2::video::Frame frame);
     void stopVideo();
     bool takeVideoRefreshRequest();

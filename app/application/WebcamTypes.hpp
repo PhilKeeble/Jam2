@@ -4,6 +4,9 @@
 #include <QSize>
 #include <QString>
 #include <cstdint>
+#include <functional>
+#include <optional>
+#include <set>
 
 namespace jam2::video {
 enum class Quality : std::uint8_t { P480 = 0, P720 = 1, P1080 = 2 };
@@ -41,6 +44,16 @@ struct Frame {
     bool keyframe = false;
     quint64 sequence = 0;
     quint64 receivedUs = 0;
+};
+// Called by the multiplex worker only. Codecs never run on the network thread.
+struct VideoEndpoint {
+    virtual ~VideoEndpoint()=default;
+    virtual void attach(std::function<void()> wake)=0;
+    virtual void deliver(quint64 id,Frame frame)=0;
+    virtual void retire(quint64 id)=0;
+    virtual void refresh()=0;
+    virtual bool pending() const=0;
+    virtual std::optional<Frame> takeEncoded(std::set<quint64>& refreshPeers)=0;
 };
 struct Stats {
     quint64 packetsSent = 0, bytesSent = 0, packetsReceived = 0, bytesReceived = 0;

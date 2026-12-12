@@ -31,7 +31,7 @@ private:
     QWidget& window_;
     WebcamViews views_;
     video::Capture capture_;
-    video::Worker worker_;
+    std::shared_ptr<video::Worker> worker_=std::make_shared<video::Worker>();
     QTimer poll_;
     QElapsedTimer clock_;
     video::Settings settings_;
@@ -39,22 +39,25 @@ private:
     QJsonObject diagnostics_;
     QMap<quint64,WebcamPeerView> remote_;
     QMap<quint64,QString> names_;
-    QImage local_;
+    QVideoFrame local_;
     QString cameraStatus_;
     QString constraintReason_;
     bool active_=false, settingsOpen_=false;
-    qint64 lastCapture_=0, lastHealthSample_=0, lastAudioSample_=-10000;
+    qint64 lastHealthSample_=0, lastAudioSample_=-10000;
     bool audioConstrained_=false;
     quint64 lastErrors_=0, lastRefreshes_=0, captureDrops_=0;
     struct StreamRate {
         quint64 received=0, previousReceived=0, decoded=0, previousDecoded=0;
         double receiveFps=0, decodeFps=0;
+        bool hardware=false;
+        QString fallback;
     };
     QMap<quint64,StreamRate> streamRates_;
-    quint64 captureFrames_=0, encodedFrames_=0, previousCapture_=0, previousEncoded_=0, decodeQueueDrops_=0;
+    quint64 encodedFrames_=0, previousCapture_=0, previousEncoded_=0, decodeQueueDrops_=0;
     quint64 encodeMaxUs_=0, decodeMaxUs_=0;
     qint64 lastRateSample_=0;
     double captureFps_=0, encodeFps_=0;
     video::Encoder::Stats encoderStats_;
+    quint64 conversionUs_=0, encodeUs_=0, decodeUs_=0, decodedFrames_=0;
 };
 } // namespace jam2::gui

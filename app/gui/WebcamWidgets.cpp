@@ -7,6 +7,9 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QPainter>
+#include <QVideoWidget>
+#include <QVideoSink>
+#include <QGuiApplication>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
@@ -27,13 +30,26 @@ public:
 }
 WebcamImage::WebcamImage(QWidget* parent) : QWidget(parent) {
     setMinimumSize(160,90); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+    if (QGuiApplication::platformName()!=QStringLiteral("offscreen") &&
+        QGuiApplication::platformName()!=QStringLiteral("minimal")) {
+        auto* layout=new QVBoxLayout(this); layout->setContentsMargins(0,0,0,0);
+        surface_=new QVideoWidget(this); surface_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
+        layout->addWidget(surface_); surface_->hide();
+    }
 }
-void WebcamImage::setImage(QImage image) { if (image_.cacheKey()==image.cacheKey()) return; image_=std::move(image); update(); }
+void WebcamImage::setImage(QVideoFrame image) {
+    if (image==image_) return;
+    image_=std::move(image);
+    if (surface_) {
+        surface_->videoSink()->setVideoFrame(image_);
+        surface_->setVisible(image_.isValid());
+    }
+    update();
+}
 void WebcamImage::paintEvent(QPaintEvent*) {
     QPainter painter(this); painter.fillRect(rect(),QColor(10,14,17));
-    if (image_.isNull()) { painter.setPen(QColor(160,170,175)); painter.drawText(rect(),Qt::AlignCenter,QStringLiteral("No video")); return; }
-    const auto size=image_.size().scaled(this->size(),Qt::KeepAspectRatio);
-    painter.drawImage(QRect(QPoint((width()-size.width())/2,(height()-size.height())/2),size),image_);
+    if (!image_.isValid()) { painter.setPen(QColor(160,170,175)); painter.drawText(rect(),Qt::AlignCenter,QStringLiteral("No video")); return; }
+    if (!surface_) image_.paint(&painter,rect(),{});
 }
 WebcamSettingsWidget::WebcamSettingsWidget(video::Settings initial,QWidget* parent,video::Capture* sharedCapture)
     : QWidget(parent),capture_(sharedCapture ? sharedCapture : new video::Capture(this)),ownsCapture_(!sharedCapture) {

@@ -1,4 +1,5 @@
 #include "WebcamWidgets.hpp"
+#include "WebcamCodec.hpp"
 #include "SessionStartupDialogs.hpp"
 #include "GuiPresentation.hpp"
 #include <QLabel>
@@ -8,18 +9,33 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QTimer>
+#include <QVideoWidget>
+#include <QVideoSink>
 #include <iostream>
 
 using namespace jam2::gui;
 namespace {
 void require(bool value,const char* why) { if (!value) throw std::runtime_error(why); }
 void events() { QCoreApplication::processEvents(); }
+void videoSurface() {
+    WebcamImage tile;
+    auto* surface=tile.findChild<QVideoWidget*>();
+    require(surface,"desktop video surface missing");
+    QVideoFrame picture(QVideoFrameFormat({854,480},QVideoFrameFormat::Format_NV12));
+    require(picture.map(QVideoFrame::WriteOnly),"NV12 video surface input unavailable");
+    for (int i=0;i<2;++i) std::memset(picture.bits(i),128,picture.mappedBytes(i));
+    picture.unmap();
+    tile.setImage(picture); events();
+    require(surface->videoSink()->videoFrame()==picture && !surface->isHidden(),"native frame lost before presentation");
+    tile.setImage({}); events();
+    require(surface->isHidden() && !surface->videoSink()->videoFrame().isValid(),"disabled webcam kept a native frame");
+}
 void views() {
     QWidget window; auto* layout=new QVBoxLayout(&window); WebcamViews views(window);
     layout->addWidget(views.embeddedHost()); window.show(); events();
     views.setPerformanceVisible(false); events();
     require(!views.floatingWindow()->isVisible(),"empty jam opened a camera window");
-    QImage picture(320,180,QImage::Format_RGB32); picture.fill(Qt::green);
+    QImage image(320,180,QImage::Format_RGB32); image.fill(Qt::green); const auto picture=jam2::video::picture(image);
     const QList<WebcamPeerView> peers{{1,"Alex",picture,"720p"},{2,"Elodie",picture,"720p"},{3,"Bob",picture,"1080p"}};
     views.setVideos(false,peers); events();
     require(views.floatingWindow()->isVisible() && !views.manuallyDetached(),"remote-only video did not automatically pop out outside performance");
@@ -68,9 +84,9 @@ void settings() {
     require(enabled && quality && quality->currentData().toInt()==1,"720p camera default missing");
     enabled->click(); quality->setCurrentIndex(2); events();
     require(changes==2 && changed.enabled && changed.quality==jam2::video::Quality::P1080,"live real controls lost typed state");
-    QImage image(320,180,QImage::Format_RGB32); image.fill(Qt::blue); source.frameReady(image); events();
-    require(!widget.findChild<WebcamImage*>("WebcamPreview")->image().isNull(),"camera preview did not render captured frame");
-    enabled->click(); events(); require(widget.findChild<WebcamImage*>("WebcamPreview")->image().isNull(),"camera off left local preview visible");
+    QImage image(320,180,QImage::Format_RGB32); image.fill(Qt::blue); source.frameReady(jam2::video::picture(image)); events();
+    require(widget.findChild<WebcamImage*>("WebcamPreview")->image().isValid(),"camera preview did not render captured frame");
+    enabled->click(); events(); require(!widget.findChild<WebcamImage*>("WebcamPreview")->image().isValid(),"camera off left local preview visible");
     QString unavailable; QObject::connect(&source,&jam2::video::Capture::statusChanged,&widget,[&](const QString& value) { unavailable=value; });
     const jam2::video::Settings missing{true,QByteArrayLiteral("jam2-missing-camera-for-native-test"),jam2::video::Quality::P720};
     source.configure(missing); events();
@@ -92,6 +108,8 @@ void settings() {
 }
 int main(int argc,char** argv) {
     QApplication app(argc,argv); installCompactDialogPolicy(app);
-    try { views(); settings(); std::cout<<"webcam controls, preview, modal drafts and window navigation passed\n"; return 0; }
+    try {
+        if (app.arguments().contains("--surface")) { videoSurface(); return 0; }
+        views(); settings(); std::cout<<"webcam controls, preview, modal drafts and window navigation passed\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

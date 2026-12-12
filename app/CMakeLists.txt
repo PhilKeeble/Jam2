@@ -6,11 +6,11 @@ if(WIN32)
     list(APPEND CMAKE_PREFIX_PATH ${JAM2_QT_PREFIX_HINTS})
 endif()
 
-find_package(Qt6 6.5 QUIET COMPONENTS Core Gui Widgets Network Multimedia)
+find_package(Qt6 6.5 QUIET COMPONENTS Core Gui Widgets Network Multimedia MultimediaWidgets)
 
 if(NOT Qt6_FOUND)
     message(FATAL_ERROR
-        "The Jam2 GUI requires Qt 6.5+ Widgets, Network and Multimedia development packages.\n"
+        "The Jam2 GUI requires Qt 6.5+ Widgets, Network, Multimedia and MultimediaWidgets development packages.\n"
         "Install Qt 6, then reconfigure with a Qt prefix, for example:\n"
         "  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:/Qt/6.7.3/msvc2019_64\n"
         "If your Qt version/toolchain folder differs, point CMAKE_PREFIX_PATH at that folder."
@@ -26,11 +26,11 @@ add_library(jam2_webcam STATIC
 set_target_properties(jam2_webcam PROPERTIES AUTOMOC ON)
 target_compile_features(jam2_webcam PUBLIC cxx_std_20)
 target_include_directories(jam2_webcam PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/application" "${CMAKE_CURRENT_SOURCE_DIR}/gui")
-target_link_libraries(jam2_webcam PUBLIC jam2_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia)
+target_link_libraries(jam2_webcam PUBLIC jam2_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets)
 if(WIN32)
     target_sources(jam2_webcam PRIVATE application/WebcamCodecWindows.cpp)
     target_compile_definitions(jam2_webcam PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(jam2_webcam PRIVATE mfplat mfuuid wmcodecdspuuid ole32 oleaut32)
+    target_link_libraries(jam2_webcam PRIVATE d3d11 mfplat mfuuid wmcodecdspuuid ole32 oleaut32)
 elseif(APPLE)
     target_sources(jam2_webcam PRIVATE application/WebcamCodecMac.mm)
     set_source_files_properties(application/WebcamCodecMac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -93,7 +93,7 @@ endif()
 
 if(APPLE AND "arm64" IN_LIST CMAKE_OSX_ARCHITECTURES AND "x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../tools/release/VerifyMacArchitectures.cmake")
-    foreach(qt_component IN ITEMS Core Gui Widgets Network Multimedia)
+    foreach(qt_component IN ITEMS Core Gui Widgets Network Multimedia MultimediaWidgets)
         get_target_property(qt_binary Qt6::${qt_component} LOCATION)
         jam2_require_universal_macos("${qt_binary}")
     endforeach()
@@ -806,6 +806,7 @@ if(WIN32)
             "$<TARGET_FILE:Qt6::Widgets>"
             "$<TARGET_FILE:Qt6::Network>"
             "$<TARGET_FILE:Qt6::Multimedia>"
+            "$<TARGET_FILE:Qt6::MultimediaWidgets>"
             "${JAM2_RELEASE_DIR}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory
             "${JAM2_RELEASE_DIR}/platforms"

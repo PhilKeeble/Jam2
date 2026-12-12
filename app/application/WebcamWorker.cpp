@@ -1,108 +1,199 @@
 #include "WebcamWorker.hpp"
-#include <map>
+#include <algorithm>
 #include <utility>
 #include <QElapsedTimer>
 #if defined(_WIN32)
 #include <Windows.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
 #endif
 
 namespace jam2::video {
-Worker::Worker() : thread_([this] { run(); }) {}
-Worker::~Worker() {
-    { std::lock_guard lock(mutex_); stopped_=true; }
-    wake_.notify_one(); if (thread_.joinable()) thread_.join();
+namespace {
+void videoPriority() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY,0);
+#endif
+}
+}
+Worker::Worker(Acceleration preference) : preference_(preference) {
+    try {
+        encoder_=std::thread([this]{ encodeLoop(); });
+        for (unsigned i=0;i<kDecodeThreads;++i) decoders_[i]=std::thread([this,i]{ decodeLoop(i); });
+    } catch (...) { shutdown(); throw; }
+}
+Worker::~Worker() { shutdown(); }
+void Worker::shutdown() {
+    { std::lock_guard lock(mutex_); stopped_=true; wakeTransport_={}; }
+    encodeWake_.notify_one();
+    for (auto& wake : decodeWake_) wake.notify_one();
+    if (encoder_.joinable()) encoder_.join();
+    for (auto& decoder : decoders_) if (decoder.joinable()) decoder.join();
+}
+void Worker::attach(std::function<void()> wake) {
+    std::lock_guard lock(mutex_);
+    wakeTransport_=std::move(wake);
+    ++revision_; streams_.clear(); results_={}; encoded_.reset(); pending_={};
+    ready_=false; force_=true; refreshPeers_.clear();
+    for (auto& signal : decodeWake_) signal.notify_one();
+    encodeWake_.notify_one();
 }
 void Worker::configure(Settings settings) {
     std::lock_guard lock(mutex_);
-    if (settings_==settings) return;
-    settings_=std::move(settings); ++revision_; pending_={}; results_.encoded.reset(); force_=true; wake_.notify_one();
+    settings_=std::move(settings); ++revision_; pending_={}; encoded_.reset();
+    force_=true; encodeWake_.notify_one();
 }
-void Worker::capture(QImage image) {
+void Worker::capture(QVideoFrame image) {
     std::lock_guard lock(mutex_);
-    if (!settings_.enabled) return;
-    if (!pending_.isNull()) ++results_.droppedCapture;
-    pending_=std::move(image); wake_.notify_one();
+    if (!settings_.enabled || !image.isValid()) return;
+    if (pending_.isValid()) ++results_.droppedCapture;
+    pending_=std::move(image); encodeWake_.notify_one();
 }
-void Worker::receive(quint64 peer,Frame frame) {
+// Only signal the multiplex wake handle here. Never enter transport code while
+// holding the worker mutex. Encoding and decoding both run outside that mutex.
+void Worker::notifyTransport() {
+    ready_=true;
+    if (wakeTransport_) wakeTransport_();
+}
+void Worker::deliver(quint64 peer,Frame frame) {
     std::lock_guard lock(mutex_);
-    if (!peers_.contains(peer)) return;
-    auto& queue=incoming_[peer]; const auto dropped=queue.dropped();
-    queue.push(std::move(frame)); results_.decodeQueueDrops+=queue.dropped()-dropped;
-    if (queue.takeRefresh()) results_.decoded[peer].error=QStringLiteral("Video decode queue needs a fresh keyframe");
-    wake_.notify_one();
+    auto it=streams_.find(peer);
+    if (it==streams_.end()) {
+        std::array<unsigned,kDecodeThreads> loads{};
+        for (const auto& entry : streams_) ++loads[entry.second.lane];
+        const auto lane=static_cast<unsigned>(std::min_element(loads.begin(),loads.end())-loads.begin());
+        it=streams_.emplace(peer,Stream{lane,++generation_,{}}).first;
+    }
+    auto& stream=it->second;
+    const auto dropped=stream.queue.dropped();
+    stream.queue.push(std::move(frame));
+    results_.decodeQueueDrops+=stream.queue.dropped()-dropped;
+    if (stream.queue.takeRefresh()) { refreshPeers_.insert(peer); notifyTransport(); }
+    decodeWake_[stream.lane].notify_one();
 }
-void Worker::retain(const QList<quint64>& peers) {
-    std::lock_guard lock(mutex_); peers_=peers;
-    for (auto it=incoming_.begin();it!=incoming_.end();) it=peers.contains(it.key()) ? std::next(it) : incoming_.erase(it);
-    for (auto it=results_.decoded.begin();it!=results_.decoded.end();) it=peers.contains(it.key()) ? std::next(it) : results_.decoded.erase(it);
-    wake_.notify_one();
+void Worker::retire(quint64 peer) {
+    std::lock_guard lock(mutex_);
+    if (auto it=streams_.find(peer);it!=streams_.end()) {
+        const auto lane=it->second.lane;
+        streams_.erase(it); results_.decoded.remove(peer); refreshPeers_.erase(peer);
+        decodeWake_[lane].notify_one();
+    }
 }
-void Worker::refresh() { std::lock_guard lock(mutex_); force_=true; wake_.notify_one(); }
+void Worker::refresh() { std::lock_guard lock(mutex_); force_=true; }
+std::optional<Frame> Worker::takeEncoded(std::set<quint64>& refreshPeers) {
+    std::lock_guard lock(mutex_);
+    ready_=false; refreshPeers=std::exchange(refreshPeers_,{});
+    auto frame=std::exchange(encoded_,std::nullopt);
+    if (frame) encodeWake_.notify_one();
+    return frame;
+}
 Worker::Results Worker::take() {
-    std::lock_guard lock(mutex_); auto result=std::move(results_); results_={}; wake_.notify_one(); return result;
+    std::lock_guard lock(mutex_);
+    return std::exchange(results_,Results{});
 }
-void Worker::run() noexcept {
-#if defined(_WIN32)
-    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+void Worker::report(const char* error) {
+    std::lock_guard lock(mutex_); results_.error=QString::fromUtf8(error);
+}
+void Worker::encodeLoop() noexcept {
+    videoPriority();
     try {
-        Encoder encoder;
-        struct PeerDecoder { Decoder codec; quint64 sequence=0; bool ready=false; };
-        std::map<quint64,std::unique_ptr<PeerDecoder>> decoders;
+        std::unique_ptr<Encoder> encoder;
+        quint64 revision=0;
+        QElapsedTimer lastPicture;
         for (;;) {
-            QImage captured; Settings settings; QMap<quint64,Frame> incoming; QList<quint64> peers;
-            quint64 revision; bool force;
+            QVideoFrame captured;
+            Settings settings;
+            bool force;
             {
                 std::unique_lock lock(mutex_);
-                wake_.wait(lock,[&] { return stopped_ || (!pending_.isNull() && !results_.encoded) ||
-                    std::any_of(incoming_.cbegin(),incoming_.cend(),[](const FrameQueue& queue) { return !queue.empty(); }) ||
-                    decoders.size()!=static_cast<std::size_t>(peers_.size()); });
+                encodeWake_.wait(lock,[&]{ return stopped_ || revision!=revision_ || (pending_.isValid() && !encoded_); });
                 if (stopped_) break;
-                // Apply backpressure before encoding, where replacing a raw
-                // picture cannot break another picture's H.264 references.
-                if (!results_.encoded) { captured=std::move(pending_); pending_={}; }
-                for (auto it=incoming_.begin();it!=incoming_.end();++it)
-                    if (auto frame=it.value().take()) incoming[it.key()]=std::move(*frame);
-                settings=settings_; revision=revision_; force=force_; if (!captured.isNull()) force_=false; peers=peers_;
+                revision=revision_; settings=settings_;
+                captured=std::exchange(pending_,QVideoFrame{});
+                force=force_;
+                if (captured.isValid()) force_=false;
             }
-            std::erase_if(decoders,[&](const auto& entry) { return !peers.contains(entry.first); });
-            for (auto peer : peers) if (!decoders.contains(peer)) decoders[peer]=std::make_unique<PeerDecoder>();
+            if (!settings.enabled) { encoder.reset(); continue; }
+            if (!captured.isValid()) continue;
+            if (!encoder) encoder=std::make_unique<Encoder>(preference_);
             QString error;
-            QElapsedTimer timing; timing.start();
-            auto encoded=settings.enabled && !captured.isNull() ? encoder.encode(captured,settings.quality,force,error) : std::optional<Frame>{};
-            const auto encodeUs=static_cast<quint64>(timing.nsecsElapsed()/1000);
-            quint64 decodedFrames=0,decodeMaxUs=0;
-            QMap<quint64,Output> decoded;
-            for (auto it=incoming.begin();it!=incoming.end();++it) {
-                auto& decoder=*decoders[it.key()]; auto& frame=it.value();
-                if (frame.keyframe) decoder.ready=true;
-                if (decoder.sequence && frame.sequence!=decoder.sequence+1 && !frame.keyframe) decoder.ready=false;
-                decoder.sequence=frame.sequence;
-                if (!decoder.ready) { decoded[it.key()]={{},QStringLiteral("Waiting for a fresh video keyframe"),frame.sequence}; continue; }
-                timing.restart(); QString failure; auto image=decoder.codec.decode(frame,failure);
-                decodeMaxUs=std::max(decodeMaxUs,static_cast<quint64>(timing.nsecsElapsed()/1000));
-                if (!image.isNull()) ++decodedFrames;
-                if (!failure.isEmpty()) decoder.ready=false;
-                const quint64 count=image.isNull() ? 0 : 1;
-                decoded[it.key()]={std::move(image),failure,frame.sequence,count};
-            }
-            {
-                std::lock_guard lock(mutex_);
-                if (revision==revision_ && settings_.enabled && encoded) {
-                    results_.encoded=std::move(encoded); ++results_.encodedFrames;
-                    results_.encodeMaxUs=std::max(results_.encodeMaxUs,encodeUs);
-                    results_.encoderStats=encoder.stats();
-                }
-                results_.decodedFrames+=decodedFrames;
-                results_.decodeMaxUs=std::max(results_.decodeMaxUs,decodeMaxUs);
-                if (!error.isEmpty()) results_.error=error;
-                for (auto it=decoded.begin();it!=decoded.end();++it) if (peers_.contains(it.key())) {
-                    it->decodedFrames+=results_.decoded[it.key()].decodedFrames;
-                    results_.decoded[it.key()]=std::move(it.value());
-                }
-            }
+            QElapsedTimer timer; timer.start();
+            // A resumed device can outlive remote reference state, even when
+            // no GUI event has been processed during the outage.
+            if (lastPicture.isValid() && lastPicture.elapsed()>=3000) force=true;
+            lastPicture.start();
+            auto encoded=encoder->encode(captured,settings.quality,force,error);
+            const auto elapsed=static_cast<quint64>(timer.nsecsElapsed()/1000);
+            std::lock_guard lock(mutex_);
+            if (revision!=revision_) continue;
+            if (!error.isEmpty()) { results_.error=error; force_=true; }
+            if (!encoded) continue;
+            results_.maxBytes=std::max(results_.maxBytes,static_cast<quint64>(encoded->bytes.size()));
+            results_.encoderStats=encoder->stats();
+            results_.conversionUs+=results_.encoderStats.conversionUs;
+            results_.encodeUs+=elapsed; results_.encodeMaxUs=std::max(results_.encodeMaxUs,elapsed);
+            ++results_.encodedFrames;
+            encoded_=std::move(encoded); notifyTransport();
         }
-    } catch (const std::exception& e) { std::lock_guard lock(mutex_); results_.error=QString::fromUtf8(e.what()); }
-    catch (...) { std::lock_guard lock(mutex_); results_.error=QStringLiteral("Webcam worker failed"); }
+    } catch (const std::exception& e) { report(e.what()); }
+    catch (...) { report("Webcam encoder worker failed"); }
+}
+void Worker::decodeLoop(unsigned lane) noexcept {
+    videoPriority();
+    try {
+        // Stable ownership keeps reference order and platform codec destruction
+        // on the creating thread. Larger jams share the three workers fairly.
+        struct Context { quint64 generation; std::unique_ptr<Decoder> codec; bool ready=false; };
+        std::map<quint64,Context> contexts;
+        quint64 previous=0;
+        for (;;) {
+            Frame frame;
+            quint64 peer=0,generation=0;
+            std::unique_ptr<Decoder> retired;
+            {
+                std::unique_lock lock(mutex_);
+                decodeWake_[lane].wait(lock,[&] {
+                    if (stopped_) return true;
+                    for (auto it=contexts.begin();it!=contexts.end();++it) {
+                        auto stream=streams_.find(it->first);
+                        if (stream==streams_.end() || stream->second.generation!=it->second.generation) {
+                            retired=std::move(it->second.codec); contexts.erase(it); return true;
+                        }
+                    }
+                    auto it=streams_.upper_bound(previous);
+                    for (auto n=streams_.size();n;--n,++it) {
+                        if (it==streams_.end()) it=streams_.begin();
+                        if (it->second.lane!=lane || it->second.queue.empty()) continue;
+                        peer=previous=it->first; generation=it->second.generation;
+                        frame=std::move(*it->second.queue.take()); return true;
+                    }
+                    return false;
+                });
+                if (stopped_) break;
+            }
+            if (retired) continue;
+            auto& context=contexts[peer];
+            if (!context.codec) { context.generation=generation; context.codec=std::make_unique<Decoder>(preference_); }
+            if (frame.keyframe) context.ready=true;
+            if (!context.ready) continue;
+            QString error; QElapsedTimer timer; timer.start();
+            auto image=context.codec->decode(frame,error);
+            const auto elapsed=static_cast<quint64>(timer.nsecsElapsed()/1000);
+            std::lock_guard lock(mutex_);
+            auto stream=streams_.find(peer);
+            if (stream==streams_.end() || stream->second.generation!=generation) continue;
+            auto& output=results_.decoded[peer];
+            output.hardware=context.codec->hardware(); output.fallback=context.codec->fallback();
+            output.error=error;
+            if (!error.isEmpty()) { context.ready=false; refreshPeers_.insert(peer); notifyTransport(); }
+            if (!image.isValid()) continue;
+            output.sequence=frame.sequence; ++output.decodedFrames; output.image=std::move(image);
+            ++results_.decodedFrames; results_.decodeUs+=elapsed;
+            results_.decodeMaxUs=std::max(results_.decodeMaxUs,elapsed);
+        }
+    } catch (const std::exception& e) { report(e.what()); }
+    catch (...) { report("Webcam decoder worker failed"); }
 }
 } // namespace jam2::video

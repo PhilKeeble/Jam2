@@ -31,7 +31,8 @@ record shortcut - fixed
 
 ## Bugs - Windows
 
-
+look into media foundation for hardware acceleration for the CPU models
+sometimes webcam drops between windows and mac but not sure why
 
 
 ## Bugs - MacOS

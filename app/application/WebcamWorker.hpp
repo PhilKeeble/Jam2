@@ -2,41 +2,64 @@
 #include "WebcamCodec.hpp"
 #include "WebcamFrameQueue.hpp"
 #include <QMap>
+#include <array>
+#include <atomic>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <thread>
 
 namespace jam2::video {
-// Raw capture and decoded display pictures use latest-frame mailboxes. Encoded
-// reference pictures use bounded ordered queues; codecs live on this thread.
-class Worker {
+class Worker final : public VideoEndpoint {
 public:
-    struct Output { QImage image; QString error; quint64 sequence=0, decodedFrames=0; };
+    static constexpr unsigned kDecodeThreads=3;
+    struct Output {
+        QVideoFrame image;
+        QString error;
+        quint64 sequence=0, decodedFrames=0;
+        bool hardware=false;
+        QString fallback;
+    };
     struct Results {
-        std::optional<Frame> encoded; QMap<quint64,Output> decoded; QString error;
+        QMap<quint64,Output> decoded;
+        QString error;
         quint64 droppedCapture=0, encodedFrames=0, decodedFrames=0, decodeQueueDrops=0;
-        quint64 encodeMaxUs=0, decodeMaxUs=0;
+        quint64 encodeMaxUs=0, decodeMaxUs=0, encodeUs=0, decodeUs=0, conversionUs=0, maxBytes=0;
         Encoder::Stats encoderStats;
     };
-    Worker();
-    ~Worker();
+    explicit Worker(Acceleration preference=Acceleration::Automatic);
+    ~Worker() override;
     void configure(Settings settings);
-    void capture(QImage image);
-    void receive(quint64 peer,Frame frame);
-    void retain(const QList<quint64>& peers);
-    void refresh();
+    void capture(QVideoFrame image);
+    void attach(std::function<void()> wake) override;
+    void deliver(quint64 peer,Frame frame) override;
+    void retire(quint64 peer) override;
+    void refresh() override;
+    bool pending() const override { return ready_.load(); }
+    std::optional<Frame> takeEncoded(std::set<quint64>& refreshPeers) override;
     Results take();
 private:
-    void run() noexcept;
+    struct Stream { unsigned lane; quint64 generation; FrameQueue queue; };
+    void encodeLoop() noexcept;
+    void decodeLoop(unsigned lane) noexcept;
+    void report(const char* error);
+    void notifyTransport();
+    const Acceleration preference_;
     std::mutex mutex_;
-    std::condition_variable wake_;
+    std::condition_variable encodeWake_;
+    std::array<std::condition_variable,kDecodeThreads> decodeWake_;
     bool stopped_=false, force_=true;
+    std::set<quint64> refreshPeers_;
+    std::atomic<bool> ready_{false};
+    std::function<void()> wakeTransport_;
     Settings settings_;
-    quint64 revision_=0;
-    QImage pending_;
-    QMap<quint64,FrameQueue> incoming_;
-    QList<quint64> peers_;
+    quint64 revision_=0,generation_=0;
+    QVideoFrame pending_;
+    std::optional<Frame> encoded_;
+    std::map<quint64,Stream> streams_;
     Results results_;
-    std::thread thread_;
+    std::thread encoder_;
+    std::array<std::thread,kDecodeThreads> decoders_;
+    void shutdown();
 };
 } // namespace jam2::video

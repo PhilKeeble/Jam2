@@ -64,7 +64,7 @@ Required tools:
 - Visual Studio 2022 or Visual Studio 2022 Build Tools with the **Desktop development with C++** workload and a Windows SDK.
 - CMake 3.24 or newer.
 - Ninja.
-- Qt 6 with an MSVC 64-bit desktop kit. Jam2 uses the Core, Gui, Widgets, Network, and Multimedia packages.
+- Qt 6 with an MSVC 64-bit desktop kit. Jam2 uses the Core, Gui, Widgets, Network, Multimedia, and MultimediaWidgets packages.
 - The Steinberg ASIO SDK.
 
 The simplest Windows build is:
@@ -133,7 +133,7 @@ Required tools:
 - Homebrew.
 - CMake 3.24 or newer.
 - Ninja.
-- Qt 6 with Core, Gui, Widgets, Network, and Multimedia modules for the unified `jam2` application.
+- Qt 6 with Core, Gui, Widgets, Network, Multimedia, and MultimediaWidgets modules for the unified `jam2` application.
 
 The simplest macOS build is:
 
@@ -161,7 +161,7 @@ Qt base and Multimedia packages with Homebrew before building. Apple requires it
 Tools to be installed through the macOS installer; if they are missing, the
 script opens that installer and asks you to rerun `compile.sh` when it finishes.
 
-Homebrew Qt is detected automatically; `compile.sh` installs `qtmultimedia` alongside `qtbase` for camera capture. Custom Qt SDKs must include Multimedia. To use another Qt installation, set
+Homebrew Qt is detected automatically; `compile.sh` installs `qtmultimedia` alongside `qtbase` for camera capture. Custom Qt SDKs must include Multimedia and MultimediaWidgets. To use another Qt installation, set
 `QT_DIR` to its prefix:
 
 ```bash

@@ -97,8 +97,11 @@ int main(int argc,char** argv) {
         while (!state(snapshot(*process,"webcam.self-preview")).value("visible").toBool() && waiting.elapsed()<3000) QThread::msleep(20);
         require(state(snapshot(*process,"webcam.self-preview")).value("checked").toBool(),"self preview not enabled by default");
         const auto video=snapshot(*process,"webcam.self-preview").value("jam").toObject().value("webcam").toObject();
-        for (const auto* field : {"capture_fps","encode_fps","encode_max_us","decode_max_us","decode_queue_drops"})
+        for (const auto* field : {"capture_fps","encode_fps","encode_max_us","decode_max_us","decode_queue_drops","encode_mean_us","decode_mean_us","conversion_mean_us"})
             require(video.value(field).isDouble(),"public webcam diagnostics omitted measured pipeline performance");
+        require(video.value("hardware_encode").isBool() && video.value("native_nv12").isBool() &&
+            video.value("encoder_fallback").isString() && video.value("decode_threads").toInt()==3,
+            "webcam acceleration details missing");
         require(video.value("encoded_queue_capacity").toInt()==6 && video.value("encoder_buffer_ms").toInt()==100,
             "public webcam diagnostics omitted its encoded queue and burst bounds");
         require(video.value("capture_fps").toDouble()==0 && video.value("encode_fps").toDouble()==0,

@@ -1,6 +1,7 @@
 #include "LiveVideoChannel.hpp"
 #include "WebcamCodec.hpp"
 #include "WebcamWorker.hpp"
+#include "WebcamCapture.hpp"
 #include "WebcamQualityPolicy.hpp"
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -10,6 +11,14 @@
 #include <iostream>
 #include <future>
 #include <vector>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#else
+#include <sys/resource.h>
+#endif
 
 using namespace jam2::video;
 namespace {
@@ -70,7 +79,7 @@ void wire() {
     for (int i=0;i<3;++i) receiver.receive(packet(3,i,2600,false),300000);
     require(!receiver.take(),"dependent frame decoded after loss");
     for (int i=2;i>=0;--i) receiver.receive(packet(4,i),310000);
-    require(receiver.take().has_value(),"fresh keyframe did not recover stream");
+    require(receiver.take().has_value() && !receiver.refreshNeeded,"fresh keyframe did not resolve pending refresh");
     receiver.receive({Kind::Off,Quality::P720,false,7,5},320000);
     require(!receiver.stats.receiving,"camera off left picture active");
     for (int i=0;i<3;++i) receiver.receive(packet(4,i),330000);
@@ -90,28 +99,42 @@ void quality() {
     require(!policy.observe(true,40000) && !policy.observe(false,50000),"fallback moved below 480p or silently upscaled");
     policy.select(Quality::P1080,60000); require(policy.effective()==Quality::P1080,"explicit quality selection failed to restore 1080p");
 }
-void codec() {
-    Encoder encoder; Decoder decoder;
+void cadence() {
+    const auto due=nextSendUs(10000,0,1116,Quality::P1080);
+    require(due==12232 && nextSendUs(13000,due,1116,Quality::P1080)==14464,"rounded socket waits accumulate pacing delay");
+    require(nextSendUs(40000,due,1116,Quality::P1080)==42232,"idle time earned video burst credit");
+    require(nextSendUs(40100,40000,93,Quality::P1080)==40600,"short packet bypassed minimum spacing");
+    CaptureCadence camera;
+    for (int i=0;i<90;++i) require(camera.accept(i*1000000LL/30+(i%2)*2000),"30 Hz camera jitter halved frame rate");
+    CaptureCadence fast; int accepted=0;
+    for (int i=0;i<120;++i) accepted+=fast.accept(i*1000000LL/60);
+    require(accepted==60 && fast.accept(5000000),"60 Hz camera was not paced or failed to resume after disconnect");
+}
+void codec(Acceleration mode) {
+    Encoder encoder(mode); Decoder decoder(mode);
     quint64 sequence=0;
     for (auto quality : {Quality::P480,Quality::P720,Quality::P1080,Quality::P720}) {
         QImage image(resolution(quality),QImage::Format_RGB32); image.fill(QColor(40,120,180));
         QString error; std::optional<Frame> encoded;
-        for (int i=0;i<5 && !encoded;++i) encoded=encoder.encode(image,quality,true,error);
+        for (int i=0;i<5 && !encoded;++i) encoded=encoder.encode(picture(image),quality,true,error);
         require(error.isEmpty(),qPrintable(error)); require(encoded && encoded->keyframe,"encoder failed to produce an independently decodable frame");
         require(encoded->bytes.size()<kMaximumFrameBytes,"ordinary H264 frame exceeded reassembly bound");
         encoded->sequence=++sequence;
         auto decoded=decoder.decode(*encoded,error); require(error.isEmpty(),qPrintable(error));
-        require(!decoded.isNull() && decoded.size()==resolution(quality),"native H264 decode size mismatch");
-        const auto pixel=decoded.pixelColor(decoded.width()/2,decoded.height()/2);
+        require(decoded.isValid() && decoded.size()==resolution(quality),"native H264 decode size mismatch");
+        std::cout<<"codec "<<decoded.height()<<" hw_encode="<<encoder.stats().hardware<<" hw_decode="<<decoder.hardware()
+            <<" encoder_fallback="<<encoder.stats().fallback.toStdString()<<" decoder_fallback="<<decoder.fallback().toStdString()<<'\n';
+        if (mode==Acceleration::Software) require(!encoder.stats().hardware && !decoder.hardware(),"software codec selection ignored");
+        const auto pixel=decoded.toImage().pixelColor(decoded.width()/2,decoded.height()/2);
         require(std::abs(pixel.red()-40)<25 && std::abs(pixel.green()-120)<25 && std::abs(pixel.blue()-180)<25,"native video colour conversion corrupted picture");
         for (int i=0;i<3;++i) {
-            encoded=encoder.encode(image,quality,false,error); require(error.isEmpty(),qPrintable(error));
-            if (encoded) { encoded->sequence=++sequence; decoded=decoder.decode(*encoded,error); require(error.isEmpty(),qPrintable(error)); require(!decoded.isNull(),"dependent H264 frame did not decode"); }
+            encoded=encoder.encode(picture(image),quality,false,error); require(error.isEmpty(),qPrintable(error));
+            if (encoded) { encoded->sequence=++sequence; decoded=decoder.decode(*encoded,error); require(error.isEmpty(),qPrintable(error)); require(decoded.isValid(),"dependent H264 frame did not decode"); }
         }
     }
 }
 void detailedCodecBudget() {
-    Encoder encoder; Decoder decoder; quint64 sequence=0;
+    Encoder encoder(Acceleration::Software); Decoder decoder(Acceleration::Software); quint64 sequence=0;
     for (auto quality : {Quality::P480,Quality::P720,Quality::P1080}) {
         QImage image(resolution(quality),QImage::Format_RGB32);
         for (int y=0;y<image.height();++y) {
@@ -123,7 +146,7 @@ void detailedCodecBudget() {
         }
         QString error;
         for (int i=0;i<4;++i) {
-            auto frame=encoder.encode(image,quality,i==0,error);
+            auto frame=encoder.encode(picture(image),quality,i==0,error);
             require(error.isEmpty(),qPrintable(error)); require(frame.has_value(),"detailed camera picture was not encoded");
             require(frame->bytes.size()<=encoderBufferBytes(quality),"detailed H264 frame cannot fit the configured burst budget");
             require(i!=0 || frame->keyframe,"bitrate retry lost the independent keyframe");
@@ -135,29 +158,106 @@ void detailedCodecBudget() {
     }
 }
 void worker() {
-    Worker worker; worker.retain({1,2,3});
+    Worker worker; std::set<quint64> refresh;
     Settings settings{true,{},Quality::P480}; worker.configure(settings);
     QImage image(resolution(settings.quality),QImage::Format_RGB32); image.fill(Qt::red);
-    worker.capture(image);
+    worker.capture(picture(image));
     QElapsedTimer clock; clock.start(); std::optional<Frame> frame;
-    while (clock.elapsed()<10000 && !frame) { auto results=worker.take(); require(results.error.isEmpty(),qPrintable(results.error)); frame=std::move(results.encoded); QThread::msleep(2); }
+    while (clock.elapsed()<10000 && !frame) { auto results=worker.take(); require(results.error.isEmpty(),qPrintable(results.error)); frame=worker.takeEncoded(refresh); QThread::msleep(2); }
     require(frame && frame->keyframe,"worker did not encode synthetic camera frame"); frame->sequence=1;
-    for (int i=1;i<=3;++i) worker.receive(i,*frame);
+    for (int i=1;i<=3;++i) worker.deliver(i,*frame);
     QSet<quint64> decoded;
     clock.restart();
     while (clock.elapsed()<10000 && decoded.size()!=3) {
         auto results=worker.take();
         for (auto it=results.decoded.begin();it!=results.decoded.end();++it) {
-            require(it->error.isEmpty(),qPrintable(it->error)); require(!it->image.isNull(),"worker lost decoded image"); decoded.insert(it.key());
+            require(it->error.isEmpty(),qPrintable(it->error)); require(it->image.isValid(),"worker lost decoded image"); decoded.insert(it.key());
         }
         QThread::msleep(2);
     }
     require(decoded.size()==3,"four-peer worker failed to decode all three remote cameras");
-    for (int i=0;i<100;++i) worker.capture(image);
+    for (int i=0;i<100;++i) worker.capture(picture(image));
     worker.configure({false,{},Quality::P480}); QThread::msleep(100);
-    require(!worker.take().encoded,"camera off allowed an old asynchronous encode to transmit");
-    worker.retain({}); worker.receive(1,*frame); QThread::msleep(10);
+    require(!worker.takeEncoded(refresh),"camera off allowed an old asynchronous encode to transmit");
+    worker.deliver(2,Frame{QByteArray(10,'x'),Quality::P480,false,3});
+    require(worker.pending() && !worker.takeEncoded(refresh) && refresh==std::set<quint64>{2},
+        "a broken reference chain requested a refresh from the wrong peers");
+    worker.deliver(1,*frame); worker.retire(1); QThread::msleep(10);
     require(worker.take().decoded.isEmpty(),"departed peer retained a decode mailbox");
+}
+double cpuSeconds() {
+#if defined(_WIN32)
+    FILETIME start,end,kernel,user;
+    require(GetProcessTimes(GetCurrentProcess(),&start,&end,&kernel,&user),"Could not read process CPU time");
+    const auto ticks=[](FILETIME t) { return (quint64(t.dwHighDateTime)<<32)|t.dwLowDateTime; };
+    return (ticks(kernel)+ticks(user))/1.e7;
+#else
+    rusage usage{};
+    require(getrusage(RUSAGE_SELF,&usage)==0,"Could not read process CPU time");
+    const auto seconds=[](timeval t) { return t.tv_sec+t.tv_usec/1.e6; };
+    return seconds(usage.ru_utime)+seconds(usage.ru_stime);
+#endif
+}
+void participant(Acceleration mode) {
+    // Isolate one participant's processing cost from the full 4x3 UDP test.
+    const auto size=resolution(Quality::P1080);
+    std::array<QVideoFrame,8> pictures;
+    for (int index=0;auto& image : pictures) {
+        image=QVideoFrame(QVideoFrameFormat(size,QVideoFrameFormat::Format_NV12));
+        require(image.map(QVideoFrame::WriteOnly),"Could not allocate NV12 input");
+        for (int y=0;y<size.height();++y) {
+            auto* row=image.bits(0)+y*image.bytesPerLine(0);
+            for (int x=0;x<size.width();++x) row[x]=16+((x+y)/16)%200;
+            std::memset(row+64*index,196,64);
+        }
+        std::memset(image.bits(1),128,image.mappedBytes(1));
+        image.unmap(); ++index;
+    }
+    Worker worker(mode);
+    worker.configure({true,{},Quality::P1080});
+    quint64 sequence=0;
+    QElapsedTimer timer; timer.start();
+    qint64 next=0;
+    const auto run=[&](int until) {
+        while (timer.elapsed()<until) {
+            const auto now=timer.nsecsElapsed()/1000;
+            if (now>=next) {
+                const auto index=now*30/1000000;
+                worker.capture(pictures[index%pictures.size()]);
+                next=((index+1)*1000000+29)/30;
+            }
+            if (worker.pending()) {
+                std::set<quint64> refresh;
+                if (auto frame=worker.takeEncoded(refresh)) {
+                    frame->sequence=++sequence;
+                    for (int peer=1;peer<=3;++peer) worker.deliver(peer,*frame);
+                }
+                if (!refresh.empty()) worker.refresh();
+            }
+            QThread::msleep(1);
+        }
+        auto result=worker.take();
+        require(result.error.isEmpty(),qPrintable(result.error));
+        return result;
+    };
+    run(1000);
+    const auto start=timer.elapsed();
+    const auto cpu=cpuSeconds();
+    const auto result=run(4000);
+    const auto seconds=(timer.elapsed()-start)/1000.;
+    require(result.encodedFrames>=30 && result.encoderStats.nativeInput,"native 1080p input path stalled or converted to RGB");
+    require(result.decoded.size()==3 && result.decodedFrames,"missing parallel decoder");
+    std::cout<<"1080p NV12 hw_encode="<<result.encoderStats.hardware<<" encode_fps="<<result.encodedFrames/seconds
+        <<" process_cpu_cores="<<(cpuSeconds()-cpu)/seconds<<" conversion_mean_us="<<double(result.conversionUs)/result.encodedFrames
+        <<" encode_mean_us="<<double(result.encodeUs)/result.encodedFrames<<" decode_mean_us="<<double(result.decodeUs)/result.decodedFrames<<'\n';
+    for (const auto& output : result.decoded) {
+        require(output.error.isEmpty(),qPrintable(output.error));
+        if (mode==Acceleration::Software)
+            require(!result.encoderStats.hardware && !output.hardware,"software workload used hardware acceleration");
+        require(output.image.size()==size && output.image.pixelFormat()==QVideoFrameFormat::Format_NV12,"decoder lost native output format");
+        std::cout<<"hw_decode="<<output.hardware<<" decode_fps="<<output.decodedFrames/seconds<<'\n';
+        require(output.decodedFrames>=30,"parallel decoder fell below 10 fps");
+    }
 }
 void workerBurst() {
     const auto frames=std::async(std::launch::async,[] {
@@ -165,14 +265,14 @@ void workerBurst() {
         QImage image(resolution(Quality::P480),QImage::Format_RGB32);
         for (int i=0;i<6;++i) {
             image.fill(QColor(30+i*5,100,180));
-            auto frame=encoder.encode(image,Quality::P480,i==0,error);
+            auto frame=encoder.encode(picture(image),Quality::P480,i==0,error);
             require(error.isEmpty(),qPrintable(error)); require(frame.has_value(),"native encoder buffered a low-latency burst");
             frame->sequence=i+1; frames.push_back(std::move(*frame));
         }
         return frames;
     }).get();
-    Worker receiver; receiver.retain({77});
-    for (const auto& frame : frames) receiver.receive(77,frame);
+    Worker receiver;
+    for (const auto& frame : frames) receiver.deliver(77,frame);
     QElapsedTimer time; time.start(); quint64 decoded=0,lastSequence=0;
     while (decoded<frames.size() && time.elapsed()<5000) {
         auto result=receiver.take();
@@ -188,6 +288,11 @@ void workerBurst() {
 }
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
-    try { wire(); orderedFrames(); quality(); std::async(std::launch::async,codec).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
+    try {
+        if (app.arguments().contains("--participant")) {
+            participant(app.arguments().contains("--software") ? Acceleration::Software : Acceleration::Automatic);
+            return 0;
+        }
+        wire(); orderedFrames(); quality(); cadence(); std::async(std::launch::async,codec,Acceleration::Automatic).get(); std::async(std::launch::async,codec,Acceleration::Software).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

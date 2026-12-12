@@ -2,6 +2,7 @@
 #include <VideoToolbox/VideoToolbox.h>
 #include <CoreVideo/CoreVideo.h>
 #include <QtEndian>
+#include <QElapsedTimer>
 #include <stdexcept>
 #include <vector>
 #include <cstring>
@@ -31,6 +32,18 @@ void limitBurst(VTCompressionSessionRef session,Quality quality) {
     Owned<CFArrayRef> limits; limits.value=CFArrayCreate(kCFAllocatorDefault,values,2,&kCFTypeArrayCallBacks);
     if (!limits.value) throw std::runtime_error("Unable to allocate video rate limits");
     check(VTSessionSetProperty(session,kVTCompressionPropertyKey_DataRateLimits,limits.value),"Bound H264 bitrate burst");
+}
+bool usingHardware(VTSessionRef session,CFStringRef key) {
+    Owned<CFTypeRef> value;
+    return VTSessionCopyProperty(session,key,kCFAllocatorDefault,&value.value)==noErr &&
+        value.value && CFEqual(value.value,kCFBooleanTrue);
+}
+void specification(Owned<CFDictionaryRef>& result,CFStringRef key,Acceleration mode) {
+    const void* property=key;
+    const void* flag=mode==Acceleration::Automatic ? kCFBooleanTrue : kCFBooleanFalse;
+    result.value=CFDictionaryCreate(kCFAllocatorDefault,&property,&flag,1,
+        &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+    if (!result.value) throw std::runtime_error("Unable to create codec specification");
 }
 void appendNal(QByteArray& bytes,const void* nal,std::size_t count) {
     bytes.append("\0\0\0\1",4); bytes.append(static_cast<const char*>(nal),count);
@@ -87,11 +100,14 @@ struct Encoder::Impl {
         } catch (const std::exception& e) { state.error=QString::fromUtf8(e.what()); }
         catch (...) { state.error=QStringLiteral("H264 encode callback failed"); }
     }
-    void configure(Quality value) {
+    Encoder::Stats stats;
+    void configure(Quality value,Acceleration mode) {
         if (session) { VTCompressionSessionInvalidate(session); CFRelease(session); session=nullptr; }
         quality=value; count=0; const auto size=resolution(value);
+        Owned<CFDictionaryRef> spec;
+        specification(spec,kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,mode);
         check(VTCompressionSessionCreate(kCFAllocatorDefault,size.width(),size.height(),kCMVideoCodecType_H264,
-            nullptr,nullptr,nullptr,encoded,this,&session),"Open H264 encoder");
+            spec.value,nullptr,nullptr,encoded,this,&session),"Open H264 encoder");
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue),"Set realtime video");
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse),"Disable video reordering");
         check(VTSessionSetProperty(session,kVTCompressionPropertyKey_ProfileLevel,kVTProfileLevel_H264_Baseline_AutoLevel),"Set H264 baseline");
@@ -100,77 +116,132 @@ struct Encoder::Impl {
         number(session,kVTCompressionPropertyKey_MaxKeyFrameInterval,30);
         number(session,kVTCompressionPropertyKey_ExpectedFrameRate,30);
         check(VTCompressionSessionPrepareToEncodeFrames(session),"Prepare video encoder");
+        stats.hardware=usingHardware(session,kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder);
     }
 };
-Encoder::Encoder()=default;
+Encoder::Encoder(Acceleration mode) : preference_(mode) {}
 Encoder::~Encoder()=default;
-Encoder::Stats Encoder::stats() const { return {}; }
-std::optional<Frame> Encoder::encode(const QImage& source,Quality quality,bool force,QString& error) {
+Encoder::Stats Encoder::stats() const { return impl_ ? impl_->stats : Stats{}; }
+std::optional<Frame> Encoder::encode(const QVideoFrame& source,Quality quality,bool force,QString& error) {
     error.clear();
     try {
-        if (source.isNull()) return {};
+        if (!source.isValid()) return {};
         if (!impl_) impl_=std::make_unique<Impl>();
-        auto& state=*impl_; if (!state.session || state.quality!=quality) state.configure(quality);
-        state.output.reset(); state.error.clear();
-        const auto image=source.scaled(resolution(quality),Qt::IgnoreAspectRatio,Qt::FastTransformation).convertToFormat(QImage::Format_ARGB32);
+        auto& state=*impl_; if (!state.session || state.quality!=quality) state.configure(quality,preference_);
+        QElapsedTimer conversion; conversion.start();
+        const auto size=resolution(quality);
         Owned<CVPixelBufferRef> pixel;
-        check(CVPixelBufferCreate(kCFAllocatorDefault,image.width(),image.height(),kCVPixelFormatType_32BGRA,nullptr,&pixel.value),"Allocate camera pixels");
-        check(CVPixelBufferLockBaseAddress(pixel.value,0),"Lock camera pixels");
-        const auto stride=CVPixelBufferGetBytesPerRow(pixel.value);
-        auto* target=static_cast<char*>(CVPixelBufferGetBaseAddress(pixel.value));
-        for (int row=0;row<image.height();++row) std::memcpy(target+row*stride,image.constScanLine(row),image.width()*4);
-        check(CVPixelBufferUnlockBaseAddress(pixel.value,0),"Unlock camera pixels");
-        Owned<CFDictionaryRef> options;
-        if (force || state.count%30==0) {
-            const void* key=kVTEncodeFrameOptionKey_ForceKeyFrame; const void* value=kCFBooleanTrue;
-            options.value=CFDictionaryCreate(kCFAllocatorDefault,&key,&value,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+        state.stats.nativeInput=false;
+        if (source.pixelFormat()==QVideoFrameFormat::Format_NV12 && source.size()==size) {
+            const bool full=source.surfaceFormat().colorRange()==QVideoFrameFormat::ColorRange_Full;
+            const auto layout=full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+            check(CVPixelBufferCreate(kCFAllocatorDefault,size.width(),size.height(),layout,nullptr,&pixel.value),"Allocate NV12 camera pixels");
+            check(CVPixelBufferLockBaseAddress(pixel.value,0),"Lock NV12 pixels");
+            state.stats.nativeInput=copyNv12(source,size,
+                static_cast<uchar*>(CVPixelBufferGetBaseAddressOfPlane(pixel.value,0)),CVPixelBufferGetBytesPerRowOfPlane(pixel.value,0),
+                static_cast<uchar*>(CVPixelBufferGetBaseAddressOfPlane(pixel.value,1)),CVPixelBufferGetBytesPerRowOfPlane(pixel.value,1),full);
+            check(CVPixelBufferUnlockBaseAddress(pixel.value,0),"Unlock NV12 pixels");
         }
-        check(VTCompressionSessionEncodeFrame(state.session,pixel.value,CMTimeMake(state.count++,30),CMTimeMake(1,30),options.value,nullptr,nullptr),"Submit camera frame");
-        check(VTCompressionSessionCompleteFrames(state.session,kCMTimeInvalid),"Complete camera encode");
-        if (!state.error.isEmpty()) { error=state.error; return {}; }
-        return std::move(state.output);
-    } catch (const std::exception& e) { error=QString::fromUtf8(e.what()); impl_.reset(); return {}; }
+        if (!state.stats.nativeInput) {
+            pixel.reset();
+            auto image=source.toImage();
+            if (image.isNull()) throw std::runtime_error("Unable to read camera pixels");
+            if (image.size()!=size) image=image.scaled(size,Qt::IgnoreAspectRatio,Qt::FastTransformation);
+            if (image.format()!=QImage::Format_RGB32 && image.format()!=QImage::Format_ARGB32)
+                image=image.convertToFormat(QImage::Format_ARGB32);
+            check(CVPixelBufferCreate(kCFAllocatorDefault,size.width(),size.height(),kCVPixelFormatType_32BGRA,nullptr,&pixel.value),"Allocate camera pixels");
+            check(CVPixelBufferLockBaseAddress(pixel.value,0),"Lock camera pixels");
+            const auto stride=CVPixelBufferGetBytesPerRow(pixel.value);
+            auto* target=static_cast<char*>(CVPixelBufferGetBaseAddress(pixel.value));
+            for (int row=0;row<image.height();++row) std::memcpy(target+row*stride,image.constScanLine(row),image.width()*4);
+            check(CVPixelBufferUnlockBaseAddress(pixel.value,0),"Unlock camera pixels");
+        }
+        state.stats.conversionUs=conversion.nsecsElapsed()/1000;
+        for (int attempt=0;;++attempt) {
+            state.output.reset(); state.error.clear();
+            Owned<CFDictionaryRef> options;
+            if (force || state.count%30==0) {
+                const void* key=kVTEncodeFrameOptionKey_ForceKeyFrame; const void* value=kCFBooleanTrue;
+                options.value=CFDictionaryCreate(kCFAllocatorDefault,&key,&value,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+            }
+            check(VTCompressionSessionEncodeFrame(state.session,pixel.value,CMTimeMake(state.count++,30),CMTimeMake(1,30),options.value,nullptr,nullptr),"Submit camera frame");
+            check(VTCompressionSessionCompleteFrames(state.session,kCMTimeInvalid),"Complete camera encode");
+            if (!state.error.isEmpty()) throw std::runtime_error(state.error.toStdString());
+            if (state.output && state.output->bytes.size()<=encoderBufferBytes(quality) &&
+                (!options.value || state.output->keyframe)) return std::move(state.output);
+            if (attempt==2) throw std::runtime_error("VideoToolbox did not produce a bounded H264 picture");
+            ++state.stats.rateRetries;
+            force=true;
+        }
+    } catch (const std::exception& e) {
+        impl_.reset();
+        if (preference_==Acceleration::Automatic) {
+            preference_=Acceleration::Software;
+            auto result=encode(source,quality,true,error);
+            if (impl_) impl_->stats.fallback=QString::fromUtf8(e.what());
+            return result;
+        }
+        error=QString::fromUtf8(e.what()); return {};
+    }
 }
 struct Decoder::Impl {
     VTDecompressionSessionRef session=nullptr;
     Owned<CMVideoFormatDescriptionRef> format;
     QByteArray sps,pps;
-    QImage output;
+    QVideoFrame output;
+    bool hardware=false;
+    QSize size;
     QString error;
     ~Impl() { if (session) { VTDecompressionSessionInvalidate(session); CFRelease(session); } }
     static void decoded(void* context,void*,OSStatus status,VTDecodeInfoFlags,CVImageBufferRef pixels,CMTime,CMTime) noexcept {
         auto& state=*static_cast<Impl*>(context);
         try {
             check(status,"Decode webcam frame"); if (!pixels) return;
+            if (CVPixelBufferGetPlaneCount(pixels)!=2 || CVPixelBufferGetWidth(pixels)!=size_t(state.size.width()) ||
+                CVPixelBufferGetHeight(pixels)!=size_t(state.size.height())) throw std::runtime_error("Unexpected decoded NV12 layout");
+            QVideoFrameFormat format(state.size,QVideoFrameFormat::Format_NV12);
+            format.setColorRange(QVideoFrameFormat::ColorRange_Video);
+            QVideoFrame image(format);
+            if (!image.map(QVideoFrame::WriteOnly)) throw std::runtime_error("Allocate decoded pixels");
             check(CVPixelBufferLockBaseAddress(pixels,kCVPixelBufferLock_ReadOnly),"Lock decoded pixels");
-            QImage image(static_cast<const uchar*>(CVPixelBufferGetBaseAddress(pixels)),CVPixelBufferGetWidth(pixels),
-                CVPixelBufferGetHeight(pixels),CVPixelBufferGetBytesPerRow(pixels),QImage::Format_ARGB32);
-            state.output=image.copy();
+            for (int plane=0;plane<2;++plane) {
+                const auto* src=static_cast<const uchar*>(CVPixelBufferGetBaseAddressOfPlane(pixels,plane));
+                const auto pitch=CVPixelBufferGetBytesPerRowOfPlane(pixels,plane);
+                for (int y=0;y<(state.size.height()>>plane);++y)
+                    std::memcpy(image.bits(plane)+y*image.bytesPerLine(plane),src+y*pitch,state.size.width());
+            }
             check(CVPixelBufferUnlockBaseAddress(pixels,kCVPixelBufferLock_ReadOnly),"Unlock decoded pixels");
+            image.unmap(); state.output=std::move(image);
         } catch (const std::exception& e) { state.error=QString::fromUtf8(e.what()); }
         catch (...) { state.error=QStringLiteral("H264 decode callback failed"); }
     }
-    void configure(Quality quality) {
+    void configure(Quality quality,Acceleration mode) {
         if (session) { VTDecompressionSessionInvalidate(session); CFRelease(session); session=nullptr; }
         format.reset(); const std::uint8_t* parameters[]={reinterpret_cast<const std::uint8_t*>(sps.constData()),reinterpret_cast<const std::uint8_t*>(pps.constData())};
         const std::size_t sizes[]={static_cast<std::size_t>(sps.size()),static_cast<std::size_t>(pps.size())};
         check(CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault,2,parameters,sizes,4,&format.value),"Configure received H264");
         const auto dimensions=CMVideoFormatDescriptionGetDimensions(format.value); const auto expected=resolution(quality);
         if (dimensions.width!=expected.width() || dimensions.height!=expected.height()) throw std::runtime_error("Received H264 dimensions do not match selected quality");
-        int bgra=kCVPixelFormatType_32BGRA; Owned<CFNumberRef> pixelType; pixelType.value=CFNumberCreate(kCFAllocatorDefault,kCFNumberIntType,&bgra);
+        size=expected;
+        int nv12=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange; Owned<CFNumberRef> pixelType; pixelType.value=CFNumberCreate(kCFAllocatorDefault,kCFNumberIntType,&nv12);
         const void* key=kCVPixelBufferPixelFormatTypeKey; const void* value=pixelType.value; Owned<CFDictionaryRef> attributes;
         attributes.value=CFDictionaryCreate(kCFAllocatorDefault,&key,&value,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
         VTDecompressionOutputCallbackRecord callback{decoded,this};
-        check(VTDecompressionSessionCreate(kCFAllocatorDefault,format.value,nullptr,attributes.value,&callback,&session),"Open H264 decoder");
+        Owned<CFDictionaryRef> spec;
+        specification(spec,kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder,mode);
+        check(VTDecompressionSessionCreate(kCFAllocatorDefault,format.value,spec.value,attributes.value,&callback,&session),"Open H264 decoder");
+        hardware=usingHardware(session,kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder);
     }
 };
-Decoder::Decoder()=default;
+Decoder::Decoder(Acceleration mode) : preference_(mode) {}
+bool Decoder::hardware() const { return impl_ && impl_->hardware; }
 Decoder::~Decoder()=default;
-QImage Decoder::decode(const Frame& frame,QString& error) {
+QVideoFrame Decoder::decode(const Frame& frame,QString& error) {
     error.clear();
     try {
         if (!impl_) impl_=std::make_unique<Impl>(); auto& state=*impl_;
         QByteArray data;
+        const auto oldSps=state.sps,oldPps=state.pps;
         for (const auto& nal : nals(frame.bytes)) {
             const auto type=static_cast<quint8>(nal[0])&31;
             if (type==7) { state.sps=nal; continue; }
@@ -178,7 +249,9 @@ QImage Decoder::decode(const Frame& frame,QString& error) {
             char prefix[4]; qToBigEndian(static_cast<quint32>(nal.size()),prefix); data.append(prefix,4); data+=nal;
         }
         if (state.sps.isEmpty() || state.pps.isEmpty()) throw std::runtime_error("Waiting for H264 parameters");
-        if (!state.session || frame.keyframe) state.configure(frame.quality); state.output={}; state.error.clear();
+        if (!state.session || state.sps!=oldSps || state.pps!=oldPps || state.size!=resolution(frame.quality))
+            state.configure(frame.quality,preference_);
+        state.output={}; state.error.clear();
         Owned<CMBlockBufferRef> block;
         check(CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault,nullptr,data.size(),kCFAllocatorDefault,nullptr,0,data.size(),0,&block.value),"Allocate H264 input");
         check(CMBlockBufferReplaceDataBytes(data.constData(),block.value,0,data.size()),"Copy H264 input");
@@ -186,7 +259,15 @@ QImage Decoder::decode(const Frame& frame,QString& error) {
         check(CMSampleBufferCreateReady(kCFAllocatorDefault,block.value,state.format.value,1,0,nullptr,1,&size,&sample.value),"Create H264 sample");
         check(VTDecompressionSessionDecodeFrame(state.session,sample.value,0,nullptr,nullptr),"Submit received video");
         check(VTDecompressionSessionWaitForAsynchronousFrames(state.session),"Complete received video");
-        error=state.error; return state.output;
-    } catch (const std::exception& e) { error=QString::fromUtf8(e.what()); impl_.reset(); return {}; }
+        if (!state.error.isEmpty()) throw std::runtime_error(state.error.toStdString());
+        return state.output;
+    } catch (const std::exception& e) {
+        impl_.reset();
+        if (preference_==Acceleration::Automatic) {
+            preference_=Acceleration::Software; fallback_=QString::fromUtf8(e.what());
+            if (frame.keyframe) return decode(frame,error);
+        }
+        error=QString::fromUtf8(e.what()); return {};
+    }
 }
 } // namespace jam2::video

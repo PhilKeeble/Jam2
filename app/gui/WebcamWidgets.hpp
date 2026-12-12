@@ -5,6 +5,7 @@
 #include <QMap>
 #include <functional>
 
+class QVideoWidget;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -17,12 +18,13 @@ class WebcamImage final : public QWidget {
     Q_OBJECT
 public:
     explicit WebcamImage(QWidget* parent=nullptr);
-    void setImage(QImage image);
-    const QImage& image() const { return image_; }
+    void setImage(QVideoFrame image);
+    const QVideoFrame& image() const { return image_; }
 protected:
     void paintEvent(QPaintEvent*) override;
 private:
-    QImage image_;
+    QVideoFrame image_;
+    QVideoWidget* surface_=nullptr;
 };
 class WebcamSettingsWidget final : public QWidget {
     Q_OBJECT
@@ -48,7 +50,7 @@ private:
 struct WebcamPeerView {
     quint64 id=0;
     QString name;
-    QImage image;
+    QVideoFrame image;
     QString detail;
 };
 // Owns presentation only. Moving the view never opens a device or changes encoding quality.

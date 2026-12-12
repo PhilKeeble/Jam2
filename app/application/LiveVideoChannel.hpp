@@ -17,6 +17,16 @@ namespace jam2::video {
 inline constexpr int kChunkBytes = 1024, kHeaderBytes = 48, kTagBytes = 16;
 inline constexpr int kMaximumFrameBytes = 256 * 1024;
 inline constexpr quint64 kFrameLifetimeUs = 200000, kStreamTimeoutUs = 3000000;
+// Compensate only for a late timer wake, never for time spent idle. Keep at
+// least half a packet interval between sends even after a long scheduler stall.
+inline constexpr quint64 kPacingCorrectionUs=1000;
+inline constexpr quint64 kMinSpacingUs=500;
+inline quint64 nextSendUs(quint64 now,quint64 due,quint64 bytes,Quality quality) {
+    const auto interval=std::max<quint64>(kMinSpacingUs,(bytes*8000000ULL+bitrate(quality)-1)/bitrate(quality));
+    const auto late=due && now>=due ? now-due : 0;
+    const auto correction=late<interval ? (std::min)({late,kPacingCorrectionUs,interval/2,interval-kMinSpacingUs}) : 0;
+    return now+interval-correction;
+}
 enum class Kind : std::uint8_t { Frame = 1, Off = 2, Refresh = 3 };
 inline bool isVideo(std::span<const std::uint8_t> packet) {
     return packet.size() >= 4 && std::equal(packet.begin(), packet.begin()+4, "J2VC");
@@ -73,7 +83,7 @@ public:
         if (p.sequence<=completed_ || p.sequence<sequence_) return;
         if (p.kind==Kind::Off) {
             completed_=p.sequence; sequence_=p.sequence; assembly_.clear(); ready_.clear();
-            stats.receiving=false; stats.receiveQueueDepth=0; waitingKeyframe_=true; return;
+            stats.receiving=false; stats.receiveQueueDepth=0; waitingKeyframe_=true; refreshNeeded=false; return;
         }
         if (p.sequence!=sequence_) {
             if (!assembly_.isEmpty()) { ++stats.incompleteFrames; waitingKeyframe_=true; refreshNeeded=true; }
@@ -90,6 +100,7 @@ public:
         if (fragments_!=p.count) return;
         completed_=sequence_;
         if (waitingKeyframe_ && !keyframe_) { assembly_.clear(); refreshNeeded=true; return; }
+        if (keyframe_) refreshNeeded=false;
         waitingKeyframe_=false; lastFrame_=now; stats.receiving=true; stats.quality=quality_;
         ready_.push(Frame{std::move(assembly_),quality_,keyframe_,sequence_,now});
         if (ready_.takeRefresh()) refreshNeeded=true;

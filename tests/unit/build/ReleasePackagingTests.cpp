@@ -126,6 +126,9 @@ int main(int argc, char** argv)
                 (entries.contains("Applications/Jam2.app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib") ||
                  entries.contains("Applications/Jam2.app/Contents/PlugIns/tls/libqopensslbackend.dylib")),
             "PKG carries the updater's Qt frameworks and a socket TLS backend");
+        require(entries.contains("Applications/Jam2.app/Contents/Frameworks/QtMultimedia.framework/Versions/A/QtMultimedia") &&
+                entries.contains("Applications/Jam2.app/Contents/Frameworks/QtMultimediaWidgets.framework/Versions/A/QtMultimediaWidgets"),
+            "PKG carries webcam capture and presentation frameworks");
         const QString runtime = temporary.filePath(QStringLiteral("writable runtime"));
         require(QDir().mkpath(runtime), "create independent updater staging root");
         const QString helper = jam2::update::prepareHelper(runtime, QFileInfo(bundle.absolutePath()).absolutePath());
@@ -143,7 +146,7 @@ int main(int argc, char** argv)
         require(entries.contains("licenses/miniz-LICENSE.txt"), "release package includes the ZIP reader's license");
         require(entries.contains("components/updater/jam2-updater.exe") &&
                 entries.contains("tls/qschannelbackend.dll"), "Windows release carries updater and native TLS backend");
-        require(entries.contains("Qt6Multimedia.dll") && entries.contains("multimedia/windowsmediaplugin.dll"),
+        require(entries.contains("Qt6Multimedia.dll") && entries.contains("Qt6MultimediaWidgets.dll") && entries.contains("multimedia/windowsmediaplugin.dll"),
             "Windows release carries native camera capture dependencies");
         for (const auto& runtime : {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
                 "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll", "vcruntime140.dll",

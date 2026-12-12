@@ -428,6 +428,7 @@ bool SharedSessionController::startMultiplex(bool creator)
     config.waitMode = udpWait_;
     QString error;
     if (multiplex_->start(config, error)) {
+        multiplex_->setVideoEndpoint(videoEndpoint_);
         multiplexDiagnosticsTimer_.setInterval(2000);
         multiplexDiagnosticsTimer_.start();
         return true;

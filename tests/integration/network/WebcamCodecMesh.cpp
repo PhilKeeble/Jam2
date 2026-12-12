@@ -13,15 +13,18 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
     const std::array<quint64,4>& ids,const std::function<void()>& pump,const std::function<void()>& audio,
     const std::function<void()>& checkAudio) {
     using namespace jam2::video;
-    std::array<Worker,4> workers;
+    std::array<std::shared_ptr<Worker>,4> workers;
     std::array<std::array<quint64,4>,4> decoded{};
     std::array<std::array<int,4>,4> heights{};
-    std::array<std::array<qint64,4>,4> lastDecoded{},maxGap{};
+    std::array<std::array<qint64,4>,4> lastDecoded{},maxGap{},firstPicture{};
+    qint64 phaseStart=0;
+    Quality expected=Quality::P720;
     std::array<quint64,4> encodedCount{},maxBytes{},maxEncodeUs{},maxDecodeUs{},captureDrops{},decodeDrops{};
     std::array<Settings,4> settings;
     for (int i=0;i<4;++i) {
-        QList<quint64> remote; for (int j=0;j<4;++j) if (j!=i) remote.push_back(ids[j]);
-        workers[i].retain(remote); settings[i]={true,{},Quality::P720}; workers[i].configure(settings[i]);
+        workers[i]=std::make_shared<Worker>();
+        peers[i]->setVideoEndpoint(workers[i]);
+        settings[i]={true,{},Quality::P720}; workers[i]->configure(settings[i]);
     }
     QElapsedTimer time; time.start(); qint64 nextAudioUs=0,nextGuiMs=0;
     const auto tick=[&] {
@@ -29,24 +32,23 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
         if (now>=nextAudioUs) { audio(); nextAudioUs+=2667; }
         pump();
         if (time.elapsed()<nextGuiMs) { QThread::msleep(1); return; }
-        nextGuiMs=time.elapsed()+20; // The production GUI polls video every 20 ms.
+        nextGuiMs=time.elapsed()+16; // Display snapshots never drive codec or transport delivery.
         for (int i=0;i<4;++i) {
-            if (peers[i]->takeVideoRefreshRequest()) workers[i].refresh();
-            for (auto& peer : peers[i]->takeVideo()) if (peer.frame) workers[i].receive(peer.id,std::move(*peer.frame));
-            auto result=workers[i].take(); require(result.error.isEmpty(),qPrintable(result.error));
+            auto result=workers[i]->take(); require(result.error.isEmpty(),qPrintable(result.error));
             captureDrops[i]+=result.droppedCapture; decodeDrops[i]+=result.decodeQueueDrops;
             maxEncodeUs[i]=std::max(maxEncodeUs[i],result.encodeMaxUs); maxDecodeUs[i]=std::max(maxDecodeUs[i],result.decodeMaxUs);
-            if (result.encoded) {
-                ++encodedCount[i]; maxBytes[i]=std::max(maxBytes[i],static_cast<quint64>(result.encoded->bytes.size()));
-                peers[i]->submitVideo(std::move(*result.encoded));
-            }
+            encodedCount[i]+=result.encodedFrames; maxBytes[i]=std::max(maxBytes[i],result.maxBytes);
+            if (result.encodedFrames && i==0 && encodedCount[i]%30==0)
+                std::cout<<"hardware encode="<<result.encoderStats.hardware<<" fallback="<<result.encoderStats.fallback.toStdString()<<'\n';
             for (auto it=result.decoded.begin();it!=result.decoded.end();++it) {
-                if (!it->error.isEmpty()) { peers[i]->requestVideoRefresh(); continue; }
-                if (it->image.isNull()) continue;
+                if (!it->error.isEmpty()) { std::cerr<<it->error.toStdString()<<'\n'; continue; }
+                if (!it->image.isValid() || it->image.size()!=resolution(expected)) continue;
                 int sender=-1; for (int j=0;j<4;++j) if (ids[j]==it.key()) sender=j;
                 require(sender>=0 && sender!=i,"decoded camera has an invalid mesh identity");
                 decoded[sender][i]+=it->decodedFrames; heights[sender][i]=it->image.height();
-                maxGap[sender][i]=std::max(maxGap[sender][i],time.elapsed()-lastDecoded[sender][i]); lastDecoded[sender][i]=time.elapsed();
+                if (!firstPicture[sender][i]) firstPicture[sender][i]=time.elapsed()-phaseStart;
+                else maxGap[sender][i]=std::max(maxGap[sender][i],time.elapsed()-lastDecoded[sender][i]);
+                lastDecoded[sender][i]=time.elapsed();
             }
         }
         QThread::msleep(1);
@@ -54,7 +56,7 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
     const auto phase=[&](Quality quality,int duration,bool disconnect) {
         for (int i=0;i<4;++i) {
             settings[i].quality=quality; settings[i].enabled=!(disconnect && i==1);
-            workers[i].configure(settings[i]); workers[i].refresh(); if (!settings[i].enabled) peers[i]->stopVideo();
+            workers[i]->configure(settings[i]); workers[i]->refresh(); if (!settings[i].enabled) peers[i]->stopVideo();
         }
         std::array<QImage,4> backgrounds;
         for (int i=0;i<4;++i) {
@@ -72,16 +74,20 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
         const auto before=decoded; const auto encodedBefore=encodedCount;
         maxBytes={}; maxEncodeUs={}; maxDecodeUs={}; captureDrops={}; decodeDrops={};
         const auto start=time.elapsed(); qint64 nextFrame=start;
+        expected=quality; phaseStart=start; firstPicture={};
+        auto steady=decoded;
+        qint64 steadyStart=0;
         maxGap={}; for (auto& row : lastDecoded) row.fill(start);
         while (time.elapsed()-start<duration) {
+            if (!steadyStart && time.elapsed()-start>=1000) { steady=decoded; steadyStart=time.elapsed(); }
             if (time.elapsed()>=nextFrame) {
                 for (int i=0;i<4;++i) if (settings[i].enabled) {
                     // Deterministic fake camera pixels enter the real codec worker and UDP transport.
                     QImage image=backgrounds[i];
                     QPainter painter(&image); painter.fillRect(QRect((time.elapsed()/8)%image.width(),image.height()/3,40,100),Qt::white); painter.end();
-                    workers[i].capture(std::move(image));
+                    workers[i]->capture(picture(image));
                 }
-                nextFrame=time.elapsed()+33;
+                nextFrame=start+((time.elapsed()-start)*30/1000+1)*1000/30+1;
             }
             tick();
         }
@@ -93,22 +99,45 @@ void runWebcamCodecMesh(std::array<std::unique_ptr<jam2::application::UdpMultipl
         }
         for (int sender=0;sender<4;++sender) if (settings[sender].enabled) for (int receiver=0;receiver<4;++receiver) if (sender!=receiver)
             std::cout<<resolution(quality).height()<<"p "<<sender<<" -> "<<receiver<<": "
-                <<(decoded[sender][receiver]-before[sender][receiver])*1000.0/(time.elapsed()-start)<<" decoded fps; max_gap_ms="
+                <<(decoded[sender][receiver]-before[sender][receiver])*1000.0/(time.elapsed()-start)<<" decoded fps; steady_fps="
+                <<(decoded[sender][receiver]-steady[sender][receiver])*1000.0/(time.elapsed()-steadyStart)
+                <<" first_ms="<<firstPicture[sender][receiver]<<" max_gap_ms="
                 <<std::max(maxGap[sender][receiver],time.elapsed()-lastDecoded[sender][receiver])<<'\n';
         for (int sender=0;sender<4;++sender) if (settings[sender].enabled) for (int receiver=0;receiver<4;++receiver) if (sender!=receiver) {
             if (decoded[sender][receiver]==before[sender][receiver]) std::cerr<<"camera "<<sender<<" -> "<<receiver<<" expected "<<resolution(quality).height()<<"p; decoded="<<decoded[sender][receiver]<<" previous="<<before[sender][receiver]<<'\n';
             require(decoded[sender][receiver]-before[sender][receiver]>=static_cast<quint64>(duration/100),
                 "four-peer detailed H264 stream fell below 10 decoded fps at GUI polling cadence");
+            require(firstPicture[sender][receiver]>0 && firstPicture[sender][receiver]<1000,"first picture took at least one second");
             require(std::max(maxGap[sender][receiver],time.elapsed()-lastDecoded[sender][receiver])<500,
                 "four-peer detailed H264 stream froze for half a second");
             require(heights[sender][receiver]==resolution(quality).height(),"decoded video did not refresh to selected resolution");
         }
     };
-    phase(Quality::P720,1800,false);
-    phase(Quality::P1080,2200,false);
+    phase(Quality::P720,3000,false);
+    phase(Quality::P1080,6000,false);
     phase(Quality::P480,1800,true);
-    phase(Quality::P720,1800,false);
-    for (auto& peer : peers) peer->stopVideo();
+    phase(Quality::P720,3000,false);
+    // Stop reading the presentation mailbox for longer than the six-frame
+    // queue capacity. Transport and decoding must keep progressing throughout.
+    const auto stalled=time.elapsed();
+    qint64 nextPicture=stalled;
+    nextGuiMs=stalled+1000;
+    QImage image(resolution(Quality::P720),QImage::Format_RGB32);
+    while (time.elapsed()-stalled<800) {
+        if (time.elapsed()>=nextPicture) {
+            image.fill(QColor(45,90,100+int(nextPicture%100)));
+            for (auto& worker : workers) worker->capture(picture(image));
+            nextPicture+=34;
+        }
+        tick();
+    }
+    for (auto& worker : workers) {
+        const auto result=worker->take();
+        require(result.encodedFrames>=8 && result.decoded.size()==3,"paused display blocked webcam transport");
+        for (auto& stream : result.decoded)
+            require(stream.decodedFrames>=8,"paused display blocked a remote decoder");
+    }
+    for (auto& peer : peers) { peer->setVideoEndpoint({}); peer->stopVideo(); }
     const auto drainStart=time.elapsed(); while (time.elapsed()-drainStart<300) { pump(); QThread::msleep(1); }
     checkAudio();
     for (int i=0;i<4;++i) for (int j=0;j<4;++j) if (i!=j) std::cout<<"H264 path "<<i<<" -> "<<j<<": "<<decoded[i][j]<<" decoded frames\n";

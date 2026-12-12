@@ -3048,6 +3048,9 @@ add_executable(jam2_webcam_tests EXCLUDE_FROM_ALL unit/application/LiveVideoTest
 jam2_configure_test_target(jam2_webcam_tests)
 target_link_libraries(jam2_webcam_tests PRIVATE jam2_webcam jam2_control_wire)
 add_test(NAME jam2_webcam_units COMMAND $<TARGET_FILE:jam2_webcam_tests>)
+add_test(NAME jam2_webcam_single_participant COMMAND $<TARGET_FILE:jam2_webcam_tests> --participant)
+add_test(NAME jam2_webcam_software_participant COMMAND $<TARGET_FILE:jam2_webcam_tests> --participant --software)
+set_tests_properties(jam2_webcam_single_participant jam2_webcam_software_participant PROPERTIES LABELS "integration;webcam;native-codec;performance" TIMEOUT 30 RUN_SERIAL TRUE)
 set_tests_properties(jam2_webcam_units PROPERTIES LABELS "unit;application;webcam;network;four-peer;fake-audio" TIMEOUT 45)
 
 add_executable(jam2_webcam_widget_tests EXCLUDE_FROM_ALL unit/gui/WebcamWidgetTests.cpp
@@ -3060,12 +3063,17 @@ target_link_libraries(jam2_webcam_widget_tests PRIVATE jam2_webcam)
 add_test(NAME jam2_webcam_widget_units COMMAND $<TARGET_FILE:jam2_webcam_widget_tests>)
 set_tests_properties(jam2_webcam_widget_units PROPERTIES LABELS "unit;gui;webcam;dialog;four-peer" TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+if(WIN32 OR APPLE)
+    add_test(NAME jam2_webcam_window_surface COMMAND $<TARGET_FILE:jam2_webcam_widget_tests> --surface)
+    set_tests_properties(jam2_webcam_window_surface PROPERTIES LABELS "unit;gui;webcam" TIMEOUT 30)
+endif()
+
 add_test(NAME jam2_webcam_four_peer_runtime COMMAND $<TARGET_FILE:jam2_udp_direct_four_peer_tests> --webcam)
 add_test(NAME jam2_webcam_four_peer_queued COMMAND $<TARGET_FILE:jam2_udp_direct_four_peer_tests> --webcam --queued)
 set_tests_properties(jam2_webcam_four_peer_runtime jam2_webcam_four_peer_queued PROPERTIES
     LABELS "integration;network;webcam;four-peer;fake-audio;network-impairment;udp-multiplex" TIMEOUT 90 RUN_SERIAL TRUE)
 if(WIN32)
-    set_tests_properties(jam2_webcam_units jam2_webcam_widget_units jam2_webcam_four_peer_runtime jam2_webcam_four_peer_queued
+    set_tests_properties(jam2_webcam_units jam2_webcam_single_participant jam2_webcam_software_participant jam2_webcam_widget_units jam2_webcam_window_surface jam2_webcam_four_peer_runtime jam2_webcam_four_peer_queued
         PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 add_custom_target(jam2_tests_webcam DEPENDS jam2_webcam_tests jam2_webcam_widget_tests jam2_udp_direct_four_peer_tests)
