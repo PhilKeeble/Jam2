@@ -10,6 +10,7 @@
 
 namespace jamtaster::native {
 
+struct ChordAnalysis;
 struct Matrix;
 struct BeatAnalysis;
 
@@ -29,6 +30,10 @@ void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats,
 void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats);
 double estimateBpm(const std::vector<double>& beats);
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback = 4);
+std::vector<TimedLabel> chordLabels(const ChordAnalysis& analysis);
+int reconcileRepeatedTriads(std::vector<TimedLabel>& chords, const std::vector<TimedLabel>& original);
+bool needsOriginalChordCheck(const std::vector<TimedLabel>& chords);
+int resolvePassingChords(std::vector<TimedLabel>& chords, const std::vector<TimedLabel>& original);
 int chordRoot(const std::string& label);
 std::string normalizeChord(const std::string& raw);
 enum class VoicingSource { Mix, Guitar };

@@ -281,7 +281,9 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     const auto analysis = Jiang::decode(Jiang(model, threads, &acceleration).predict(audio, &features));
     const auto voicingStart = Clock::now();
     Json chords = Json::array();
-    for (const auto& chord : analysis.chords) {
+    auto labels = chordLabels(analysis);
+    const int passing = resolvePassingChords(labels, {});
+    for (const auto& chord : labels) {
         if (chord.label == "N" || chord.label == "X" || chord.end <= chord.start) continue;
         Json item = Json::object();
         item["start"] = chord.start;
@@ -289,7 +291,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
         item["label"] = refineVoicing(features, chord.label, chord.start, chord.end,
             VoicingSource::Guitar);
         item["model_label"] = chord.label;
-        item["margin"] = chord.confidenceMargin;
+        item["margin"] = chord.confidence;
         item["alternative"] = chord.alternative;
         chords.push(item);
     }
@@ -298,6 +300,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     result["action"] = "detect_chords";
     result["source_sha256"] = hash;
     result["chords"] = chords;
+    result["passing_chords_removed"] = passing;
     result["chord_model"] = recognizer;
     result["harmony_revision"] = jam2::harmony::kRecognitionRevision;
     result["device"] = acceleration.device(Network::Jiang);

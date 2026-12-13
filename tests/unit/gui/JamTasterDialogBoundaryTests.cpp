@@ -221,6 +221,7 @@ QString writeFullAnalysis(
 }
 
 struct CallbackState {
+    jam2::gui::FoundChords found;
     int quickCalls = 0;
     int convertedCalls = 0;
     int createCalls = 0;
@@ -235,6 +236,7 @@ struct CallbackState {
 JamTasterDialog::Callbacks callbacks(CallbackState& state)
 {
     JamTasterDialog::Callbacks result;
+    result.applyFound = [&state](const jam2::gui::FoundChords& value) { state.found = value; return true; };
     result.applyQuick = [&state](const QJsonObject& tempo, const QJsonObject& stems,
                             const QJsonObject& options, const QString& hash) {
         ++state.quickCalls;
@@ -277,7 +279,7 @@ void verifyFullResultRows(JamTasterDialog& dialog)
             valueLabel(*tempo)->text().contains(QStringLiteral("2 source regions")) &&
             valueLabel(*tempo)->toolTip().contains(QStringLiteral("30.25 s   90.00 BPM   3 pulses per bar")) &&
             valueLabel(*stems)->text() == QStringLiteral("4 stems available") &&
-            valueLabel(*chords)->text() == QStringLiteral("2 regions") &&
+            valueLabel(*chords)->text() == QStringLiteral("2 regions (full analysis)") &&
             valueLabel(*drums)->text() == QStringLiteral("3 events") &&
             valueLabel(*bass)->text() == QStringLiteral("1 notes") &&
             valueLabel(*sections)->text() == QStringLiteral("4 sections"),
@@ -289,6 +291,10 @@ void testSavedResultsAndSelections(const BundleFixture& fixture)
     const QString hash = QStringLiteral("saved-hash");
     const QString converted = writeFullAnalysis(
         fixture, hash, QStringLiteral("saved-song"));
+    writeJson(QDir(sourceRoot(fixture, hash)).filePath("quick-chords.json"), {
+        {"format", "jamtaster-quick-chords-v4"}, {"source_sha256", hash},
+        {"chords", QJsonArray{QJsonObject{{"start", 0.}, {"end", 2.}, {"label", "Am"}},
+                              QJsonObject{{"start", 2.}, {"end", 4.}, {"label", "F"}}}}});
     JamTasterService service(fixture.bundle, {});
     CallbackState state;
     JamTasterDialog dialog(service, fixture.project, fixture.sourceOne, hash,
@@ -301,6 +307,14 @@ void testSavedResultsAndSelections(const BundleFixture& fixture)
             source->text() == QFileInfo(fixture.sourceOne).absoluteFilePath(),
         "dialog presents its source as read-only absolute context");
     verifyFullResultRows(dialog);
+    auto* useFound = findTextWidget<QPushButton>(dialog, "Apply Found Chords");
+    auto* fullChordCheck = findTextWidget<QCheckBox>(dialog, "Chords");
+    fullChordCheck->setChecked(true);
+    useFound->click();
+    require(!fullChordCheck->isChecked() && state.found.convertedSong == converted && state.found.sourceHash == hash &&
+            state.found.events.size() == 2 && state.found.events.back().label == "F" &&
+            !state.convertedCalls && !state.quickCalls,
+        "reopened preview supplies original chords and the saved grid without applying full results");
 
     const std::array<QCheckBox*, 6> checks{
         findTextWidget<QCheckBox>(dialog, QStringLiteral("Tempo and grid")),
@@ -347,7 +361,7 @@ void testSavedResultsAndSelections(const BundleFixture& fixture)
     oversized.close();
     dialog.setSourceContext(fixture.project, fixture.sourceTwo, malformedHash,
         QStringLiteral("Malformed"));
-    require(source->text() == fixture.sourceTwo && !checks.front()->isEnabled() &&
+    require(source->text() == fixture.sourceTwo && useFound->isHidden() && !checks.front()->isEnabled() &&
             dialog.findChild<QPlainTextEdit*>("JamTasterQuickChords")->isHidden() &&
             !checks.back()->isEnabled() && !apply->isEnabled() && !create->isEnabled(),
         "missing, invalid, nonobject, and oversized saved JSON are safely ignored");
@@ -416,15 +430,22 @@ void testChooserAndWorkerActions(const BundleFixture& fixture)
 
     auto* quick = findTextWidget<QPushButton>(dialog, QStringLiteral("Find Chords"));
     auto* preview = dialog.findChild<QPlainTextEdit*>(QStringLiteral("JamTasterQuickChords"));
-    require(preview && preview->isHidden(), "no preview for an unanalysed source");
+    auto* useFound = findTextWidget<QPushButton>(dialog, "Apply Found Chords");
+    require(preview && preview->isHidden() && useFound->isHidden(), "no preview for an unanalysed source");
     quick->click();
     waitUntil([&] { return !service.taskActive() && !service.isBusy(); },
         "chord action completes through the isolated worker");
     require(!preview->isHidden() && preview->isReadOnly() && preview->toPlainText().contains("Am7") &&
         preview->toPlainText().contains("0.25") && state.quickCalls == 0 && state.convertedCalls == 0,
         "timestamped chords are available without applying anything to the jam");
+    require(!useFound->isHidden() && useFound->isEnabled(), "original chords can be applied directly");
+    useFound->click();
+    require(state.found.sourceHash == QString::fromLatin1(kWorkerHash) && state.found.events.size()==1 &&
+        state.found.events.front().label=="Am7" && state.found.events.front().start==.25 &&
+        state.found.convertedSong.isEmpty() && !state.convertedCalls && !state.quickCalls,
+        "apply uses exactly the displayed chords even without a conversion");
     dialog.setSourceContext(fixture.project, missing, {}, QStringLiteral("Missing"));
-    require(preview->isHidden() && preview->toPlainText().isEmpty(), "changing source clears chord preview");
+    require(useFound->isHidden() && preview->isHidden() && preview->toPlainText().isEmpty(), "changing source clears chord preview");
     dialog.setSourceContext(fixture.project, fixture.sourceOne, QString::fromLatin1(kWorkerHash),
         QStringLiteral("Restored"));
     require(!preview->isHidden(), "returning to the source restores the chord preview");

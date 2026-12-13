@@ -312,6 +312,64 @@ void testSongReview()
     require(reviewSong(fixed,duration,stems).boundaries.empty(),"an uninterrupted loop stays together");
 }
 
+void testOriginalChordEvidence()
+{
+    using namespace jamtaster::native;
+    std::vector<TimedLabel> opening{{0, 2, "Am", 2}, {2, 3.5, "F", 3}, {3.5, 4, "Dm", 1.1}, {4, 6, "Am", 2}};
+    const std::vector<TimedLabel> clean{{0, 2, "Am", 2}, {2, 4, "F", 2}, {4, 6, "Am", 2}};
+    require(needsOriginalChordCheck(opening) && !needsOriginalChordCheck(clean),
+            "only ambiguous harmony needs an additional source");
+    auto a = opening;
+    require(resolvePassingChords(a, clean) == 1 && a.size() == 3 && a[1].end == 4 && a.back().start == 4,
+            "the original sustains the chord across a weak bass movement");
+    a = opening;
+    require(!resolvePassingChords(a, opening) && !resolvePassingChords(a, {}),
+            "confirmed change and insufficient evidence keep the attack");
+    a[2].confidence = 2;
+    require(!resolvePassingChords(a, clean), "do not erase confident attacks");
+    a = opening;
+    a.back().label = "F";
+    require(!resolvePassingChords(a, clean), "preserve a short deliberate contrast between equal chords");
+    a = opening;
+    for (int i = 0; i < 4; ++i) {
+        const double t = 6 + 4 * i;
+        a.push_back({t, t + 2, "F", 2});
+        a.push_back({t + 2, t + 4, "Am", 2});
+    }
+    a.push_back({22, 23, "F", 3});
+    a.push_back({23, 24.5, "Dm", .5});
+    a.push_back({24.5, 26.5, "Am", 2});
+    auto contrary = a;
+    auto different = a;
+    require(resolvePassingChords(different, {}) == 1 && different[different.size() - 2].label == "Dm",
+            "a longer harmonic phrase cannot borrow the two-second hold");
+    a[a.size() - 3].end = 22.8;
+    a[a.size() - 2].start = 22.8;
+    a[a.size() - 2].end = 24.;
+    a.back().start = 24.;
+    require(resolvePassingChords(a, {}) == 2 && a[1].end == 4 && a[a.size() - 2].end == 24.,
+            "recurring harmonic rhythm supports a held chord even on the original WAV");
+    contrary[2].label = "G";
+    contrary[contrary.size() - 2].label = "G";
+    require(!resolvePassingChords(contrary, {}), "unrelated tones cannot be collapsed by repetition alone");
+
+    std::vector<TimedLabel> mix;
+    for (int i = 0; i < 3; ++i)
+        for (const auto* name : {"C", "G", "Dm"}) {
+            const double t = double(mix.size());
+            mix.push_back({t, t + 1, name, 1.2});
+        }
+    auto stems = mix;
+    stems.back().label = "D";
+    auto change = stems;
+    require(needsOriginalChordCheck(change) && reconcileRepeatedTriads(change, mix) == 1 &&
+                change.back().label == "Dm",
+            "the unseparated phrase and two independent occurrences agree");
+    mix[2].label = "D";
+    require(!reconcileRepeatedTriads(stems, mix) && stems.back().label == "D",
+            "an actual variation in the original vetoes a quality change");
+}
+
 void testRepeatedHarmony()
 {
     using namespace jamtaster::native;
@@ -1525,6 +1583,7 @@ int main()
         testWavMixAndCrop();
         testPipelineUtilities();
         testSongReview();
+        testOriginalChordEvidence();
         testRepeatedHarmony();
         testMeterPassage();
         testExploreRhythm();

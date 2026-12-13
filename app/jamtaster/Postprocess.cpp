@@ -1,4 +1,5 @@
 #include "Postprocess.hpp"
+#include "ChordAnalysis.hpp"
 #include "../ChordVocabulary.hpp"
 #include "BeatThis.hpp"
 #include "Dsp.hpp"
@@ -1184,6 +1185,135 @@ void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& re
         result.pulseRegions = pulseRegions(result.beats, result.downbeats);
     result.detectedBpm = estimateBpm(result.beats);
     result.beatsPerBar = inferMeter(result.beats, result.downbeats);
+}
+
+std::vector<TimedLabel> chordLabels(const ChordAnalysis& analysis)
+{
+    std::vector<TimedLabel> result;
+    for (const auto& chord : analysis.chords)
+        result.push_back({chord.start, chord.end, chord.label, chord.confidenceMargin, chord.alternative});
+    return result;
+}
+
+namespace {
+
+bool weakTail(const TimedLabel& held, const TimedLabel& tail)
+{
+    const double length = tail.end - tail.start;
+    return length > 0 && length <= 2 && held.end - held.start >= length * .5 &&
+           std::abs(held.end - tail.start) <= .05 && tail.confidence < 1.25 &&
+           held.confidence >= tail.confidence + .4 && rootPc(held.label) >= 0 && rootPc(tail.label) >= 0 &&
+           rootPc(held.label) != rootPc(tail.label);
+}
+
+// Require the same flanking harmony and a similar total duration. A
+// recurring short chord or a strong independent attack wins over a vote.
+bool repeatedHold(const std::vector<TimedLabel>& chords, size_t i)
+{
+    if (i < 2 || i + 1 >= chords.size()) return false;
+    const auto& held = chords[i - 1];
+    const auto& tail = chords[i];
+    const auto& next = chords[i + 1];
+    const double length = tail.end - held.start;
+    if (chords[i - 2].label != next.label || rootPc(next.label) < 0 ||
+        (tail.end - tail.start) > 2. * length / 3. || held.confidence < 1.5)
+        return false;
+    const auto a = chordIntervals(held.label), b = chordIntervals(tail.label);
+    if (std::inner_product(a.begin(), a.end(), b.begin(), 0) < 2) return false;
+    int clean = 0, interrupted = 0;
+    for (size_t j = 1; j + 1 < chords.size(); ++j) {
+        const auto& other = chords[j];
+        if (other.label != held.label || chords[j - 1].label != next.label) continue;
+        if (chords[j + 1].label == tail.label && j + 2 < chords.size() && chords[j + 2].label == next.label)
+            ++interrupted;
+        if (chords[j + 1].label == next.label && other.confidence >= 1. &&
+            std::abs((other.end - other.start) / length - 1.) <= .18)
+            ++clean;
+    }
+    const bool longerThanHold = tail.end - tail.start > held.end - held.start;
+    return clean >= 2 && clean > interrupted &&
+           (!longerThanHold || (clean >= 4 && held.confidence >= 2 * tail.confidence));
+}
+
+} // namespace
+
+// Only reconsider a triad if the original is unanimous following the
+// same two chords, and two of those occurrences agree across mixes.
+int reconcileRepeatedTriads(std::vector<TimedLabel>& chords, const std::vector<TimedLabel>& original)
+{
+    if (original.empty()) return 0;
+    std::vector<std::pair<size_t, std::string>> edits;
+    for (size_t i = 2; i < chords.size(); ++i) {
+        const auto& c = chords[i];
+        const auto* mix = labelAt(original, (c.start + c.end) / 2);
+        if (!mix || c.confidence >= 2 || std::abs(mix->start - c.start) > .16 ||
+            std::abs(mix->end - c.end) > .16 || rootPc(c.label) < 0)
+            continue;
+        const auto root = c.label.substr(0, jam2::harmony::rootLength(c.label));
+        if (!((c.label == root && mix->label == root + "m") || (c.label == root + "m" && mix->label == root)))
+            continue;
+        const auto& first = chords[i - 2].label;
+        const auto& second = chords[i - 1].label;
+        if (rootPc(first) < 0 || rootPc(second) < 0 || first == second) continue;
+        int clean = 0, matches = 0;
+        for (size_t j = 2; j < original.size(); ++j) {
+            const auto& ref = original[j];
+            if (original[j - 2].label != first || original[j - 1].label != second ||
+                rootPc(ref.label) != rootPc(c.label))
+                continue;
+            if (ref.label != mix->label) {
+                clean = 0;
+                break;
+            }
+            ++matches;
+            const auto* stem = labelAt(chords, (ref.start + ref.end) / 2);
+            if (stem && stem->label == ref.label && ref.confidence >= .8 &&
+                std::abs(stem->start - ref.start) < .16)
+                ++clean;
+        }
+        if (clean >= 2 && matches >= 3) edits.emplace_back(i, mix->label);
+    }
+    for (const auto& [i, label] : edits) chords[i].label = label;
+    return static_cast<int>(edits.size());
+}
+
+bool needsOriginalChordCheck(const std::vector<TimedLabel>& chords)
+{
+    for (size_t i = 1; i < chords.size(); ++i)
+        if (weakTail(chords[i - 1], chords[i])) return true;
+    for (size_t i = 2; i < chords.size(); ++i)
+        for (size_t j = 2; j < i; ++j)
+            if (chords[i - 1].label == chords[j - 1].label && chords[i - 2].label == chords[j - 2].label &&
+                chords[i].label != chords[j].label && rootPc(chords[i].label) == rootPc(chords[j].label))
+                return true;
+    return false;
+}
+
+int resolvePassingChords(std::vector<TimedLabel>& chords, const std::vector<TimedLabel>& original)
+{
+    std::vector<size_t> remove;
+    for (size_t i = 1; i < chords.size(); ++i) {
+        const auto& held = chords[i - 1];
+        const auto& tail = chords[i];
+        if (!weakTail(held, tail) || (!remove.empty() && remove.back() == i - 1)) continue;
+        const double length = tail.end - tail.start;
+        const auto* mix = labelAt(original, tail.start + .5 * length);
+        const bool sustained = length <= 1.5 && held.end - held.start >= length && mix &&
+                               mix->label == held.label && mix->start <= tail.start - .15 &&
+                               mix->end >= tail.end - .16 * length &&
+                               mix->confidence >= tail.confidence + .45;
+        // Do not swallow a short contrasting chord between equal chords.
+        const bool returns = i + 1 < chords.size() && chords[i + 1].label == held.label;
+        const bool confirmed = mix && mix->label == tail.label && mix->confidence >= 1.;
+        if (!confirmed && !returns && (sustained || repeatedHold(chords, i))) remove.push_back(i);
+    }
+    // Decide from the untouched sequence so that one correction cannot
+    // supply evidence for another.
+    for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
+        chords[*it - 1].end = chords[*it].end;
+        chords.erase(chords.begin() + *it);
+    }
+    return static_cast<int>(remove.size());
 }
 
 int chordRoot(const std::string& label) { return rootPc(label); }

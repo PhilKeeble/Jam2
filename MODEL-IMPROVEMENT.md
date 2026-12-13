@@ -2077,3 +2077,54 @@ spot checks. The measurements justify the conservative context pass.
 They do not establish a universal accuracy ceiling. No new model
 weights, training, stem changes or live synchronization changes were
 part of this work.
+
+## Original mix and applied chords
+
+Find Chords reads the original WAV. The Chords row under Apply Selected
+uses full analysis, which starts with the bass and other stems. In the
+113.27 s Californication excerpt, a comparison of the three inputs
+(original, other alone, bass plus other) isolated the extra Dm around
+4.30 and 39.50 s to the combined stems. These labels were already in
+the full report before conversion. The original itself also contained
+two weak interruptions of F.
+
+On 28 locally labelled examples, using the original everywhere raised
+raw root and chord identity from 66.37% to 66.72% but lowered root
+accuracy from 82.40% to 81.81%. One electronic example dropped from
+49.1% to 27.4% on identity. Broad substitutions of stronger original
+predictions also lost accuracy in replay. Keep the stem pass and check
+the original for ambiguous changes using the same Jiang session.
+
+Recognition revision 4 checks short, uncertain endings against sustained
+original harmony and repeated phrases. Both paths can use repetition.
+Full analysis can also correct a conflicting major or minor triad when
+repeated original and stem evidence agree. This review follows section
+detection. The excerpt lost four spurious Dm changes, retained the Dm
+after C?G?F twice, and restored two later Dm readings after C?G.
+Beats, downbeats, drum hits, bass notes and selected sections were
+unchanged. The extra original pass took 1.76 s on this run.
+
+Full worker comparisons reused saved stems. Local vp-r6-history,
+vp-r6-after, vp-r6-finalres and vp-r6-riffbase contain the 10, 7, 7
+and 4 labelled cases matched to the corresponding earlier runs. These
+are regression checks on known material.
+
+| Duration-weighted chord metric | Earlier | Revised |
+| --- | ---: | ---: |
+| Root | 83.026% | 83.114% |
+| Root and identity | 67.426% | 67.514% |
+
+Chord-change F1 went from 77.931% to 78.028% with 934 matches and
+three fewer predictions. Identity improved on arrangement-3 and the
+16-bar blues example. The other 26 sequences were unchanged. The extra
+pass ran on 22 of 28 inputs and took 36.17 s total for 3375 s of audio.
+All 268 exported lanes matched the target grid. The one section timing
+difference against the historical comparison on boombap/R&B matched
+the previous final r6-slow run exactly. No section rules changed.
+
+Apply Found Chords uses the timestamped preview directly, independent
+of full-analysis chord selection. It replaces chord steps in matching
+sections on the exported source grid or uses the active grid for a
+standalone clip. Older saved conversions use their existing bar anchors.
+The optional project support test accepts JAM2_TASTE_SAVED_SONG and
+JAM2_TASTE_FOUND paths for a read-only JamJar and preview replay.

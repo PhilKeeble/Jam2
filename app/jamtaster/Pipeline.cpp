@@ -137,14 +137,6 @@ std::vector<NoteEvent> convert(const PitchAnalysis& analysis)
     std::vector<NoteEvent> result;for(const auto& note:analysis.notes)result.push_back({note.start,note.end,note.midi,note.velocity,note.confidence});return result;
 }
 
-std::vector<TimedLabel> convert(const ChordAnalysis& analysis)
-{
-    std::vector<TimedLabel> result;
-    for (const auto& chord : analysis.chords)
-        result.push_back({chord.start, chord.end, chord.label, chord.confidenceMargin, chord.alternative});
-    return result;
-}
-
 std::vector<DrumHit> convert(const std::vector<DrumEvent>& hits,const std::string& provenance)
 {
     std::vector<DrumHit> result;for(const auto& hit:hits)result.push_back({hit.time,hit.lane,91,hit.confidence,0,provenance});return result;
@@ -262,8 +254,18 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     started=Clock::now();const auto chordSource=mixMono(stems.at("other"),stems.at("bass"));const auto chordPath=sourceRoot/"chord-source.wav";writeWavPcm16(chordPath,chordSource);timings["chord_source_preparation_seconds"]=elapsed(started);checkpoint("chord_source_preparation",36);
     started=Clock::now();
     Matrix features;
-    result.analysis.chords = convert(Jiang::decode(
-        Jiang(options.modelsRoot / kChordModelFile, options.threads, &acceleration).predict(chordSource, &features)));
+    std::vector<TimedLabel> originalChords;
+    {
+        Jiang recognizer(options.modelsRoot / kChordModelFile, options.threads, &acceleration);
+        result.analysis.chords = chordLabels(Jiang::decode(recognizer.predict(chordSource, &features)));
+        // Demucs leaves the original mix intact. Reuse the loaded session
+        // only when a weak change could come from the isolated bass.
+        if (needsOriginalChordCheck(result.analysis.chords)) {
+            const auto checkStart = Clock::now();
+            originalChords = chordLabels(Jiang::decode(recognizer.predict(source)));
+            timings["original_chord_check_seconds"] = elapsed(checkStart);
+        }
+    }
     for (auto& chord : result.analysis.chords)
         chord.label = refineVoicing(features, chord.label, chord.start, chord.end);
     acceleration.release(Network::Jiang);
@@ -318,6 +320,8 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     analysis.structures = inferSongSections(analysis, duration, stems);
     applyReturnBoundaries(analysis, review.boundaries, duration);
     timings["structure_seconds"] = elapsed(started);
+    const int triads = reconcileRepeatedTriads(analysis.chords, originalChords);
+    const int passing = resolvePassingChords(analysis.chords, originalChords);
     checkpoint("structure", 87);
     started = Clock::now();
     analysis.drums = classifyCymbals(analysis.drums, analysis.beats, analysis.downbeats, analysis.structures);
@@ -334,6 +338,9 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     std::vector<std::pair<std::string,double>> realtimeFactors;for(const auto&[key,value]:timings)if(key.ends_with("_seconds")&&key!="audio_duration_seconds"&&duration>0)realtimeFactors.emplace_back(key.substr(0,key.size()-8)+"_realtime_factor",value/duration);for(const auto&[key,value]:realtimeFactors)timings[key]=value;
     auto report = analysisJson(result.analysis,result.sections,timings,options.input,sourceHash,source.sampleRate,source.frames(),source.channels,exported.quantization);
     result.inference = acceleration.diagnostics();
+    report["song_context"]["original_chords_checked"] = !originalChords.empty();
+    report["song_context"]["triad_changes"] = triads;
+    report["song_context"]["passing_chords_removed"] = passing;
     report["song_context"]["boundaries"] = jsonNumbers(review.boundaries);
     report["song_context"]["rhythm_changes"] = review.rhythmChanges;
     report["song_context"]["chord_changes"] = review.chordChanges;

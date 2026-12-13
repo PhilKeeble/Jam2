@@ -447,6 +447,7 @@ JamJarExport exportJamJar(const std::filesystem::path& stagingRoot,
             const double sourceSeconds=representativeRate>0?representativeInputFrames/static_cast<double>(representativeRate):0.0;
             const double outputSeconds=representativeRate>0?representativeOutputFrames/static_cast<double>(representativeRate):0.0;
             Json bankQuantization=Json::object();bankQuantization["role"]=choice.role;bankQuantization["drum_hits"]=drumDiagnostics;bankQuantization["chords"]=musicDiagnostics;
+            bankQuantization["source_beat_seconds"] = jsonNumbers(grid.source);
             bankQuantization["complete_beat_anchors"] = hasBeatAnchors(analysis, choice);
             bankQuantization["warp_anchor_count"] = timeStretch ? grid.anchors.size() : 0;
             bankQuantization["fixed_grid_seconds"]=fixedSeconds;bankQuantization["source_audio_seconds"]=sourceSeconds;bankQuantization["output_audio_seconds"]=outputSeconds;

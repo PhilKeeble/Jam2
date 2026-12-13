@@ -155,6 +155,19 @@ JamTasterDialog::JamTasterDialog(
     quickChords_->setMaximumHeight(150);
     quickChords_->hide();
     layout->addWidget(quickChords_);
+    applyFoundButton_ = new QPushButton(QStringLiteral("Apply Found Chords"), content);
+    applyFoundButton_->setToolTip(QStringLiteral(
+        "Replace only the chords in matching analysed sections, or start at beat one "
+        "of the active section using its current timing and length."));
+    layout->addWidget(applyFoundButton_, 0, Qt::AlignRight);
+    applyFoundButton_->hide();
+    connect(applyFoundButton_, &QPushButton::clicked, this, [this] {
+        if (service_.taskActive() || !callbacks_.applyFound || foundChords_.events.isEmpty() ||
+            foundChords_.sourceHash != sourceHash_) return;
+        foundChords_.convertedSong = convertedSong_;
+        // Applying remaining results should not undo the preview choice.
+        if (callbacks_.applyFound(foundChords_)) applyChordsCheck_->setChecked(false);
+    });
 
     auto* progressPanel = new QWidget(content);
     progressPanel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
@@ -498,6 +511,10 @@ bool JamTasterDialog::isCompleteConvertedSong(const QString& convertedSong)
 void JamTasterDialog::showQuickChords(const QJsonObject& result)
 {
     quickChords_->clear();
+    foundChords_ = {};
+    applyFoundButton_->hide();
+    jam2::gui::FoundChords parsed;
+    parsed.sourceHash = sourceHash_;
     if (sourceHash_.isEmpty() || result.value(QStringLiteral("source_sha256")).toString() != sourceHash_ ||
         result.value(QStringLiteral("format")).toString() != QStringLiteral("jamtaster-quick-chords-v4") ||
         !result.value(QStringLiteral("chords")).isArray()) {
@@ -521,12 +538,15 @@ void JamTasterDialog::showQuickChords(const QJsonObject& result)
         name.replace(QStringLiteral(":maj6"), QStringLiteral("6"));
         name.replace(QStringLiteral(":hdim7"), QStringLiteral("m7b5"));
         name.remove(':');
+        parsed.events.push_back({start, end, name});
         lines.append(QStringLiteral("%1 – %2    %3")
             .arg(start, 0, 'f', 2).arg(end, 0, 'f', 2).arg(name));
     }
     if (lines.size() == 1) lines.append(QStringLiteral("No chords detected"));
     quickChords_->setPlainText(lines.join('\n'));
     quickChords_->show();
+    foundChords_ = std::move(parsed);
+    applyFoundButton_->setVisible(!foundChords_.events.isEmpty() && bool(callbacks_.applyFound));
 }
 
 void JamTasterDialog::refreshSavedResults()
@@ -621,6 +641,7 @@ void JamTasterDialog::refreshResultsUi()
     analyzeButton_->setEnabled(canAnalyze);
     bpmButton_->setEnabled(canAnalyze);
     quickChordsButton_->setEnabled(canAnalyze);
+    applyFoundButton_->setEnabled(!running);
     stemsButton_->setEnabled(canAnalyze);
 
     const bool hasTempo = tempoResult_.value(QStringLiteral("bpm")).toDouble() > 0 &&
@@ -654,7 +675,7 @@ void JamTasterDialog::refreshResultsUi()
     tempoValue_->setText(tempoSummary);
     tempoValue_->setToolTip(tempoDetails.join('\n'));
     stemsValue_->setText(hasStems ? QStringLiteral("4 stems available") : QStringLiteral("Not analysed"));
-    chordsValue_->setText(chordCount > 0 ? QStringLiteral("%1 regions").arg(chordCount) : QStringLiteral("Not analysed"));
+    chordsValue_->setText(chordCount > 0 ? QStringLiteral("%1 regions (full analysis)").arg(chordCount) : QStringLiteral("Not analysed"));
     drumsValue_->setText(drumCount > 0 ? QStringLiteral("%1 events").arg(drumCount) : QStringLiteral("Not analysed"));
     bassValue_->setText(bassCount > 0 ? QStringLiteral("%1 notes").arg(bassCount) : QStringLiteral("Not analysed"));
     sectionsValue_->setText(sectionCount > 0 ? QStringLiteral("%1 sections").arg(sectionCount) : QStringLiteral("Not analysed"));

@@ -1563,6 +1563,8 @@ endif()
 
 add_executable(jam2_jamtaster_project_support_tests EXCLUDE_FROM_ALL
     unit/gui/JamTasterProjectSupportTests.cpp
+    "${CMAKE_SOURCE_DIR}/app/gui/BeatGridModel.cpp"
+    "${CMAKE_SOURCE_DIR}/app/gui/GenerationRecipe.cpp"
     "${CMAKE_SOURCE_DIR}/app/gui/JamTasterProjectSupport.cpp")
 jam2_configure_test_target(jam2_jamtaster_project_support_tests)
 target_include_directories(jam2_jamtaster_project_support_tests PRIVATE

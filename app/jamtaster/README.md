@@ -63,8 +63,15 @@ are `detect_bpm`, `detect_chords`, `split_stems`, `analyze_all` and `convert_son
 
 Find Chords uses Jiang on the original WAV. It caches timestamped
 predictions and margins separately in `quick-chords.json` under the source
-hash. The preview skips stem separation and leaves the tempo, grid and
-converted song untouched. For recordings up to 30 seconds it defaults to
+hash. The preview skips stem separation. Apply Found Chords copies the
+displayed labels onto existing chord subdivisions, matching the saved
+conversion by source hash and section IDs. In a jam with no matching
+sections it places the preview from the start of the active section,
+limited to its length. The button leaves timing and other lanes intact
+and clears the full-analysis Chords selection. Apply Selected still uses
+the converted result when that box is selected.
+
+For recordings up to 30 seconds Find Chords defaults to
 CPU inference to avoid GPU startup overhead. Explicit options take priority.
 The JSON keeps the model label alongside the suggested voicing.
 
@@ -131,10 +138,23 @@ request runs the original rhythm analysis without transcription.
 
 The chord pass compares pitch, bass and percussion across windows of
 up to nine beats. It needs two other occurrences and local evidence to
-change a weak chord. A different root is protected. Quick Chords skips
-this pass. See the full report's `song_context` for proposed boundaries,
-revised rhythm spans and chord edit counts. Proposed boundaries can be
-merged with existing sections or rejected by the spacing checks.
+change a weak chord while preserving its root. Quick Chords skips this
+instrument comparison.
+
+Both paths check for weak changes at the end of a chord in a repeated
+phrase. Full analysis starts with the bass and other stems. A weak ending
+or a repeated progression with conflicting chord qualities triggers a
+second Jiang prediction on the intact WAV, using the same session. A
+strong hold in that mix can overrule a short split. A major/minor change
+needs agreement across three or more repetitions in the original and
+at least two corroborating stem readings. These edits run after section
+selection and do not feed the rhythm or structure detectors.
+
+The report's `song_context` includes `original_chords_checked`,
+`passing_chords_removed` and `triad_changes` alongside the rhythm and
+section diagnostics. The optional `original_chord_check_seconds` is part
+of `chord_seconds`. Export saves `source_beat_seconds` per section so
+Find Chords can reuse the original audio mapping.
 
 The tempo tooltip distinguishes the project grid from sustained changes in
 the source recording. A recurring five- or seven-pulse accent pattern can

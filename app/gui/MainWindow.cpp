@@ -8298,6 +8298,26 @@ void MainWindow::showJamTasterDialog(int laneIndex)
                        const QString& sourceHash) {
                     createJamTasterSong(song, sourcePath, sourceHash);
                 },
+                [this](const jam2::gui::FoundChords& found) {
+                    if (sharedRecordingProtected()) return false;
+                    const int bank = looperProject_.activeBankIndex();
+                    const auto timing = looperProject_.resolvedTiming(bank);
+                    const auto& map = looperProject_.banks().at(bank).meterMap;
+                    QVector<double> boundaries;
+                    for (int i = 0; i <= chordModel_.section(bank).beats; ++i)
+                        boundaries.append(map ? map->frameAtBeat(i, 48000) / 48000. :
+                            i * 60. / (timing.bpm * timing.tempoPulseUnits));
+                    QString error;
+                    if (!jam2::gui::applyFoundChords(chordModel_, found, bank, boundaries, error)) {
+                        QMessageBox::warning(this, QStringLiteral("JamTaster"), error);
+                        return false;
+                    }
+                    jamStorage_.markArtifactCreated();
+                    refreshSongViews();
+                    sendSongSnapshot(std::nullopt, SongSyncScope::IdeaChords);
+                    appendLog(QStringLiteral("Find Chords result applied to the chord grid"));
+                    return true;
+                },
             },
             this);
     } else if (!jamTaster_->taskActive()) {

@@ -183,6 +183,10 @@ int main(int argc, char** argv)
                     (manifest.get("models").get("explore_this").stringValue() == "final0") &&
                 tempo.get("explore_error").stringValue().empty(),
             "full pipeline publishes matching rhythm diagnostics and invalidates previous tempo caches");
+        require(analysisReport.get("quantization").get("A").get("source_beat_seconds").items().size() ==
+                static_cast<size_t>(result.sections.front().beats+1) &&
+                analysisReport.get("song_context").get("passing_chords_removed").integerValue(-1)>=0,
+            "original preview can use the actual export grid and see chord corrections");
         require(manifest.get("models").get("chord").stringValue()=="jiang" &&
                 analysisReport.get("configuration").get("settings").get("chord_model").stringValue()=="jiang",
             "full analysis uses Jiang and keys the cache to its chord recognizer");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "JamTasterProjectSupport.hpp"
+
 #include <QDialog>
 #include <QJsonObject>
 #include <QString>
@@ -27,6 +29,7 @@ public:
             applyQuick;
         std::function<void(const QString&, const QJsonObject&)> applyConverted;
         std::function<void(const QString&, const QString&, const QString&)> createSong;
+        std::function<bool(const jam2::gui::FoundChords&)> applyFound;
     };
 
     JamTasterDialog(
@@ -99,6 +102,8 @@ private:
     QPushButton* analyzeButton_ = nullptr;
     QPushButton* bpmButton_ = nullptr;
     QPushButton* quickChordsButton_ = nullptr;
+    jam2::gui::FoundChords foundChords_;
+    QPushButton* applyFoundButton_ = nullptr;
     QPlainTextEdit* quickChords_ = nullptr;
     QPushButton* stemsButton_ = nullptr;
     QPushButton* applySelectedButton_ = nullptr;
