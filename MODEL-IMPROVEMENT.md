@@ -53,29 +53,29 @@ Update the evidence log after each experiment, including rejected changes.
 - [x] Improve offline BPM using multi-beat timing, robust estimation and
   local variation. Keep BPM-only and full analysis consistent. Invalidate
   stale caches. Measure half/double-time errors separately.
-- [ ] Reconstruct beats/downbeats using activations and supporting onsets
+- [x] Reconstruct beats/downbeats using activations and supporting onsets
   while preserving expressive timing, breaks and pickups. Evaluate pulse,
   grouping, bar phase, compound and changing meters together. Test alternate
   stem inputs only where the measured benefits justify the time.
-- [ ] Fix harmonic label interpretation, preserve candidate strength and
+- [x] Fix harmonic label interpretation, preserve candidate strength and
   legitimate short or anticipated changes. Compare before/after context,
   including bass, inversions, key changes and repeated passages. Evaluate
   extensions and voicings independently of the project vocabulary.
-- [ ] Add a quick chord-only workflow through the real worker and GUI.
+- [x] Add a quick chord-only workflow through the real worker and GUI.
   Measure latency and chords for short guitar, arpeggios, silence, unmetered
   input and an incomplete last bar. Test cancellation and reuse without
   overwriting full analysis or changing a running session.
-- [ ] Improve bass note continuity, overlaps, walking lines and inversions.
+- [x] Improve bass note continuity, overlaps, walking lines and inversions.
   Evaluate ADTOF hits, quiet notes, dynamic range, tom/cymbal errors and
   fills before and after pattern repair. Keep genuine variations.
-- [ ] Make section splitting conservative. Keep short clips together. Prefer
+- [x] Make section splitting conservative. Keep short clips together. Prefer
   sustained changes of groove, harmony, instrumentation or vocal activity
   across phrases. Reject isolated fills, chord cycles and brief dropouts.
   Use repetition to corroborate boundaries and revisit uncertain decisions.
   Aim for intro, verse, bridge, chorus and outro scale. Avoid forced splits
   except for genuine format limits. Check false cuts, tiny sections, repeated
   returns and missed transitions rather than rewarding high section counts.
-- [ ] Check end-to-end conversion, grid mapping, bank timing, pickups, tails,
+- [x] Check end-to-end conversion, grid mapping, bank timing, pickups, tails,
   stretch anchors, section continuity and arrangement. Reproduce the 6/8
   export failure. Audit what Jam2 can represent before extending it. Add
   only demonstrated gaps, with backwards compatibility and sync protection.
@@ -398,3 +398,68 @@ averaged before the original HMM with the extended dictionary.
   requested meter, BPM and stretch. A stale mono report no longer masks
   stereo inference in the pipeline test. BPM-only results keep measured
   values independent of manual overrides.
+
+### Voicings, repeats and very short previews
+
+* Rejected a three-pass ChordMini vote with the original features and
+  transpositions up and down two semitones. In the `shift01` trials strict
+  agreement rose from 65.40 to 66.20% on nine stem mixes, fell from 51.35
+  to 45.13% on six guitars and fell from 35.97 to 22.79% on two full songs.
+* Instead reuse sustained pitch peaks between C2 and B5. Look for ninths
+  and sharp ninths over a dominant seventh, or a strong fifth without a
+  third. The latter needs 1.5 s of evidence. Shorter windows misread a
+  one-second E major as E5. Rechecked E major at 1, 2, 3, 5 and 8 seconds.
+  Keep the original model label alongside the preview label in the JSON.
+* A weak triad can inherit a seventh from two independent occurrences
+  in similar surroundings within 64 pulses. Respect confident disagreement.
+  Strict agreement on the nine development mixes reached 66.45% with
+  voicing alone and 66.85% with repeats in `dev-phrase01`. The waltz
+  recovered to 61% from 58% but remains below the starting 80%.
+  Count harmonic identity separately when a performance omits the root or
+  fifth. Do not credit this as strict agreement.
+* On the irregular 3.23 s arpeggio the preview initially found nothing.
+  Reflect available features into padding for short single-window input.
+  A minor now covers 0.19–3.16 s and 0.28–6.41 s when played twice.
+  Silence, a single sine and a white-noise probe produced no chords.
+  Worker and dialog tests exercise cancellation, invalid intervals, source
+  identity and reuse. Preview format v3, analysis v7 and tempo v6.
+
+### Macro sections, bar phase and quiet snares
+
+* Require at least eight bars and twelve seconds between musical cuts.
+  To favour the actual change, compare instrument entries and exits with
+  sustained contrast on either side. Rewarding any two stems reduced Come
+  Together from four of five matched cuts to three of six. Requiring a
+  12 dB edge in bass or drums for the bonus restored four of five in
+  `real-phrase02`. Blessed Be reached four of five against seven markers in
+  `blessed-08`. These markers describe the score, not a mandatory cut list.
+* Remove a handful of midpoint bar detections only in a continuous four-beat
+  pattern with stable phase and timing. Come Together downbeat F1 rose
+  from 96.70 to 99.44%. The dialog distinguishes the destination grid and
+  measured source regions. Hover over the tempo for local times and pulses.
+* Fast bebop exposed a regression from 160 to 144 snare matches out of
+  413. Reconsider quiet detected attacks in active passages with recurring
+  positions, rejecting close duplicates. `bebop-07` recovered 19 true hits
+  for 163 matches in 263 predictions. F1 remains low at 48.2%. Speed metal,
+  punk and Latin jazz held at 96.2, 85.3 and 80.3%. Grouped drum F1 on
+  the four Groove clips ended at 86.63% in `instr-04`.
+* Frozen after the ten targeted Release checks passed, including the
+  native pipeline, worker and GUI boundaries and both exactly-four-peer
+  checks. No tuning against the following validation cases.
+
+### Independent Guitar Pro reference checks
+
+* Used the purchased masters and scores locally. Expanded repeats, alternate
+  endings, dotted notes and tuplets. Checked note pitches against recording
+  chroma and onset strength in eight time ranges using a 1,024-sample Hann
+  window and 220-sample hop. No JamTaster outputs were used for alignment.
+  These references measure timing and marked boundaries only.
+* Electric Cross has 175 expanded measures with 173 audible bar starts
+  before the recording ends at 323.082 s. Start at +0.634 s. Tempo moves
+  from 125 to 130 at bar 12. Include 5/4, 2/4, 9/8 and 7/8. Count quarters
+  from each bar start including a partial final quarter on odd eighth bars.
+  All eleven whole-second markers agreed after truncation. Pulse F1
+  depends on this counting convention.
+* Playing God uses the first 104 bars at 137 BPM from +0.065 s. Reverie
+  uses the first 120 bars at 150 from +0.1155 s. Exclude unverified tails,
+  including a roughly 0.8 s late disagreement on Reverie.

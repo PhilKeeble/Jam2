@@ -202,6 +202,8 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads, &acceleration);
     Matrix features;
     result.analysis.chords = convert(chordModel.analyze(chordSource, &features));
+    for (auto& chord : result.analysis.chords)
+        chord.label = refineVoicing(features, chord.label, chord.start, chord.end);
     acceleration.release(Network::Chord);
     result.analysis.chordEvidence = analyzeChromaChords(features, result.analysis.beats, duration).second;
     features = {};

@@ -42,7 +42,8 @@ int main(int argc, char** argv)
     const QString sourceRoot = QDir(projectRoot).absoluteFilePath(
         QStringLiteral("analysis/sources/%1").arg(syntheticHash));
 
-    if (action == QStringLiteral("sleep")) {
+    if (action == QStringLiteral("sleep") || (action == QStringLiteral("detect_chords") &&
+        QFileInfo(request.value("input_path").toString()).fileName() == "long-preview.wav")) {
         emitEvent({
             {QStringLiteral("protocol"), 1},
             {QStringLiteral("type"), QStringLiteral("progress")},
@@ -91,7 +92,7 @@ int main(int argc, char** argv)
             return 6;
         }
     } else if (action == QStringLiteral("detect_chords")) {
-        result.insert(QStringLiteral("format"), QStringLiteral("jamtaster-quick-chords-v2"));
+        result.insert(QStringLiteral("format"), QStringLiteral("jamtaster-quick-chords-v3"));
         result.insert(QStringLiteral("source_sha256"), syntheticHash);
         result.insert(QStringLiteral("chords"), QJsonArray{QJsonObject{
             {"start", 0.25}, {"end", 1.5}, {"label", "A:min7"}}});

@@ -57,6 +57,12 @@ public:
 
     [[nodiscard]] bool isObject() const noexcept { return std::holds_alternative<Object>(value_); }
     [[nodiscard]] bool isArray() const noexcept { return std::holds_alternative<Array>(value_); }
+    [[nodiscard]] const Array& items() const
+    {
+        static const Array empty;
+        const auto* values = std::get_if<Array>(&value_);
+        return values ? *values : empty;
+    }
     [[nodiscard]] bool isString() const noexcept { return std::holds_alternative<std::string>(value_); }
 
     [[nodiscard]] bool contains(const std::string& key) const

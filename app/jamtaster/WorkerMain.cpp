@@ -1,6 +1,7 @@
 #include "BeatThis.hpp"
 #include "ChordMini.hpp"
 #include "DemucsAdapter.hpp"
+#include "Dsp.hpp"
 #include "Export.hpp"
 #include "FileSystem.hpp"
 #include "Hash.hpp"
@@ -252,14 +253,26 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     const auto started = Clock::now();
     const auto hash = sha256File(input);
     const auto path = sourceRoot(projectRoot, hash) / "quick-chords.json";
-    constexpr auto format = "jamtaster-quick-chords-v2";
+    constexpr auto format = "jamtaster-quick-chords-v3";
     const bool force = request.get("force").boolValue(request.get("options").get("force").boolValue());
     if (!force && std::filesystem::is_regular_file(filesystemIoPath(path))) {
         Json saved;
         try { saved = readJson(path); }
         catch (const std::runtime_error&) { /* Recompute a damaged cache. */ }
-        if (saved.get("format").stringValue() == format && saved.get("source_sha256").stringValue() == hash &&
-            saved.get("chords").isArray()) {
+        double previousEnd = 0;
+        const auto& entries = saved.get("chords");
+        bool valid = entries.isArray();
+        for (const auto& chord : entries.items()) {
+            const double start = chord.get("start").numberValue(-1);
+            const double end = chord.get("end").numberValue(-1);
+            if (start < previousEnd || end <= start || chord.get("label").stringValue().empty()) {
+                valid = false;
+                break;
+            }
+            previousEnd = end;
+        }
+        if (valid && saved.get("format").stringValue() == format &&
+            saved.get("source_sha256").stringValue() == hash) {
             emitProgress(100, "chords", "Using saved guitar chords");
             return saved;
         }
@@ -279,14 +292,17 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
         request.get("threads").integerValue() <= 0) threads = std::min(4, threads);
     Acceleration acceleration(models, Workload::Chords, 0, options);
     ChordMini analyzer(model, threads, &acceleration);
-    const auto analysis = analyzer.analyze(audio);
+    Matrix features;
+    const auto analysis = analyzer.analyze(audio, &features);
+    const auto voicingStart = Clock::now();
     Json chords = Json::array();
     for (const auto& chord : analysis.chords) {
         if (chord.label == "N" || chord.label == "X" || chord.end <= chord.start) continue;
         Json item = Json::object();
         item["start"] = chord.start;
         item["end"] = chord.end;
-        item["label"] = chord.label;
+        item["label"] = refineVoicing(features, chord.label, chord.start, chord.end);
+        item["model_label"] = chord.label;
         item["margin"] = chord.confidenceMargin;
         item["alternative"] = chord.alternative;
         chords.push(item);
@@ -300,7 +316,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     result["inference"] = acceleration.diagnostics();
     result["preprocessing_seconds"] = analysis.preprocessingSeconds;
     result["inference_seconds"] = analysis.inferenceSeconds;
-    result["postprocessing_seconds"] = analysis.postprocessingSeconds;
+    result["postprocessing_seconds"] = analysis.postprocessingSeconds + elapsed(voicingStart);
     result["elapsed_seconds"] = elapsed(started);
     writeText(path, result.dump(2));
     updateIndex(projectRoot, hash, input, {{"quick_chords", path}});

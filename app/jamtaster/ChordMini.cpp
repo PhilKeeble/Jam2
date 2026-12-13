@@ -120,9 +120,17 @@ ChordAnalysis ChordMini::analyze(const AudioBuffer& audio, Matrix* features)
                     (cqt.at(start + frame, feature) + logGain - kMean) / (kStd + 1.0e-8F);
             }
         }
-        // Padding is applied before normalization in ChordMini, so its zeros
-        // become this non-zero normalized value at the model boundary.
+        // With a partially empty model window a sustained arpeggio can
+        // disappear into the padding. Reflect the observed
+        // features for context only. Keep every prediction inside the
+        // original clip and leave ordinary overlapping windows unchanged.
         for (std::size_t frame = valid; frame < kSequence; ++frame) {
+            if (start == 0 && valid >= 6) {
+                const auto period = 2 * (valid-1);
+                const auto reflected = std::min(frame % period, period - frame % period);
+                std::copy_n(input.begin()+reflected*kFeatures, kFeatures, input.begin()+frame*kFeatures);
+                continue;
+            }
             for (std::size_t feature = 0; feature < kFeatures; ++feature) {
                 input[frame * kFeatures + feature] = -kMean / (kStd + 1.0e-8F);
             }

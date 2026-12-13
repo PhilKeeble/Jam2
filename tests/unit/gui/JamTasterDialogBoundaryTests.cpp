@@ -190,6 +190,9 @@ QString writeFullAnalysis(
     writeJson(QDir(root).absoluteFilePath(QStringLiteral("tempo.json")), {
         {QStringLiteral("bpm"), 123.456},
         {QStringLiteral("beats_per_bar"), 7},
+        {QStringLiteral("pulse_regions"), QJsonArray{
+            QJsonObject{{"start", 0}, {"bpm", 123.456}, {"pulses", 7}},
+            QJsonObject{{"start", 30.25}, {"bpm", 90}, {"pulses", 3}}}},
     });
     writeJson(QDir(root).absoluteFilePath(QStringLiteral("stems.json")), {
         {QStringLiteral("stems"), QJsonArray{1, 2, 3, 4}},
@@ -270,7 +273,9 @@ void verifyFullResultRows(JamTasterDialog& dialog)
             drums->isEnabled() && bass->isEnabled() && sections->isEnabled(),
         "complete analysis enables every selectable result");
     require(valueLabel(*tempo)->text().contains(QStringLiteral("123.46")) &&
-            valueLabel(*tempo)->text().contains(QStringLiteral("7/4")) &&
+            valueLabel(*tempo)->text().contains(QStringLiteral("7/4 grid")) &&
+            valueLabel(*tempo)->text().contains(QStringLiteral("2 source regions")) &&
+            valueLabel(*tempo)->toolTip().contains(QStringLiteral("30.25 s   90.00 BPM   3 pulses per bar")) &&
             valueLabel(*stems)->text() == QStringLiteral("4 stems available") &&
             valueLabel(*chords)->text() == QStringLiteral("2 regions") &&
             valueLabel(*drums)->text() == QStringLiteral("3 events") &&
@@ -331,6 +336,9 @@ void testSavedResultsAndSelections(const BundleFixture& fixture)
 
     const QString malformedHash = QStringLiteral("malformed-hash");
     const QString malformedRoot = sourceRoot(fixture, malformedHash);
+    writeJson(QDir(malformedRoot).filePath("quick-chords.json"), {
+        {"format", "jamtaster-quick-chords-v3"}, {"source_sha256", malformedHash},
+        {"chords", QJsonArray{QJsonObject{{"start", 2.}, {"end", 1.}, {"label", "E"}}}}});
     writeFile(QDir(malformedRoot).absoluteFilePath(QStringLiteral("tempo.json")), "[]");
     writeFile(QDir(malformedRoot).absoluteFilePath(QStringLiteral("stems.json")), "not-json");
     QFile oversized(QDir(malformedRoot).absoluteFilePath(QStringLiteral("analysis.json")));
@@ -340,6 +348,7 @@ void testSavedResultsAndSelections(const BundleFixture& fixture)
     dialog.setSourceContext(fixture.project, fixture.sourceTwo, malformedHash,
         QStringLiteral("Malformed"));
     require(source->text() == fixture.sourceTwo && !checks.front()->isEnabled() &&
+            dialog.findChild<QPlainTextEdit*>("JamTasterQuickChords")->isHidden() &&
             !checks.back()->isEnabled() && !apply->isEnabled() && !create->isEnabled(),
         "missing, invalid, nonobject, and oversized saved JSON are safely ignored");
 
@@ -665,6 +674,23 @@ void testBusyCancellationAndFailure(const BundleFixture& fixture)
             service.taskStatusText() == QStringLiteral("JamTaster task cancelled"),
         "confirmed cancellation clears dialog and service task state");
     cancel->click();
+
+    const auto slow = QDir(fixture.project).filePath("long-preview.wav");
+    require(QFile::copy(fixture.sourceOne, slow), "long preview fixture is readable");
+    dialog.setSourceContext(fixture.project, slow, {}, "Preview");
+    auto* quick = findTextWidget<QPushButton>(dialog, "Find Chords");
+    quick->click();
+    waitUntil([&] { return service.taskActive() && service.isBusy() && cancel->isEnabled(); },
+        "quick preview starts a cancellable job");
+    confirmation = {};
+    answerNextMessage(QMessageBox::Yes, confirmation);
+    cancel->click();
+    waitUntil([&] { return !service.taskActive() && !service.isBusy(); }, "preview stops");
+    require(confirmation.seen && quick->isEnabled() && state.quickCalls == 0 &&
+            state.convertedCalls == 0 && state.createCalls == 0 &&
+            dialog.findChild<QPlainTextEdit*>("JamTasterQuickChords")->isHidden(),
+        "cancelling a chord preview leaves no cached display or change to the jam");
+    dialog.setSourceContext(fixture.project, fixture.sourceOne, {}, "Busy");
 
     QString failureText;
     QTimer modalCloser;

@@ -319,6 +319,19 @@ void testOfflinePulseTiming()
     trackPulse({}, extra, interpreted);
     require(interpreted.beats.size() == 25 && interpreted.beats[11] > 5.8,
         "missing main pulse prevents deletion of an ambiguous subdivision");
+    BeatAnalysis halves;
+    for (int i = 0; i <= 96; ++i) {
+        halves.beats.push_back(i*.5f);
+        if (i%4 == 0 || i == 42 || i == 46) halves.downbeats.push_back(i*.5f);
+    }
+    trackPulse({}, halves, interpreted);
+    require(interpreted.downbeats.size() == 25 && interpreted.downbeats[11] == 22.,
+        "mid-bar accents inside uninterrupted four-beat bars do not restart the grid");
+    halves.downbeats.erase(halves.downbeats.begin()+12);
+    halves.downbeats.insert(halves.downbeats.begin()+12,21.5f);
+    trackPulse({}, halves, interpreted);
+    require(interpreted.downbeats.size() == halves.downbeats.size(),
+        "a genuine change in phase prevents suppressing half bars");
     BeatAnalysis transition;
     for (int i = 0; i <= 16; ++i) {
         transition.beats.push_back(i*.5f);
@@ -416,6 +429,29 @@ void testPostprocessBoundaries()
     evidence.profile[4] = 0.8;
     evidence.profile[7] = 0.7;
     evidence.candidates = {{"C", 0.9}, {"Am", 0.4}, {"G", 0.2}};
+    Matrix spectrum{16,144,std::vector<float>(16*144,-13.8f)};
+    const auto tone = [&](int bin, float amplitude, int frames = 16) {
+        for (int i = 0; i < frames; ++i) spectrum.at(i,bin) = std::log(amplitude);
+    };
+    tone(24,.6f);
+    tone(38,1.f);
+    require(refineVoicing(spectrum,"C",0,1.5) == "C5" &&
+            refineVoicing(spectrum,"C",0,1) == "C",
+        "a sustained fifth with no third can be a power chord");
+    tone(32,.4f);
+    tone(44,.7f);
+    tone(38,.05f);
+    tone(52,.45f,4);
+    require(refineVoicing(spectrum,"C:7",0,1) == "C:7" &&
+            refineVoicing(spectrum,"C",0,1) == "C",
+        "a passing ninth or an audible third prevents a speculative voicing change");
+    tone(52,.45f);
+    require(refineVoicing(spectrum,"C:7",0,1) == "C9",
+        "a stable ninth above a dominant seventh extends its quality");
+    tone(52,.01f);
+    tone(54,.7f);
+    require(refineVoicing(spectrum,"C:7",0,1) == "C7#9",
+        "an altered ninth is distinct from a natural ninth");
     const auto contextual = contextualizeChords(
         {{0.0, 0.5, "C", 0.9}, {0.5, 1.0, "G", 0.4},
          {1.0, 1.5, "C", 0.9}},
@@ -430,6 +466,19 @@ void testPostprocessBoundaries()
         {evidence}, {}, {0,.5,1,1.5}, 2);
     require(weak.size() == 1 && weak.front().label == "C",
         "chroma and surrounding harmony can support the runner-up in a close decision");
+    std::vector<TimedLabel> repeats{
+        {0,1,"G7",2},{1,2,"Cmaj7",2},{2,3,"G7",2},{3,4,"C",.4},
+        {4,5,"G7",2},{5,6,"Cmaj7",2}};
+    const std::vector<double> timestamps{0,.5,1,1.5,2,2.5,3,3.5,4,4.5,5,5.5,6};
+    require(contextualizeChords(repeats, {}, {}, timestamps, 6)[3].label == "Cmaj7",
+        "two independent G7 resolutions support a weak middle major seventh");
+    repeats.back().label = "C7";
+    require(contextualizeChords(repeats, {}, {}, timestamps, 6)[3].label == "C",
+        "differing seventh qualities cannot promote a weak triad");
+    repeats.back().label = "Cmaj7";
+    repeats[3].confidence = 2;
+    require(contextualizeChords(repeats, {}, {}, timestamps, 6)[3].label == "C",
+        "a deliberate variation survives repeated resolutions");
 
     const std::vector<double> beats{
         0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0};
@@ -451,6 +500,18 @@ void testPostprocessBoundaries()
     require(repaired.size() == 3 &&
             repaired.back().provenance == "repaired_repetition",
         "repetition repair adds supported snare candidates but not unrelated lanes");
+    std::vector<double> fastBeats;
+    for (int i = 0; i <= 16; ++i) fastBeats.push_back(.25*i);
+    std::vector<DrumHit> busy;
+    for (double t : {.5,.75,1.,1.25,1.75,2.25})
+        busy.push_back({t,"Snare",90,.8,.9,"detected"});
+    const std::vector<DrumHit> ghost{{1.5,"Snare",38,.10,.12,"candidate"}};
+    const auto ghosts = repairDrums(busy,ghost,fastBeats,240.,4,4);
+    require(ghosts.size() == 7 && ghosts[4].provenance == "repaired_ghost" && ghosts[4].time == 1.5,
+        "weak repeated snare at the original attack time in a fast active phrase");
+    busy.pop_back();
+    require(repairDrums(busy,ghost,fastBeats,240.,4,4).size() == busy.size(),
+        "isolated weak evidence cannot fill a sparse snare pattern");
 
     const auto rimmed = repairDrums({
         {0.0, "Kick", 80, 1.0, 1.0, "detected"},
@@ -790,6 +851,12 @@ void testSectionSplittingRequiresLongRecording()
         "long recording section split must follow measured musical change");
     require(inferSongSections(longAnalysis, longBars * barSeconds, stems, 8, 1).size() == 1,
         "a single requested section has no internal cuts");
+    auto energyOnly = stems;
+    for (auto& [name, stem] : energyOnly)
+        for (int i = 0; i < static_cast<int>(stem.frames()); ++i)
+            if (i/2000 >= 16 && i/2000 < 24) stem.samples[i] *= .05f;
+    require(inferSongSections(analysisWithChange(longBars,longBars), longBars*barSeconds, energyOnly).size() == 1,
+        "even simultaneous level changes require independent musical contrast");
 
     const auto withPattern = [&](auto pattern) {
         auto song = analysisWithChange(48, 48);
@@ -810,6 +877,21 @@ void testSectionSplittingRequiresLongRecording()
     require(reprise.size() == 3 && reprise[0].end == 16 * barSeconds &&
         reprise[1].end == 24 * barSeconds && reprise[2].end == 48 * barSeconds + .25,
         "a sustained contrasting passage and return preserve the full annotated tail");
+    auto fast = analysisWithChange(48,16);
+    for (auto& t : fast.beats) t *= .5;
+    for (auto& t : fast.downbeats) t *= .5;
+    for (auto& chord : fast.chords) {
+        if (chord.start >= 24*barSeconds) chord.label = "Am";
+        chord.start *= .5;
+        chord.end *= .5;
+    }
+    for (auto& hit : fast.drums) {
+        if (hit.time >= 24*barSeconds) hit.lane = "HiHat";
+        hit.time *= .5;
+    }
+    fast.bass.clear();
+    require(inferSongSections(fast,48.,{}).size() <= 2,
+        "fast eight-bar break cannot create a tiny internal bank");
 }
 
 #if JAMTASTER_NATIVE_HAS_DEMUCS

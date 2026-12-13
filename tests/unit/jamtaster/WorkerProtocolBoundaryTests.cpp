@@ -280,7 +280,7 @@ int main(int argc, char** argv)
         quick.insert(QStringLiteral("options"), QJsonObject{});
         const auto quickRun = runWorker(worker, writeRequest(root, "quick", quick), root);
         const auto quickResult = finalEvent(quickRun, "result").value("result").toObject();
-        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v2" &&
+        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v3" &&
             quickResult.value("source_sha256") == sourceHash && quickResult.value("chords").isArray() &&
             quickResult.value("device") == "cpu" && quickResult.value("inference_seconds").toDouble() > 0 &&
             !QDir(stemsRoot).exists() &&
@@ -290,6 +290,13 @@ int main(int argc, char** argv)
         require(cachedQuick.exitCode == 0 && !hasProgress(cachedQuick, "chords", 5) &&
             finalEvent(cachedQuick, "result").value("result").toObject() == quickResult,
             "quick chord cache preserves the timestamps without repeating inference");
+        auto corrupt = quickResult;
+        corrupt["chords"] = QJsonArray{QJsonObject{{"label","C"},{"start",2.},{"end",1.}}};
+        writeRequest(sourceRoot, "quick-chords", corrupt);
+        const auto recovered = runWorker(worker, writeRequest(root, "repair-quick", quick), root);
+        require(recovered.exitCode == 0 && hasProgress(recovered, "chords", 5) &&
+            finalEvent(recovered, "result")["result"].toObject()["chords"] == quickResult["chords"],
+            "invalid cached chord times force a fresh preview");
         const auto silentPath = QDir(root).filePath("silent.wav");
         jamtaster::native::writeWavPcm16(silentPath.toStdWString(),
             jamtaster::native::AudioBuffer{22050, 1, std::vector<float>(22050)});
@@ -298,6 +305,34 @@ int main(int argc, char** argv)
         require(silent.exitCode == 0 && hasProgress(silent, "chords", 5) &&
             finalEvent(silent, "result").value("result").toObject()["chords"].toArray().isEmpty(),
             "a different silent source produces no invented chords");
+        const auto phrasePath = QDir(root).filePath("free-phrase.wav");
+        jamtaster::native::AudioBuffer phrase{22050,1,std::vector<float>(71232)};
+        // A minor arpeggio with uneven attacks, lingering strings and an
+        // abrupt end. No metronome or whole-bar duration is available.
+        for (const auto& [onset, frequency] : std::vector<std::pair<double,double>>{
+                 {.05,110.}, {.21,164.814}, {.52,220.}, {.71,261.626}, {1.02,329.628},
+                 {1.25,261.626}, {1.79,110.}, {2.10,220.}, {2.42,261.626}, {2.86,329.628}}) {
+            for (std::size_t i = static_cast<std::size_t>(std::ceil(onset*22050)); i < phrase.frames(); ++i) {
+                const double t = i/22050. - onset;
+                phrase.samples[i] += static_cast<float>(.16*std::exp(-1.8*t)*std::sin(6.283185307*frequency*t));
+            }
+        }
+        jamtaster::native::writeWavPcm16(phrasePath.toStdWString(), phrase);
+        quick["input_path"] = phrasePath;
+        const auto freeTime = runWorker(worker, writeRequest(root, "free-time", quick), root);
+        const auto regions = finalEvent(freeTime, "result")["result"].toObject()["chords"].toArray();
+        double previousEnd = 0;
+        double minorSeconds = 0;
+        for (auto item : regions) {
+            const auto region = item.toObject();
+            const double start = region["start"].toDouble(-1), end = region["end"].toDouble(-1);
+            require(start >= previousEnd && end > start && end <= phrase.frames()/22050.,
+                "unmetered preview stays inside the partial phrase");
+            if (region["label"].toString() == "A:min") minorSeconds += end-start;
+            previousEnd = end;
+        }
+        require(freeTime.exitCode == 0 && minorSeconds >= 1.5,
+            "quick preview recognizes the minor arpeggio without requiring a beat track");
         require(QDir().mkpath(stemsRoot), "cached stem root must be creatable");
         const auto stemAudio = syntheticMusic(22050, 6.0);
         for (const QString& stem : {

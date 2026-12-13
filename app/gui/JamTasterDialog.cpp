@@ -493,23 +493,30 @@ void JamTasterDialog::showQuickChords(const QJsonObject& result)
 {
     quickChords_->clear();
     if (sourceHash_.isEmpty() || result.value(QStringLiteral("source_sha256")).toString() != sourceHash_ ||
-        result.value(QStringLiteral("format")).toString() != QStringLiteral("jamtaster-quick-chords-v2") ||
+        result.value(QStringLiteral("format")).toString() != QStringLiteral("jamtaster-quick-chords-v3") ||
         !result.value(QStringLiteral("chords")).isArray()) {
         quickChords_->hide();
         return;
     }
     QStringList lines;
     lines.append(QStringLiteral("Original WAV chords (seconds)"));
+    double previousEnd = 0;
     for (const auto entry : result.value(QStringLiteral("chords")).toArray()) {
         const auto chord = entry.toObject();
         auto name = chord.value(QStringLiteral("label")).toString();
+        const double start = chord.value(QStringLiteral("start")).toDouble(-1);
+        const double end = chord.value(QStringLiteral("end")).toDouble(-1);
+        if (start < previousEnd || end <= start || name.isEmpty()) {
+            quickChords_->hide();
+            return;
+        }
+        previousEnd = end;
         name.replace(QStringLiteral(":min"), QStringLiteral("m"));
         name.replace(QStringLiteral(":maj6"), QStringLiteral("6"));
         name.replace(QStringLiteral(":hdim7"), QStringLiteral("m7b5"));
         name.remove(':');
         lines.append(QStringLiteral("%1 – %2    %3")
-            .arg(chord.value(QStringLiteral("start")).toDouble(), 0, 'f', 2)
-            .arg(chord.value(QStringLiteral("end")).toDouble(), 0, 'f', 2).arg(name));
+            .arg(start, 0, 'f', 2).arg(end, 0, 'f', 2).arg(name));
     }
     if (lines.size() == 1) lines.append(QStringLiteral("No chords detected"));
     quickChords_->setPlainText(lines.join('\n'));
@@ -524,6 +531,9 @@ void JamTasterDialog::refreshSavedResults()
     if (root.isEmpty()) return;
     convertedSong_.clear();
     tempoResult_ = readJson(QDir(root).absoluteFilePath(QStringLiteral("tempo.json")));
+    if (tempoResult_.contains(QStringLiteral("source_sha256")) &&
+        tempoResult_.value(QStringLiteral("source_sha256")).toString() != sourceHash_)
+        tempoResult_ = {};
     stemsResult_ = readJson(QDir(root).absoluteFilePath(QStringLiteral("stems.json")));
     analysisResult_ = readJson(QDir(root).absoluteFilePath(QStringLiteral("analysis.json")));
     if (!analysisResult_.isEmpty()) {
@@ -607,7 +617,8 @@ void JamTasterDialog::refreshResultsUi()
     quickChordsButton_->setEnabled(canAnalyze);
     stemsButton_->setEnabled(canAnalyze);
 
-    const bool hasTempo = !tempoResult_.isEmpty();
+    const bool hasTempo = tempoResult_.value(QStringLiteral("bpm")).toDouble() > 0 &&
+        tempoResult_.value(QStringLiteral("beats_per_bar")).toInt() > 0;
     const bool hasStems = !stemsResult_.isEmpty();
     const QJsonObject analysis = analysisResult_.value(QStringLiteral("analysis")).toObject();
     const int chordCount = analysis.value(QStringLiteral("chords")).toArray().size();
@@ -615,11 +626,27 @@ void JamTasterDialog::refreshResultsUi()
     const int bassCount = analysis.value(QStringLiteral("bass")).toArray().size();
     const int sectionCount = analysisResult_.value(QStringLiteral("selected_sections")).toArray().size();
 
-    tempoValue_->setText(hasTempo
-        ? QStringLiteral("%1 BPM · %2/4")
+    QString tempoSummary = QStringLiteral("Not analysed");
+    QStringList tempoDetails;
+    if (hasTempo) {
+        tempoSummary = QStringLiteral("%1 BPM · %2/4 grid")
             .arg(tempoResult_.value(QStringLiteral("bpm")).toDouble(), 0, 'f', 2)
-            .arg(tempoResult_.value(QStringLiteral("beats_per_bar")).toInt())
-        : QStringLiteral("Not analysed"));
+            .arg(tempoResult_.value(QStringLiteral("beats_per_bar")).toInt());
+        const auto regions = tempoResult_.value(QStringLiteral("pulse_regions")).toArray();
+        tempoDetails.append(QStringLiteral("Jam2 uses one project grid. The recording may use different note values."));
+        if (regions.size() > 1) {
+            tempoSummary += QStringLiteral(" · %1 source regions").arg(regions.size());
+            for (const auto entry : regions) {
+                const auto r = entry.toObject();
+                tempoDetails.append(QStringLiteral("%1 s   %2 BPM   %3 pulses per bar")
+                    .arg(r.value(QStringLiteral("start")).toDouble(), 0, 'f', 2)
+                    .arg(r.value(QStringLiteral("bpm")).toDouble(), 0, 'f', 2)
+                    .arg(r.value(QStringLiteral("pulses")).toInt()));
+            }
+        }
+    }
+    tempoValue_->setText(tempoSummary);
+    tempoValue_->setToolTip(tempoDetails.join('\n'));
     stemsValue_->setText(hasStems ? QStringLiteral("4 stems available") : QStringLiteral("Not analysed"));
     chordsValue_->setText(chordCount > 0 ? QStringLiteral("%1 regions").arg(chordCount) : QStringLiteral("Not analysed"));
     drumsValue_->setText(drumCount > 0 ? QStringLiteral("%1 events").arg(drumCount) : QStringLiteral("Not analysed"));
