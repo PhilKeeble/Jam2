@@ -86,6 +86,14 @@ BeatAnalysis BeatThis::analyze(const AudioBuffer& audio)
     auto mono = audio.mono();
     mono = resampleSinc(mono, audio.sampleRate, 22050);
     const Matrix spectrogram = beatThisLogMel(mono);
+    // Reuse the existing 50 Hz frontend for independent attack evidence.
+    result.onsetStrength.resize(spectrogram.rows);
+    for (std::size_t i = 1; i < spectrogram.rows; ++i) {
+        float rise = 0;
+        for (std::size_t j = 0; j < spectrogram.columns; ++j)
+            rise += std::max(0.f, spectrogram.at(i, j) - spectrogram.at(i-1, j));
+        result.onsetStrength[i] = rise / static_cast<float>(spectrogram.columns);
+    }
     result.preprocessingSeconds = secondsSince(started);
 
     constexpr int chunkSize = 1500;

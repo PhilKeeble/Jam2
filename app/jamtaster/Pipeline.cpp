@@ -36,14 +36,34 @@ void writeText(const std::filesystem::path& path,const std::string& text)
     std::error_code ignored;std::filesystem::remove(filesystemIoPath(path),ignored);std::filesystem::rename(filesystemIoPath(partial),filesystemIoPath(path));
 }
 
-bool currentAnalysisCache(const std::filesystem::path& path)
+Json analysisSettings(const PipelineOptions& options)
+{
+    Json settings = Json::object();
+    settings["name"] = options.name;
+    settings["seed"] = options.seed;
+    settings["requested_meter"] = options.requestedMeter;
+    settings["requested_bpm"] = options.requestedBpm;
+    settings["time_stretch"] = options.timeStretch;
+    settings["arrangement_loop"] = options.arrangementLoop;
+    settings["drum_division"] = options.drumDivision;
+    settings["bass_min_midi"] = options.minimumBassMidi;
+    settings["bass_max_midi"] = options.maximumBassMidi;
+    settings["export_jamjar"] = options.exportJamJar;
+    return settings;
+}
+
+bool currentAnalysisCache(const std::filesystem::path& path,
+    const std::string& sourceHash, const PipelineOptions& options)
 {
     try {
         std::ifstream input(filesystemIoPath(path),std::ios::binary);
         if(!input)return false;
         const std::string text{
             std::istreambuf_iterator<char>{input},std::istreambuf_iterator<char>{}};
-        return Json::parse(text).get("format").stringValue()==kAnalysisFormat;
+        const auto report = Json::parse(text);
+        return report.get("format").stringValue() == kAnalysisFormat &&
+            report.get("input").get("sha256").stringValue() == sourceHash &&
+            report.get("configuration").get("settings").dump(-1) == analysisSettings(options).dump(-1);
     } catch(...) {
         return false;
     }
@@ -133,7 +153,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     const auto converted=sourceRoot/"converted"/slug;const auto finalJamjar=converted/(slug+".jamjar");
     PipelineResult result;result.analysisRoot=sourceRoot;result.analysisReport=sourceRoot/"analysis.json";result.songRoot=converted;result.jamjar=finalJamjar;
     if(!options.force&&std::filesystem::is_regular_file(result.analysisReport)&&
-        std::filesystem::is_regular_file(finalJamjar)&&currentAnalysisCache(result.analysisReport)) {
+        std::filesystem::is_regular_file(finalJamjar)&&currentAnalysisCache(result.analysisReport,sourceHash,options)) {
         result.cached=true;if(progress)progress(100,"cached");return result;
     }
     std::filesystem::create_directories(sourceRoot);std::map<std::string,double>& timings=result.timings;
@@ -153,11 +173,9 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
 
     started=Clock::now();BeatThis beatModel(options.modelsRoot/"beat_this.onnx",options.threads, &acceleration);const auto beatResult=beatModel.analyze(source);
     acceleration.release(Network::Beat);
-    result.analysis.beats.assign(beatResult.beats.begin(),beatResult.beats.end());result.analysis.downbeats.assign(beatResult.downbeats.begin(),beatResult.downbeats.end());
-    refinePulseGrid(result.analysis.beats, result.analysis.downbeats);
-    refineBarAccents(source, result.analysis.beats, result.analysis.downbeats);
-    result.analysis.detectedBpm=estimateBpm(result.analysis.beats);result.analysis.bpm=options.requestedBpm>0?std::round(options.requestedBpm):std::round(result.analysis.detectedBpm);
-    result.analysis.beatsPerBar=options.requestedMeter>0?options.requestedMeter:inferMeter(result.analysis.beats,result.analysis.downbeats);
+    trackPulse(source, beatResult, result.analysis);
+    result.analysis.bpm = std::round(options.requestedBpm > 0 ? options.requestedBpm : result.analysis.detectedBpm);
+    if (options.requestedMeter > 0) result.analysis.beatsPerBar = options.requestedMeter;
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
     timings["beat_tracking_seconds"] = elapsed(started);
     Json tempo = Json::object();
@@ -170,8 +188,9 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     tempo["source_sha256"] = sourceHash;
     tempo["device"] = acceleration.device(Network::Beat);
     tempo["bpm"] = result.analysis.detectedBpm;
-    tempo["project_bpm"] = result.analysis.bpm;
-    tempo["beats_per_bar"] = result.analysis.beatsPerBar;
+    tempo["project_bpm"] = std::round(result.analysis.detectedBpm);
+    tempo["beats_per_bar"] = inferMeter(result.analysis.beats, result.analysis.downbeats);
+    tempo["pulse_regions"] = pulseRegionsJson(result.analysis.pulseRegions);
     tempo["beats"] = jsonNumbers(result.analysis.beats);
     tempo["downbeats"] = jsonNumbers(result.analysis.downbeats);
     tempo["elapsed_seconds"] = timings["beat_tracking_seconds"];
@@ -222,7 +241,10 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     analysis.drums = classifyCymbals(analysis.drums, analysis.beats, analysis.downbeats, analysis.structures);
     timings["context_postprocessing_seconds"] = timings["preliminary_context_seconds"] + elapsed(started);
     checkpoint("context_postprocessing", 90);
-    started=Clock::now();result.sections=chooseSections(result.analysis,duration);timings["section_selection_seconds"]=elapsed(started);checkpoint("section_selection",92);
+    started = Clock::now();
+    result.sections = chooseSections(result.analysis, duration, options.timeStretch);
+    timings["section_selection_seconds"] = elapsed(started);
+    checkpoint("section_selection",92);
 
     JamJarExport exported;
     if(options.exportJamJar){started=Clock::now();exported=exportJamJar(sourceRoot/"converted",options.name,sourceHash,stemPaths,result.analysis,result.sections,options.arrangementLoop,options.timeStretch);result.jamjar=exported.path;result.songRoot=result.jamjar.parent_path();timings["jamjar_export_seconds"]=elapsed(started);checkpoint("jamjar_export",97);}
@@ -231,6 +253,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     auto report = analysisJson(result.analysis,result.sections,timings,options.input,sourceHash,source.sampleRate,source.frames(),source.channels,exported.quantization);
     result.inference = acceleration.diagnostics();
     report["configuration"]["device"] = acceleration.device();
+    report["configuration"]["settings"] = analysisSettings(options);
     report["inference"] = result.inference;
     writeText(result.analysisReport, report.dump(2));
     Json manifest=Json::object();manifest["format"]="jamtaster-manifest-v1";manifest["display_name"]=options.name;manifest["song_slug"]=slug;manifest["source_sha256"]=sourceHash;manifest["analysis"]=result.analysisReport.filename().generic_string();manifest["jamjar"]=result.jamjar.filename().generic_string();manifest["jamjar_bytes"]=exported.jamjarBytes;manifest["assets"]=exported.assets;manifest["quantization"]=exported.quantization;manifest["song_folder"]=result.songRoot.generic_string();manifest["analysis_folder"]=sourceRoot.generic_string();

@@ -1,4 +1,5 @@
 #include "Postprocess.hpp"
+#include "BeatThis.hpp"
 #include "Dsp.hpp"
 
 #include <algorithm>
@@ -223,7 +224,8 @@ double estimateBpm(const std::vector<double>& beats)
     return 60.0 / (slopes.empty() ? period : median(std::move(slopes)));
 }
 
-void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats)
+void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats,
+    const std::vector<float>& logits)
 {
     refineCompoundPulse(beats, downbeats);
     if (beats.size() < 16 || downbeats.size() < 4) return;
@@ -239,13 +241,25 @@ void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats)
     int crowded = 0;
     for (std::size_t i = 1; i < downbeats.size(); ++i)
         crowded += downbeats[i] - downbeats[i-1] < 1.25 * period;
-    const bool subdivisions = crowded >= 3 && inferMeter(beats, downbeats) >= 3;
+    const bool subdivisions = crowded >= 3 && inferMeter(beats, downbeats) >= 3 &&
+        pulseRegions(beats, downbeats).size() <= 1;
     std::vector<double> pulses{beats.front()};
     for (std::size_t i = 1; i < beats.size(); ++i) {
         const double gap = (beats[i] - pulses.back()) / period;
         if (gap > 1.88 && gap < 2.12 && i + 1 < beats.size() &&
             regular(beats[i+1] - beats[i]) && (i == 1 || regular(beats[i-1] - beats[i-2]))) {
-            pulses.push_back((pulses.back() + beats[i]) * .5);
+            // Recover the actual sub-threshold peak when present. A gap in
+            // the activations can be a break, especially at a phrase end.
+            const double middle = (pulses.back() + beats[i]) * .5;
+            if (logits.empty()) pulses.push_back(middle);
+            else {
+                const int frame = static_cast<int>(std::lround(middle * 50));
+                if (frame >= 3 && frame + 3 < static_cast<int>(logits.size())) {
+                    const auto peak = std::max_element(logits.begin()+frame-2, logits.begin()+frame+3);
+                    if (*peak > -3.f && *peak > peak[-1] && *peak > peak[1])
+                        pulses.push_back(std::lerp(middle, (peak-logits.begin()) / 50., .5));
+                }
+            }
         } else if (subdivisions && gap < .75) {
             // Seek an observed main pulse. Never move a played attack.
             const double expected = pulses.back() + period;
@@ -363,6 +377,208 @@ void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats
         for (std::size_t j = phase; j < beats.size(); j += meter) downbeats.push_back(beats[j]);
         return;
     }
+}
+
+namespace {
+
+float attackAt(const std::vector<float>& flux, double t)
+{
+    const int frame = static_cast<int>(std::lround(t * 50));
+    const int lo = std::max(0, frame - 2), hi = std::min(int(flux.size()), frame + 4);
+    return lo < hi ? *std::max_element(flux.begin()+lo, flux.begin()+hi) : 0.f;
+}
+
+void refineFastPulse(const std::vector<float>& flux, std::vector<double>& beats,
+    std::vector<double>& downbeats)
+{
+    if (beats.size() < 17 || downbeats.size() < 5 || flux.empty()) return;
+    const int meter = inferMeter(beats, downbeats);
+    if (meter != 2 && meter != 4) return;
+    const double period = 60. / estimateBpm(beats);
+    if (period < .5 || period > .85 || (meter == 4 && period < .6)) return;
+    const auto attack = [&](double t) { return attackAt(flux, t); };
+    int typical = 0, run = 0, longest = 0, supported = 0;
+    std::array<double,4> strength{};
+    std::vector<double> candidate{beats.front()};
+    for (std::size_t i = 1; i < beats.size(); ++i) {
+        const double start = beats[i-1], length = beats[i] - start;
+        const int steps = static_cast<int>(std::lround(2 * length / period));
+        if (steps < 1 || steps > 3 || std::abs(length / period - .5 * steps) > .10) return;
+        run = steps == 1 ? run + 1 : 0;
+        longest = std::max(run, longest);
+        if (steps == 2) {
+            ++typical;
+            for (int j = 0; j < 4; ++j) strength[j] += attack(start + length * j / 4);
+            supported += attack(start + .5 * length) > .5 * attack(start);
+        }
+        for (int j = 1; j < steps; ++j) candidate.push_back(start + j * length / steps);
+        candidate.push_back(beats[i]);
+    }
+    if (typical < 16 || supported < .60 * typical || strength[0] < .03 * typical) return;
+    // Require the shorter pulse to be observed in another phrase of
+    // duple material. In four, require distinctly stronger intervening
+    // attacks than the current pulse and both neighbouring subdivisions.
+    if (meter == 2) {
+        if (longest < 6 || strength[2] < .8 * strength[0]) return;
+    } else if (typical + 1 != beats.size() || strength[2] < 1.25 * strength[0] ||
+               strength[2] < 1.10 * std::max(strength[1], strength[3])) return;
+    std::array<int,4> votes{};
+    for (double t : downbeats) ++votes[nearestBeat(candidate,t) % 4];
+    const auto strongest = std::max_element(votes.begin(), votes.end());
+    if (*strongest < .80 * downbeats.size() || *strongest * 2 * meter < .80 * (candidate.size()-1))
+        return;
+    downbeats.clear();
+    for (std::size_t i = strongest - votes.begin(); i < candidate.size(); i += 4)
+        downbeats.push_back(candidate[i]);
+    beats = std::move(candidate);
+}
+
+} // namespace
+
+std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
+    const std::vector<double>& downbeats)
+{
+    // A region is supported by at least four complete, consecutive bars.
+    // Report only observations. Do not infer a written denominator from
+    // the pulse rate or apply a source change to the transport.
+    std::vector<PulseRegion> regions;
+    if (beats.size() < 9 || downbeats.size() < 5) return regions;
+    int start = nearestBeat(beats, downbeats.front()), previous = start;
+    int meter = 0, count = 0;
+    double period = 0;
+    const auto finish = [&] {
+        if (count < 4 || count * meter < 12) return;
+        const double bpm = estimateBpm({beats.begin()+start, beats.begin()+previous+1});
+        if (!regions.empty() && regions.back().pulses == meter &&
+            std::abs(bpm / regions.back().bpm - 1) < .12) {
+            regions.back().supportingBars += count;
+            return;
+        }
+        regions.push_back({beats[start], bpm, meter, count});
+    };
+    for (std::size_t i = 1; i < downbeats.size(); ++i) {
+        const int current = nearestBeat(beats, downbeats[i]);
+        const int pulses = current - previous;
+        const double interval = pulses > 0 ? (beats[current] - beats[previous]) / pulses : 0;
+        bool regular = pulses >= 2 && pulses <= 12 && interval >= .2 && interval <= 2;
+        for (int j = previous; regular && j < current; ++j) {
+            const double gap = beats[j+1] - beats[j];
+            regular = gap >= .2 && gap <= 2 && std::abs(gap / interval - 1) < .20;
+        }
+        if (!regular || meter != pulses || std::abs(interval / period - 1) > .12) {
+            finish();
+            start = previous;
+            count = 0;
+            period = interval;
+            meter = regular ? pulses : 0;
+        }
+        if (regular) ++count;
+        previous = current;
+    }
+    finish();
+    return regions;
+}
+
+namespace {
+void removeIsolatedSubdivisions(std::vector<double>& beats, const std::vector<double>& bars)
+{
+    // An isolated extra onset inside a stable bar should not disable all
+    // subsequent bar anchors. Require every main pulse to be present, and
+    // the same duration and pulse count in two bars on either side.
+    if (beats.empty() || bars.size() < 6) return;
+    std::vector<int> positions;
+    for (double t : bars) positions.push_back(nearestBeat(beats, t));
+    for (int i = static_cast<int>(bars.size()) - 4; i >= 2; --i) {
+        const int meter = positions[i] - positions[i-1];
+        if (meter < 2 || meter > 12 || positions[i+1] - positions[i] != meter+1) continue;
+        const double length = bars[i+1] - bars[i];
+        if (length <= 0) continue;
+        bool stable = true;
+        for (int j : {i-2, i-1, i+1, i+2})
+            if (positions[j+1]-positions[j] != meter ||
+                std::abs((bars[j+1]-bars[j])/length - 1) > .06) stable = false;
+        if (!stable) continue;
+        int extra = -1, slot = 1;
+        for (int k = positions[i]+1; k < positions[i+1]; ++k) {
+            const double phase = (beats[k] - bars[i])*meter/length;
+            if (std::abs(phase - slot) < .12 && slot < meter) ++slot;
+            else if (std::abs(phase - std::round(phase)) > .2) extra = k;
+        }
+        if (slot == meter && extra >= 0) beats.erase(beats.begin()+extra);
+    }
+}
+
+// The first few bars of a new tempo can inherit the previous tempo in the
+// model context. Bridge only a disordered span between two stable passages,
+// when the new pulse independently aligns with strong attacks throughout.
+bool bridgePulseChange(Analysis& result, const std::vector<float>& flux)
+{
+    if (flux.empty()) return false;
+    auto& beats = result.beats;
+    auto& bars = result.downbeats;
+    const auto attack = [&](double t) { return attackAt(flux, t); };
+    bool changed = false;
+    for (std::size_t i = 1; i < result.pulseRegions.size(); ++i) {
+        const auto& r = result.pulseRegions[i];
+        const auto& old = result.pulseRegions[i-1];
+        if (std::abs(old.bpm/r.bpm - 1) < .12) continue;
+        const double pulse = 60. / r.bpm;
+        const double oldBar = old.pulses * 60. / old.bpm;
+        for (std::size_t j = 4; j < bars.size() && bars[j] < r.start; ++j) {
+            const double start = bars[j];
+            const double span = r.start - start;
+            if (bars[j-4] < old.start || span > 12.1 * r.pulses * pulse) continue;
+            const int count = static_cast<int>(std::lround(span/pulse));
+            if (count < 2*r.pulses || count%r.pulses || std::abs(span/pulse-count) > .12) continue;
+            bool stable = true;
+            for (auto k = j - 4; k < j; ++k)
+                if (std::abs((bars[k+1]-bars[k])/oldBar-1) > .07) stable = false;
+            if (!stable) continue;
+            const double step = span / count;
+            int disordered = 0, supported = 0;
+            double strong = 0, weak = 0;
+            for (int k = 0; k < count; ++k) {
+                const double t = start + k*step;
+                if (std::abs(beats[nearestBeat(beats,t)]-t) > .10 * step) ++disordered;
+                const double on = attack(t);
+                const double off = (attack(t+.25*step)+attack(t+.5*step)+attack(t+.75*step))/3.;
+                strong += on;
+                weak += off;
+                supported += on > 1.3 * off && on > .05;
+            }
+            if (disordered < .25*count || supported < .75*count || strong < 2*weak) continue;
+            for (auto* sequence : {&beats, &bars}) {
+                std::vector<double> replacement;
+                for (int k = 1; k < count; ++k)
+                    if (sequence == &beats || k%r.pulses == 0) replacement.push_back(start + k*step);
+                const auto first = std::upper_bound(sequence->begin(), sequence->end(), start);
+                const auto last = std::lower_bound(first, sequence->end(), r.start);
+                const auto where = sequence->erase(first,last);
+                sequence->insert(where,replacement.begin(),replacement.end());
+            }
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+} // namespace
+
+void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& result)
+{
+    result.beats.assign(raw.beats.begin(), raw.beats.end());
+    result.downbeats.assign(raw.downbeats.begin(), raw.downbeats.end());
+    refinePulseGrid(result.beats, result.downbeats, raw.beatLogits);
+    refineBarAccents(source, result.beats, result.downbeats);
+    refineFastPulse(raw.onsetStrength, result.beats, result.downbeats);
+    removeIsolatedSubdivisions(result.beats, result.downbeats);
+    result.pulseRegions = pulseRegions(result.beats, result.downbeats);
+    if (bridgePulseChange(result, raw.onsetStrength))
+        result.pulseRegions = pulseRegions(result.beats, result.downbeats);
+    result.detectedBpm = estimateBpm(result.beats);
+    result.beatsPerBar = inferMeter(result.beats, result.downbeats);
+    if (result.pulseRegions.size() > 1)
+        result.warnings.emplace_back("Sustained changes in pulse or grouping detected. Export uses a single project tempo and meter.");
 }
 
 std::string normalizeChord(const std::string& raw)
@@ -873,7 +1089,7 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     return result;
 }
 
-std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration)
+std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration, bool timeStretch)
 {
     if (analysis.beats.size() < 2) throw std::runtime_error("at least two beats are required");
     const int meter = analysis.beatsPerBar;
@@ -905,8 +1121,22 @@ std::vector<SectionChoice> chooseSections(const Analysis& analysis, double durat
         const double expected = (end - start) / period;
         int count = std::max(1, static_cast<int>(std::lround(expected / meter))) * meter;
         if (analysis.beats[first] == start && analysis.beats[last] == end &&
-            detected > 0 && detected % meter == 0 && std::abs(detected - expected) < .10 * expected)
-            count = detected;
+            detected > 0 && detected % meter == 0) {
+            if (std::abs(detected - expected) < .10 * expected) count = detected;
+            // A proven local tempo can disagree with the main tempo. Preserve
+            // its actual pulse count only for a complete, stretchable phrase
+            // that also fits whole bars on the unchanged destination grid.
+            if (timeStretch && analysis.pulseRegions.size() > 1 &&
+                std::abs(detected / expected - 1.) <= .25) {
+                for (const auto& region : analysis.pulseRegions) {
+                    if (region.start != start || region.pulses < 2 || detected % region.pulses ||
+                        (region.supportingBars+1) * region.pulses < detected ||
+                        std::abs((end-start)*region.bpm/60. - detected) > .25) continue;
+                    count = detected;
+                    break;
+                }
+            }
+        }
         while (count > capacity) {
             // A physical bank limit is the only reason to divide a single
             // musical section. Require a real beat near the intended cut.

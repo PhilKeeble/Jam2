@@ -294,6 +294,20 @@ AudioBuffer renderSection(const AudioBuffer& cropped, const Analysis& analysis,
 
 } // namespace
 
+Json pulseRegionsJson(const std::vector<PulseRegion>& regions)
+{
+    Json result = Json::array();
+    for (const auto& r : regions) {
+        Json item = Json::object();
+        item["start"] = r.start;
+        item["bpm"] = r.bpm;
+        item["pulses"] = r.pulses;
+        item["supporting_bars"] = r.supportingBars;
+        result.push(item);
+    }
+    return result;
+}
+
 std::string portableSlug(const std::string& name)
 {
     std::string result; bool separator=false;
@@ -322,6 +336,7 @@ Json analysisJson(const Analysis& analysis,const std::vector<SectionChoice>& sec
     auto labels=[](const std::vector<TimedLabel>& values){Json a=Json::array();for(const auto&i:values){Json o=Json::object();o["start"]=i.start;o["end"]=i.end;o["label"]=i.label;o["confidence"]=i.confidence;a.push(o);}return a;};
     Json values=Json::object();values["beats"]=jsonNumbers(analysis.beats);values["downbeats"]=jsonNumbers(analysis.downbeats);
     values["bpm"]=analysis.bpm;values["beats_per_bar"]=analysis.beatsPerBar;
+    values["pulse_regions"] = pulseRegionsJson(analysis.pulseRegions);
     values["structures"]=labels(analysis.structures);values["chords"]=labels(analysis.chords);
     Json chroma=Json::array();for(const auto&i:analysis.chordEvidence){Json o=Json::object();o["start"]=i.start;o["end"]=i.end;o["label"]=i.label;o["confidence_margin"]=i.confidence;Json profile=Json::array();for(double value:i.profile)profile.push(value);o["profile"]=profile;Json candidates=Json::array();for(const auto&[label,score]:i.candidates){Json c=Json::object();c["label"]=label;c["score"]=score;candidates.push(c);}o["candidates"]=candidates;chroma.push(o);}root["chroma_chords"]=chroma;
     auto drumValues=[](const std::vector<DrumHit>& source){Json result=Json::array();for(const auto&i:source){Json o=Json::object();o["time"]=i.time;o["lane"]=i.lane;o["velocity"]=i.velocity;o["confidence"]=i.confidence;o["energy_ratio"]=i.energyRatio;o["provenance"]=i.provenance;result.push(o);}return result;};

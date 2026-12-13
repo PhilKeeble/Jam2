@@ -1,5 +1,6 @@
 // Native unit coverage is owned by the repository-level test tree.
 #include "Dsp.hpp"
+#include "BeatThis.hpp"
 #include "Export.hpp"
 #include "Hash.hpp"
 #include "Json.hpp"
@@ -284,6 +285,70 @@ void testOfflinePulseTiming()
     const auto intact = changing;
     refinePulseGrid(noisy, changing);
     require(changing == intact, "a clean three-beat passage retains its meter changes");
+    const auto mixed = pulseRegions(noisy, changing);
+    require(mixed.size() == 3 && mixed[0].pulses == 4 && mixed[1].pulses == 3 &&
+            mixed[1].start == 8. && mixed[2].start == 17. && mixed[2].pulses == 4,
+        "report sustained changes in source grouping and their actual return");
+    BeatAnalysis fast;
+    fast.onsetStrength.resize(520);
+    for (int i = 0; i <= 16; ++i) {
+        fast.beats.push_back(.64f*i);
+        if (i%4 == 0) fast.downbeats.push_back(.64f*i);
+        fast.onsetStrength[32*i] = .4f;
+        if (i < 16) fast.onsetStrength[32*i+16] = .8f;
+    }
+    Analysis interpreted;
+    trackPulse({}, fast, interpreted);
+    require(interpreted.beats.size() == 33 && interpreted.downbeats.size() == 9 &&
+            std::abs(interpreted.detectedBpm-187.5) < .01,
+        "recurring stronger half-pulse attacks support a fast four");
+    std::fill(fast.onsetStrength.begin(), fast.onsetStrength.end(), .4f);
+    trackPulse({}, fast, interpreted);
+    require(interpreted.beats.size() == 17 && interpreted.downbeats.size() == 5,
+        "steady subdivisions alone cannot justify a doubled tempo");
+    BeatAnalysis extra;
+    for (int i = 0; i <= 24; ++i) {
+        extra.beats.push_back(.5f*i);
+        if (i%4 == 0) extra.downbeats.push_back(.5f*i);
+        if (i == 11) extra.beats.push_back(5.85f);
+    }
+    trackPulse({}, extra, interpreted);
+    require(interpreted.beats.size() == 25 && interpreted.beats[12] == 6.,
+        "an extra subdivision between otherwise complete bars cannot displace later beats");
+    extra.beats.erase(extra.beats.begin()+10);
+    trackPulse({}, extra, interpreted);
+    require(interpreted.beats.size() == 25 && interpreted.beats[11] > 5.8,
+        "missing main pulse prevents deletion of an ambiguous subdivision");
+    BeatAnalysis transition;
+    for (int i = 0; i <= 16; ++i) {
+        transition.beats.push_back(i*.5f);
+        if (i%4 == 0) transition.downbeats.push_back(i*.5f);
+    }
+    transition.beats.insert(transition.beats.end(), {8.5f, 9.f, 10.25f, 11.f, 12.f});
+    for (int i = 0; i <= 15; ++i) {
+        transition.beats.push_back(12.5f+i*.75f);
+        if (i%3 == 0) transition.downbeats.push_back(12.5f+i*.75f);
+    }
+    transition.onsetStrength.resize(1200);
+    trackPulse({}, transition, interpreted);
+    require(interpreted.pulseRegions.size() == 2 && interpreted.pulseRegions[1].start == 12.5,
+        "do not extend a new pulse into a quiet break");
+    for (int i = 0; i < 6; ++i)
+        transition.onsetStrength[static_cast<int>(std::round(400+i*37.5))] = 1.f;
+    trackPulse({}, transition, interpreted);
+    require(interpreted.pulseRegions.size() == 2 && interpreted.pulseRegions[1].start == 8. &&
+            interpreted.pulseRegions[1].bpm == 80. && interpreted.beats[17] == 8.75 &&
+            interpreted.downbeats[5] == 10.25, "new meter extends to a confirmed earlier onset");
+    auto gap = target;
+    gap.erase(gap.begin()+7);
+    auto unfilled = gap;
+    std::vector<float> weak(1700, -10.f);
+    refinePulseGrid(gap, targetBars, weak);
+    require(gap == unfilled, "preserve a break with no activation");
+    weak[176] = -1.f;
+    refinePulseGrid(gap, targetBars, weak);
+    require(gap.size() == target.size() && std::abs(gap[7] - 3.51) < 1.e-6,
+        "combine sub-threshold beat evidence with the neighbouring pulse");
 
     for (int group : {2, 5, 7}) {
         AudioBuffer groove{16000, 1, std::vector<float>(16000 * 28)};
@@ -435,6 +500,16 @@ void testPostprocessBoundaries()
     require(choices.size() == 2 && choices.front().beats == 4 &&
             choices.back().firstBeat == 4,
         "section choice snaps measured structures to complete bars");
+    Analysis local;
+    local.bpm = local.detectedBpm = 120;
+    local.pulseRegions = {{0.,120.,4,4},{8.,96.,3,8}};
+    local.structures = {{0.,8.,"A",1.},{8.,23.,"B",1.}};
+    for (int i = 0; i < 16; ++i) local.beats.push_back(.5*i);
+    for (int i = 0; i <= 24; ++i) local.beats.push_back(8. + .625*i);
+    require(chooseSections(local,23.,true)[1].beats == 24 &&
+            chooseSections(local,23.,false)[1].beats == 32 &&
+            local.bpm == 120 && local.beatsPerBar == 4,
+        "stretchable passage keeps its 24 actual pulses without changing project timing");
     sectioned.beats.pop_back();
     sectioned.downbeats = {0, 1.5, 3.5};
     sectioned.detectedBpm = 120;

@@ -13,6 +13,7 @@ struct BeatAnalysis {
     std::vector<float> downbeats;
     std::vector<float> beatLogits;
     std::vector<float> downbeatLogits;
+    std::vector<float> onsetStrength;
     double preprocessingSeconds = 0.0;
     double inferenceSeconds = 0.0;
     double postprocessingSeconds = 0.0;

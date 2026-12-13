@@ -50,12 +50,14 @@ def jam2(sample, corpus):
                 beats=beats, downbeats=beats[::pulses], chords=chords)
 
 
-def arrangement(a, b, output):
-    """Known splice boundaries between two different Jam2 grooves at the same tempo."""
-    if (a["bpm"], a["signature"]) != (b["bpm"], b["signature"]):
-        raise ValueError("Incompatible arrangement")
-    audio = output / "pop-funk-pop.wav"
+def arrangement(a, b, output, name="pop-funk-pop"):
+    """Concatenate complete Jam2 renders with sample-accurate change times."""
+    audio = output / (name + ".wav")
     result = dict(a, id=audio.stem, audio=audio, beats=[], downbeats=[], chords=[], sections=[])
+    if (a["bpm"], a["signature"]) != (b["bpm"], b["signature"]):
+        for key in ("bpm", "signature", "pulses"):
+            del result[key]
+        result["signature_changes"] = []
     with wave.open(str(audio), "wb") as dest:
         for i, part in enumerate([a, b, a]):
             with wave.open(str(part["audio"])) as src:
@@ -64,7 +66,10 @@ def arrangement(a, b, output):
                 elif dest.getparams()[:3] != src.getparams()[:3]:
                     raise ValueError("Incompatible audio")
                 offset = dest.tell() / dest.getframerate()
-                if i:
+                if "signature_changes" in result:
+                    result["signature_changes"].append(dict(start=offset, pulses=part["pulses"],
+                                                            bpm=part["bpm"], signature=part["signature"]))
+                if i and a["id"] != b["id"]:
                     result["sections"].append(offset)
                 for key in ["beats", "downbeats"]:
                     result[key].extend(offset + t for t in part[key])
@@ -142,6 +147,10 @@ def references(args, output):
     def render(form):
         return jam2(renders[form], args.corpus)
 
+    if args.transitions:
+        yield arrangement(render("pop-loop-16"), render("jazz-waltz-24"), output, "pop-waltz-pop")
+        yield arrangement(render("pop-loop-16"), render("pop-loop-16"), output, "pop-repeat")
+        return
     if args.holdout:
         yield render("fusion-14")
         yield render("country-waltz-24")
@@ -252,6 +261,7 @@ def main():
     parser.add_argument("--corpus", type=Path, default=ROOT / "artifacts/articulation-all-profiles-audio")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--holdout", action="store_true")
+    group.add_argument("--transitions", action="store_true", help="Meter change and no-change controls")
     group.add_argument("--short", action="store_true", help="Eight-bar solo guitar excerpts")
     group.add_argument("--private", type=Path, help="Local aligned reference JSON")
     group.add_argument("--quick-from", type=Path, help="Measure quick chords against a scored run")

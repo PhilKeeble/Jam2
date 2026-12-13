@@ -2,6 +2,7 @@
 #include "Hash.hpp"
 #include "Json.hpp"
 #include "Pipeline.hpp"
+#include "Postprocess.hpp"
 #include "Wav.hpp"
 
 #include <algorithm>
@@ -107,7 +108,7 @@ int main(int argc, char** argv)
         options.inference.directML = false;
         options.seed = 1234;
         options.requestedBpm = 120.0;
-        options.requestedMeter = 4;
+        options.requestedMeter = 5;
         options.reuseStems = true;
         options.timeStretch = false;
         options.arrangementLoop = true;
@@ -150,13 +151,19 @@ int main(int argc, char** argv)
                         return left.first < right.first;
                     }),
             "pipeline reports every checkpoint in monotonic completion order");
-        require(result.analysis.bpm == 120.0 && result.analysis.beatsPerBar == 4 &&
+        require(result.analysis.bpm == 120.0 && result.analysis.beatsPerBar == 5 &&
                 result.analysis.beats.size() >= 4 && !result.analysis.chords.empty() &&
                 !result.sections.empty() && result.timings.contains("total_seconds") &&
                 result.timings.contains("separation_realtime_factor") &&
                 result.timings.at("audio_duration_seconds") == 6.0,
             "pipeline retains requested timing and complete musical/timing analysis");
 
+        const Json tempo = Json::parse(readText(sourceRoot / "tempo.json"));
+        require(tempo.get("beats_per_bar").integerValue() ==
+                    inferMeter(result.analysis.beats, result.analysis.downbeats) &&
+                tempo.get("project_bpm").numberValue() == std::round(result.analysis.detectedBpm) &&
+                tempo.get("pulse_regions").isArray(),
+            "tempo cache keeps detected timing independent of export overrides");
         const Json stemsReport = Json::parse(readText(sourceRoot / "stems.json"));
         const Json analysisReport = Json::parse(readText(result.analysisReport));
         const Json complete = Json::parse(readText(sourceRoot / "progress.json"));
@@ -172,7 +179,7 @@ int main(int argc, char** argv)
             "pipeline reports a cached separation and current complete output formats");
 
         const auto stereoPath = root / "stereo.wav";
-        writeWavPcm16(stereoPath, syntheticMusic(22050, 0.1, 2));
+        writeWavPcm16(stereoPath, syntheticMusic(22050, 6.0, 2));
         PipelineOptions stereo = options;
         stereo.input = stereoPath;
         const auto stereoRoot = stereo.projectRoot / "analysis" / "sources" /
@@ -186,11 +193,14 @@ int main(int argc, char** argv)
         std::filesystem::copy_file(
             result.jamjar, stereoSongRoot / result.jamjar.filename(),
             std::filesystem::copy_options::overwrite_existing);
+        std::filesystem::copy(stemsRoot, stereoRoot / "stems", std::filesystem::copy_options::recursive);
         const PipelineResult stereoResult = runPipeline(stereo);
-        require(stereoResult.cached &&
+        require(!stereoResult.cached &&
+                Json::parse(readText(stereoResult.analysisReport)).get("input").get("sha256").stringValue() ==
+                    sha256File(stereoPath) &&
                 std::filesystem::is_regular_file(stereoResult.analysisReport) &&
                 std::filesystem::is_regular_file(stereoResult.jamjar),
-            "pipeline downmixes stereo WAV input instead of rejecting analysis");
+            "pipeline analyzes a stereo source rather than accepting a copied mono report");
 
         std::vector<std::pair<int, std::string>> cachedProgress;
         const PipelineResult cached = runPipeline(options,
@@ -203,9 +213,14 @@ int main(int argc, char** argv)
                     {100, "cached"}},
             "current analysis and JamJar return through the one-step cache path");
 
+        auto changed = options;
+        changed.requestedMeter = 3;
+        const PipelineResult remapped = runPipeline(changed);
+        require(!remapped.cached && remapped.analysis.beatsPerBar == 3 && runPipeline(changed).cached,
+            "a changed signature never returns the previous grid");
         writeText(result.analysisReport, "{malformed");
         std::vector<std::pair<int, std::string>> refreshedProgress;
-        const PipelineResult refreshed = runPipeline(options,
+        const PipelineResult refreshed = runPipeline(changed,
             [&](int percent, const std::string& stage) {
                 refreshedProgress.emplace_back(percent, stage);
             });

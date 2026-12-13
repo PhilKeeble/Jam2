@@ -11,11 +11,16 @@
 namespace jamtaster::native {
 
 struct Matrix;
+struct BeatAnalysis;
 
-inline constexpr int kTempoRevision = 4;
+inline constexpr int kTempoRevision = 5;
+void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& result);
+std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
+    const std::vector<double>& downbeats);
 void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats,
     std::vector<double>& downbeats);
-void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats);
+void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats,
+    const std::vector<float>& logits = {});
 void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats);
 double estimateBpm(const std::vector<double>& beats);
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback = 4);
@@ -46,6 +51,6 @@ std::vector<DrumHit> classifyCymbals(const std::vector<DrumHit>& drums,
 std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double duration,
     const std::map<std::string, AudioBuffer>& stems, int minimumInternalBars = 8,
     int maximumSections = 11);
-std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration);
+std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration, bool timeStretch = true);
 
 } // namespace jamtaster::native

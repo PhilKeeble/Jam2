@@ -1,6 +1,7 @@
 #include "BeatThis.hpp"
 #include "ChordMini.hpp"
 #include "DemucsAdapter.hpp"
+#include "Export.hpp"
 #include "FileSystem.hpp"
 #include "Hash.hpp"
 #include "Json.hpp"
@@ -196,8 +197,14 @@ Json detectTempo(
     const bool force = request.get("force").boolValue(
         request.get("options").get("force").boolValue(false));
     if (!force && std::filesystem::is_regular_file(jamtaster::native::filesystemIoPath(resultPath))) {
-        const auto saved = readJson(resultPath);
-        if (saved.get("revision").integerValue() == jamtaster::native::kTempoRevision) {
+        Json saved;
+        try { saved = readJson(resultPath); }
+        catch (const std::runtime_error&) { /* Recompute a damaged cache. */ }
+        if (saved.get("revision").integerValue() == jamtaster::native::kTempoRevision &&
+            saved.get("format").stringValue() == "jamtaster-tempo-v1" &&
+            saved.get("source_sha256").stringValue() == sourceHash &&
+            saved.get("bpm").numberValue() > 0 && saved.get("beats").isArray() &&
+            saved.get("downbeats").isArray() && saved.get("pulse_regions").isArray()) {
             emitProgress(100, "tempo", "Using saved tempo analysis");
             return saved;
         }
@@ -211,11 +218,9 @@ Json detectTempo(
         0, inferenceOptions(request));
     jamtaster::native::BeatThis analyzer(model, threadCount(request), &acceleration);
     const auto analysis = analyzer.analyze(audio);
-    std::vector<double> beats(analysis.beats.begin(), analysis.beats.end());
-    std::vector<double> downbeats(analysis.downbeats.begin(), analysis.downbeats.end());
-    jamtaster::native::refinePulseGrid(beats, downbeats);
-    jamtaster::native::refineBarAccents(audio, beats, downbeats);
-    const double bpm = jamtaster::native::estimateBpm(beats);
+    jamtaster::native::Analysis pulse;
+    jamtaster::native::trackPulse(audio, analysis, pulse);
+    const double bpm = pulse.detectedBpm;
 
     Json result = Json::object();
     result["format"] = "jamtaster-tempo-v1";
@@ -229,9 +234,10 @@ Json detectTempo(
     result["inference"] = acceleration.diagnostics();
     result["bpm"] = bpm;
     result["project_bpm"] = std::round(bpm);
-    result["beats_per_bar"] = jamtaster::native::inferMeter(beats, downbeats);
-    result["beats"] = jamtaster::native::jsonNumbers(beats);
-    result["downbeats"] = jamtaster::native::jsonNumbers(downbeats);
+    result["beats_per_bar"] = pulse.beatsPerBar;
+    result["pulse_regions"] = jamtaster::native::pulseRegionsJson(pulse.pulseRegions);
+    result["beats"] = jamtaster::native::jsonNumbers(pulse.beats);
+    result["downbeats"] = jamtaster::native::jsonNumbers(pulse.downbeats);
     result["elapsed_seconds"] = elapsed(started);
     writeText(resultPath, result.dump(2));
     updateIndex(projectRoot, sourceHash, input, {{"tempo", resultPath}});

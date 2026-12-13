@@ -21,6 +21,7 @@ struct JamJarExport {
 };
 
 std::string portableSlug(const std::string& name);
+Json pulseRegionsJson(const std::vector<PulseRegion>& regions);
 Json analysisJson(const Analysis& analysis, const std::vector<SectionChoice>& sections,
     const std::map<std::string, double>& timings, const std::filesystem::path& input,
     const std::string& sourceHash, int sampleRate, std::size_t frames, int channels,

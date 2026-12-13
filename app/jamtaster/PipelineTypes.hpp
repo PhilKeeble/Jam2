@@ -53,9 +53,17 @@ struct ChordEvidence {
     std::vector<std::pair<std::string, double>> candidates;
 };
 
+struct PulseRegion {
+    double start = 0;
+    double bpm = 0;
+    int pulses = 0;
+    int supportingBars = 0;
+};
+
 struct Analysis {
     std::vector<double> beats;
     std::vector<double> downbeats;
+    std::vector<PulseRegion> pulseRegions;
     double detectedBpm = 0.0;
     double bpm = 0.0;
     int beatsPerBar = 4;

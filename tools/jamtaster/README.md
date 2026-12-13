@@ -32,6 +32,16 @@ WAVs of a previous run for the same corpus. The script checks the input
 hash in the stem manifest and separation model hashes first. Compare
 downstream times separately from full cold runs.
 
+Use `--transitions` to join Jam2 pop, waltz and pop with two known changes,
+plus a second example containing the same pop repeated without changes.
+Optional private `signature_changes` entries contain `start` in seconds,
+`bpm` and `pulses` per bar, starting with the initial region. The scorer
+matches changes within 500 ms, reports the fraction of annotated time
+with matching grouping and BPM within 4%, and separates half/double time.
+Missing regions earn no duration credit. Check beat and downbeat F1 as
+well, since matching grouping alone does not verify the phase. Written
+note units are independent. Keep reference files and all audio local.
+
 ## Optional chord experiments
 
 Use the same scored run for input to each experiment. For a quick preview

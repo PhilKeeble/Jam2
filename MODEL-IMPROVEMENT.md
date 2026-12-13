@@ -42,15 +42,15 @@ Tick only after implementation, relevant native tests and measured checks.
 Update the evidence log after each experiment, including rejected changes.
 
 - [x] Establish baseline tooling and named development / held-out cases.
-- [ ] Expand the corpus with short solo recordings, contrast pairs, complete
+- [x] Expand the corpus with short solo recordings, contrast pairs, complete
   mixes and independent aligned references. Validate timestamps, duration,
   hash, repeat expansion, edits and annotation scope. Add missing metrics.
-- [ ] Compare ChordMini, Jiang and ChordFormer on identical inputs. Inspect
+- [x] Compare ChordMini, Jiang and ChordFormer on identical inputs. Inspect
   sources, licenses, architecture and dictionaries, verify original versus
   exported output, benchmark one, three and five folds where feasible,
   CPU and DirectML, cold/warm latency, memory, size, and quality by chord
   family. Measure inversions separately. Document selection and fallback.
-- [ ] Improve offline BPM using multi-beat timing, robust estimation and
+- [x] Improve offline BPM using multi-beat timing, robust estimation and
   local variation. Keep BPM-only and full analysis consistent. Invalidate
   stale caches. Measure half/double-time errors separately.
 - [ ] Reconstruct beats/downbeats using activations and supporting onsets
@@ -311,3 +311,90 @@ averaged before the original HMM with the extended dictionary.
   switch path can stop track transport and reset the absolute beat if
   bank timing changes. Keep inferred local changes in source analysis.
   No edits to epochs, grid scheduling, bank switches or the wire protocol.
+
+### Pulse and meter, rounds 5 and 6
+
+* BPM-only and full analysis use the same pulse selection. Reuse the 50 Hz
+  log-mel frontend for onset strength. For single missing beats, a local
+  activation peak must support the timing. In `short-tempo05`, using the
+  peak alone cost a match on SS1 at 68 BPM. Blending it with the neighbour
+  midpoint restored that match in `short-tempo06`. The 187 BPM excerpt
+  moved from 93.53 to 187.05 with beat/downbeat F1 from 65.3/61.5 to
+  98.5/94.1%. Other short scores held. All six stayed together.
+* For fast duple readings require an observed run of shorter intervals,
+  consistent attacks and a recurring bar phase. At 85% required bar support
+  bebop remained at half tempo with 82/97 votes. At 80% `bebop-06` gives
+  220.08 BPM, 373/374 matched beats and 94/94 downbeats (previous F1
+  68.3/85.9%). This threshold needs unseen music. Avoid collapsing noisy
+  subdivisions across multiple stable groups. Blessed Be 99.0/99.5% held.
+* `--transitions` joins complete Jam2 pop, waltz, pop renders with known
+  tempo and grouping boundaries. Also repeat pop three times without a
+  musical change. Keep this separate from the original frozen cases.
+  In `transitions-01` the model took 22 s to settle into the waltz.
+  Require four stable bars and at least twelve pulses for local timing.
+  Extend a new tempo back across disorder only if the candidate bars fit
+  a prior boundary and intervening attacks independently confirm the grid.
+  `transitions-02` moved beat/downbeat F1 from 88.5/80.3 to 99.3/99.1%.
+  Both meter boundaries matched with 8.53 ms mean absolute error. Neither
+  region nor section cuts appeared on the repeated-pop control.
+* The same analysis on Genesis in `mixed-02` still reports 90/4 followed
+  by 135/4 at 138.8 s. This misses the written half-time relationship and
+  late triple group. Do not force every 90 BPM performance into 180.
+  Source pulse regions are diagnostic, with a warning on sustained change.
+  Preserve the single project grid and distinguish source beats from written
+  note values. Ten targeted Release checks including four-peer sharing and
+  jam sync passed for the rhythm work.
+
+### More independent reference material
+
+* Matched the two purchased jazz masters against
+  [JAAH](https://github.com/MTG/JAAH) and three Abbey Road 2019 tracks
+  against [Isophonics](https://isophonics.net/content/reference-annotations-beatles).
+  No additional inference models. Local reference manifests contain hashes
+  of the recordings, decoded audio and annotations. For each file, map
+  annotation time to seconds using offset plus rate times annotation time.
+  Search independently with 10 ms spectral flux, check the first audible
+  attack and consistency over the duration. Exclude out-of-file beats.
+* Development `private/study-dev.json` uses Blues for Alice (−0.240 s,
+  1.00090) and Come Together (−1.040 s, 1.00110). Frozen
+  `private/study-holdout.json` holds Giant Steps (0, 1.0), Something
+  (−0.340 s, 1.00090) and Here Comes the Sun (−0.300 s, 1.00100).
+  The first Giant Steps attack at 0.227 s supports the first written beat
+  at 0.250 s. Flux alone also supports adjacent whole beats. Treat those
+  results as provisional. Exclude unlabelled JAAH tail bars from harmony
+  scoring and combine consecutive solos by the same instrument for macro
+  boundaries. These are annotated changes, not the complete played voicings.
+  Some published recordings may have contributed to upstream model training.
+* `real-01` beat/downbeat F1 was 99.78/100% on Blues for Alice and
+  99.15/96.7% on Come Together. Two of five and four of five cuts
+  respectively fell within 500 ms. `real-models-01` strict harmony
+  agreement for BTC, five-fold Jiang and five-fold ChordFormer was
+  14.9/27.8/30.8% on Blues for Alice and 49.7/90.0/87.8% on Come Together.
+  Three-fold ChordFormer gave 90.8% on the latter. The original Isophonics
+  label is D minor for significant stretches that BTC calls D minor 7.
+* A fresh Windows process per graph, ONNX Runtime DirectML 1.22.0, four
+  threads, one fold, three runs of zeros at each native graph shape.
+  Process working set growth in MiB for BTC / Jiang / ChordFormer was
+  37 / 43 / 137 CPU, 296 / 372 / 306 DirectML. These include runtime
+  setup, exclude GPU-local memory and are not whole-song peaks. ChordFormer
+  DirectML output is still unusable. Keep BTC as default, with Jiang the
+  more practical alternative for a later native integration decision.
+  It needs the right CQT, dictionary and sequence decoder. Neither neural
+  graph alone produces the measured labels.
+
+### Export and cache follow-through
+
+* `transitions-03` exposed one extra attack in the middle of the waltz.
+  Despite good F1 it broke the anchor count, causing duration-based export
+  at 88 pulses. Reject a lone subdivision only with intact main pulses
+  and consistent neighbouring bars. When the detected local count fits
+  whole destination bars, supports a complete region and stays within 25%
+  of the expected count, retain it for stretched audio. `transitions-04`
+  now has 64 / 72 / 64 pulses and complete waltz anchors. This preserves
+  the pulse count on the shared 102 BPM grid. Its accents remain project
+  4/4, so the 24 waltz bars occupy 18 project bars. No-stretch keeps
+  elapsed timing. No automatic bank timing switch.
+* Cache validation checks the input hash and conversion settings, including
+  requested meter, BPM and stretch. A stale mono report no longer masks
+  stereo inference in the pipeline test. BPM-only results keep measured
+  values independent of manual overrides.

@@ -246,6 +246,7 @@ int main(int argc, char** argv)
         require(tempo.exitCode == 0 && tempoResult.value(QStringLiteral("format")).toString() ==
                     QStringLiteral("jamtaster-tempo-v1") &&
                 tempoResult.value(QStringLiteral("bpm")).toDouble() > 20.0 &&
+                tempoResult.value(QStringLiteral("pulse_regions")).isArray() &&
                 tempoResult.value(QStringLiteral("device")).toString() == QStringLiteral("cpu") &&
                 !tempoResult.value(QStringLiteral("inference")).toObject().value(QStringLiteral("reason")).toString().isEmpty() &&
                 hasProgress(tempo, QStringLiteral("tempo"), 5) &&

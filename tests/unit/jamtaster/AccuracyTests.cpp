@@ -91,6 +91,45 @@ QJsonObject events(const Times& reference, const Times& prediction, double toler
     return result;
 }
 
+QJsonObject regionScore(const QJsonArray& reference, const QJsonArray& detected, double duration)
+{
+    const auto boundaries = [&](const QJsonArray& list) {
+        QJsonArray starts;
+        for (auto item : list) {
+            const auto region = item.toObject();
+            check(region["pulses"].toInt() > 0 && region["bpm"].toDouble() > 0, "Invalid pulse region");
+            starts.append(region["start"]);
+        }
+        auto values = times(starts, duration);
+        if (!values.empty()) values.erase(values.begin());
+        return values;
+    };
+    QJsonObject result = events(boundaries(reference), boundaries(detected), .5);
+    double covered = 0, grouped = 0, exact = 0, factor = 0;
+    for (int i = 0; i < reference.size(); ++i) {
+        const auto ref = reference[i].toObject();
+        const double end = i+1 < reference.size() ? reference[i+1].toObject()["start"].toDouble() : duration;
+        covered += end - ref["start"].toDouble();
+        for (int j = 0; j < detected.size(); ++j) {
+            const auto pred = detected[j].toObject();
+            const double until = j+1 < detected.size() ? detected[j+1].toObject()["start"].toDouble() : duration;
+            const double start = std::max(ref["start"].toDouble(), pred["start"].toDouble());
+            const double length = std::max(0., std::min(end, until)-start);
+            const double ratio = pred["bpm"].toDouble() / ref["bpm"].toDouble();
+            if (ref["pulses"] == pred["pulses"]) {
+                grouped += length;
+                if (std::abs(ratio-1.) <= .04) exact += length;
+            }
+            if (std::abs(2*ratio-1.) <= .04 || std::abs(.5*ratio-1.) <= .04) factor += length;
+        }
+    }
+    check(covered > 0, "No annotated region duration");
+    result["grouping_fraction"] = grouped / covered;
+    result["tempo_and_grouping_fraction"] = exact / covered;
+    result["half_or_double_fraction"] = factor / covered;
+    return result;
+}
+
 struct Harmony {
     int root;
     QString quality;
@@ -354,6 +393,10 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
         const double bpm = ref["bpm"].toDouble();
         check(bpm > 0, "Invalid reference BPM");
         result["reference_bpm"] = bpm;
+        const double ratio = report["detected_bpm"].toDouble() / bpm;
+        result["tempo_ratio"] = ratio;
+        result["tempo_factor"] = std::abs(ratio - 1.) <= .04 ? "correct" :
+            std::abs(2*ratio-1.) <= .04 ? "half" : std::abs(.5*ratio-1.) <= .04 ? "double" : "other";
         result["bpm_absolute_error"] = std::abs(report["detected_bpm"].toDouble() - bpm);
     }
     if (ref.contains("pulses")) {
@@ -362,6 +405,9 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
         result["pulse_count_correct"] = ref["pulses"] == a["beats_per_bar"];
         result["written_signature"] = ref["signature"];
     }
+    if (ref.contains("signature_changes"))
+        result["region_changes"] = regionScore(ref["signature_changes"].toArray(), a["pulse_regions"].toArray(), duration);
+    result["pulse_regions"] = a["pulse_regions"];
     double gaps = 0, overlaps = 0, previous = 0;
     for (const auto item : report["selected_sections"].toArray()) {
         const auto choice = item.toObject();
@@ -491,6 +537,15 @@ void benchmark(const QString& directory, const QString& models)
 
 void metricTests()
 {
+    const QJsonObject four{{"start",0.},{"bpm",120},{"pulses",4}};
+    const QJsonObject three{{"start",8.},{"bpm",90},{"pulses",3}};
+    const QJsonObject half{{"start",8.},{"bpm",45},{"pulses",3}};
+    const auto mixed = regionScore({four,three}, {four,half}, 16.);
+    check(mixed["matched"].toInt() == 1 && mixed["grouping_fraction"].toDouble() == 1. &&
+          mixed["tempo_and_grouping_fraction"].toDouble() == .5 &&
+          mixed["half_or_double_fraction"].toDouble() == .5 &&
+          regionScore({four}, {}, 16.)["grouping_fraction"].toDouble() == 0.,
+          "Measure boundaries, time-weighted grouping, tempo factors and missing regions separately");
     const auto pitches = instrumentEvents({{"40",{.1,.4}}}, {{"40",{.11}}, {"52",{.4}}}, false);
     check(pitches["f1"].toDouble() == .5 && drumGroup(40) == drumGroup(QStringLiteral("Snare")) &&
           drumGroup(36) != drumGroup(38), "An octave or lane error cannot count as an onset match");
