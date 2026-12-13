@@ -1,5 +1,4 @@
 #include "Acceleration.hpp"
-#include "ModelFiles.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,7 +23,7 @@ namespace jamtaster::native {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::array names{"htdemucs_ft_0", "htdemucs_ft_1", "htdemucs_ft_2",
-    "htdemucs_ft_3", "beat_this", "chordmini_btc", "basic_pitch", "adtof_cnn", "jiang"};
+    "htdemucs_ft_3", "beat_this", "basic_pitch", "adtof_cnn", "jiang"};
 constexpr size_t index(Network n) { return static_cast<size_t>(n); }
 
 #ifdef _WIN32
@@ -111,7 +110,7 @@ struct Session {
         std::unique_ptr<OrtSessionOptions, decltype(api.ReleaseSessionOptions)> guard(o, api.ReleaseSessionOptions);
         rt.check(api.DisableMemPattern(o));
         rt.check(api.SetSessionExecutionMode(o, ORT_SEQUENTIAL));
-        rt.check(api.SetSessionGraphOptimizationLevel(o, n == Network::Chord ? ORT_ENABLE_BASIC : ORT_ENABLE_ALL));
+        rt.check(api.SetSessionGraphOptimizationLevel(o, ORT_ENABLE_ALL));
         rt.check(api.SetInterOpNumThreads(o, 1));
         rt.check(api.SetIntraOpNumThreads(o, 2));
         if (n == Network::Beat) rt.check(api.AddFreeDimensionOverrideByName(o, "frames", 1500));
@@ -140,8 +139,6 @@ struct Session {
             out[2] = "StatefulPartitionedCall:0"; outputCount = 3; break;
         case Network::Jiang:
             in[0] = "cqt"; out[0] = "probabilities"; outputCount = 1; break;
-        case Network::Chord:
-            in[0] = "cqt"; out[0] = "chord_logits"; outputCount = 1; break;
         case Network::DrumFeatures:
             in[0] = "log_filterbank"; out[0] = "/Reshape_output_0"; outputCount = 1; break;
         default: break;
@@ -237,12 +234,10 @@ Acceleration::Acceleration(const std::filesystem::path& root, Workload job,
     try {
         auto& state = *impl_;
         state.runtime = std::make_unique<Runtime>(options.adapter);
-        const auto chord = hasJiang(root) ? Network::Jiang : Network::Chord;
         for (size_t i = 0; i < names.size(); ++i) {
             const Network n = static_cast<Network>(i);
             if (job == Workload::Tempo && n != Network::Beat) continue;
-            if ((n == Network::Jiang || n == Network::Chord) && n != chord) continue;
-            if (job == Workload::Chords && n != chord) continue;
+            if (job == Workload::Chords && n != Network::Jiang) continue;
             if (job == Workload::Separation && n > Network::Vocals) continue;
             if (job == Workload::AnalysisWithStems && n <= Network::Vocals) continue;
             auto load = [rt = state.runtime.get(), n, file = root / (std::string(names[i]) + ".onnx"), frames] {

@@ -140,28 +140,6 @@ void testAdtofFeatures()
     require(maximum > 0.1F, "non-silent ADTOF feature");
 }
 
-void testChordFeatures()
-{
-    const auto input = sine(22050, 1, 1.0).samples;
-    const auto features = jamtaster::native::chordMiniLogCqt(input);
-    require(features.rows == 11, "ChordMini frame count");
-    require(features.columns == 144, "ChordMini CQT bin count");
-    float maximum = -100.0F;
-    for (float value : features.values) {
-        require(std::isfinite(value), "finite ChordMini feature");
-        maximum = std::max(maximum, value);
-    }
-    require(maximum > -3.0F, "non-silent ChordMini feature");
-    std::vector<float> note(44100);
-    for (int i = 0; i < 22050; ++i) note[i] = static_cast<float>(std::sin(2 * 3.14159265359 * 440 * i / 22050));
-    const auto tone = jamtaster::native::chordMiniLogCqt(note);
-    require(std::abs(std::exp(tone.at(6, 90)) - 20.84) < .25 &&
-            tone.at(6,90) > tone.at(6,88) && tone.at(6,90) > tone.at(6,92),
-        "A4 occupies the expected constant-Q bin with a square-root-length gain");
-    require(tone.at(12,90) < -10, "A4 decays within one hop after the release");
-    requireThrows([] { (void)jamtaster::native::chordMiniLogCqt({}); }, "empty harmonic input");
-}
-
 void testWavRoundTrip()
 {
     const auto path = std::filesystem::temp_directory_path() /
@@ -212,7 +190,7 @@ void testPipelineUtilities()
     require(jamtaster::native::portableSlug("  My / Song?!  ") == "My_Song",
         "portable song slug");
     require(jamtaster::native::normalizeChord("A:min7") == "Am7",
-        "ChordMini to Jam2 chord normalization");
+        "Chord quality normalization");
     require(jamtaster::native::normalizeChord("Bb:maj6") == "Bb6" &&
             jamtaster::native::normalizeChord("D7sus4") == "D7sus4" &&
             jamtaster::native::normalizeChord("Eb11") == "Eb11" &&
@@ -418,7 +396,7 @@ void testPostprocessBoundaries()
     using namespace jamtaster::native;
 
     const auto [chromaLabels, chromaEvidence] = analyzeChromaChords(
-        sine(22050, 1, 2.0), {0.0, 0.5, 1.0, 1.5});
+        Matrix{22,144,std::vector<float>(22*144,-1.f)}, {0.0, 0.5, 1.0, 1.5}, 2.0);
     require(!chromaLabels.empty() && chromaEvidence.size() == 4 &&
             !chromaEvidence.front().candidates.empty(),
         "chroma analysis emits one ranked evidence row per beat interval");
@@ -1071,7 +1049,6 @@ int main()
         testResampler();
         testMel();
         testAdtofFeatures();
-        testChordFeatures();
         testWavRoundTrip();
         testWavMixAndCrop();
         testPipelineUtilities();

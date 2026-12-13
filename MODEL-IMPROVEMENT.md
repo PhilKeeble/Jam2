@@ -1,6 +1,6 @@
 # JamTaster improvement plan and evidence log
 
-Branch `jamtasting` · Second evaluation complete · Initial benchmark commit `f0a007c`
+Branch `jamtasting` · Jiang-only migration · Initial benchmark commit `f0a007c`
 
 ## Round two
 
@@ -848,9 +848,8 @@ quality of stretching. The four-peer tests use deterministic fixtures.
 ### Decision and scope
 
 Use the five-fold Jiang graph alone for full analysis and Find Chords.
-The worker chooses one chord graph when it creates its sessions. It can
-still use ChordMini for older model packs. A Jiang pack works without a
-BTC file. The development build retains BTC for matched comparisons.
+At the time of this comparison the worker could still load ChordMini for
+older packs. The subsequent package migration removed this fallback.
 No changes to metronome timing, network protocols, epochs, section
 thresholds or stem separation. The analysis and quick preview caches
 now include the recognizer and have new format revisions.
@@ -1049,3 +1048,63 @@ event counts, as chord context feeds both. No live timing edits.
   voicings. Retain the exact and identity scores separately. The present
   evidence supports one active model and does not establish an absolute
   accuracy ceiling.
+
+## Jiang-only package and follow-up priorities
+
+The production worker, Find Chords, the native scorer and the release
+model list now use Jiang as their only chord recognizer. Keep the previous
+BTC scores and vocabulary subset for historical comparisons. New captures
+contain only Jiang events and probability matrices. The fixed, sequence
+and solo decoder experiments still run locally.
+
+The dialog offers **Update models** for a ChordMini installation missing
+Jiang. It shows the full archive size and describes the replacement before
+approval. The installer verifies the downloaded pack, installs it and then
+removes the old graph and its JSON sidecar. A check alone never removes
+files. If a valid Jiang pack already contains old files it works offline.
+Installations without either graph get the ordinary download flow.
+
+### Rhythm review of the frozen round-three results
+
+Recounted matched, predicted and reference events from `jt3-unseen-base`,
+`jt3-songs-base` and `jt3-forms-3` at 70 ms tolerance. Across these 22
+evaluation mixes, beat F1 was 92.04% (2,678 matches, 2,728 predictions,
+3,091 references) and downbeat F1 was 87.15% (695, 847, 748). Only
+16 had a single reference BPM. Fifteen were within 0.23 BPM. These are
+existing measurements on a different set from the early development runs.
+
+On the 12 new Jam2 forms, beat F1 was 97.27% and downbeat F1 was 83.68%.
+Eleven tempos were within 0.23 BPM. Punk ran at 98.07 against 196 BPM,
+with two pulses per bar instead of four. Bossa and country 6/8 both
+returned four instead of two. Bebop had the right pulse count and
+214.22 against 214 BPM but only 25.5% downbeat F1.
+
+1. Test alternative local pulse speeds, bar starts and subdivisions
+   together. Use sustained agreement across drum attacks, bass, guitar
+   and neighbouring bars. Score tempo, grouping and phase independently
+   on fresh examples. Check internal bar anchors on export before
+   applying any grid changes. Keep this work outside live sync and epochs.
+2. Mark audible, sustained musical changes independently of score labels.
+   Include repeated grooves, solo changes over a fixed backing and short
+   clips with no change. Track extra cuts and missed returns separately.
+3. Measure bass octave and overlapping note errors, ghost snares and
+   hi-hat attacks on isolated recordings and the same parts separated
+   from the mix. This can distinguish transcription errors from leakage.
+4. Extend the chord references with independent played inversions,
+   rootless voicings and dense jazz. Keep track of false added notes
+   alongside exact quality, bass and root agreement.
+
+### Migration verification
+
+* The Release build and nine focused CTests passed, including packaging,
+  CPU and DirectML models, the dialog, download failures and cancellation.
+* Reused the hash-matched stems of six eight-bar guitar clips in
+  `jiang-only-01`. All final scores, pulse regions, section counts and
+  BPM matched `jt3-short-final`. All six remained whole. Replayed the
+  three decoder variants from fresh original-audio Jiang captures.
+  An initial attempt to score with capture mode still set rejected the
+  nonempty directory. Running scoring alone succeeded.
+* Verified the application and full model archives locally. Both pin
+  `models-91739b69827fd918`. The model ZIP is 486,933,559 bytes and
+  contains ten verified ONNX graphs, their sidecars and the notice.
+  No upload. Publish the matching model release with the app rollout.

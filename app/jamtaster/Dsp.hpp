@@ -24,6 +24,5 @@ AudioBuffer resampleSinc(const AudioBuffer& input, int targetSampleRate);
 Matrix beatThisLogMel(const std::vector<float>& mono22050);
 Matrix adtofLogFilterbank(const std::vector<float>& mono44100);
 std::vector<float> halfRate(const std::vector<float>& samples);
-Matrix chordMiniLogCqt(const std::vector<float>& mono22050);
 
 } // namespace jamtaster::native

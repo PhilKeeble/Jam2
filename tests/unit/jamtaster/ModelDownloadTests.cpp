@@ -138,7 +138,7 @@ struct Fixture {
         payload(QDir(path).filePath(QStringLiteral("payload")))
     {
         names = {QStringLiteral("adtof.onnx"), QStringLiteral("basic_pitch.onnx"),
-            QStringLiteral("beat_this.onnx"), QStringLiteral("chordmini_btc.onnx"),
+            QStringLiteral("beat_this.onnx"), QStringLiteral("jiang.onnx"),
             QStringLiteral("htdemucs_ft_0.onnx"), QStringLiteral("htdemucs_ft_1.onnx"),
             QStringLiteral("htdemucs_ft_2.onnx"), QStringLiteral("htdemucs_ft_3.onnx")};
         QJsonArray files;
@@ -204,6 +204,12 @@ void testInstalled(Fixture& fixture)
     waitFor([&] { return !service.busy(); });
     require(service.status().state == ModelDownloadService::State::Ready && network.requests.isEmpty() && mainThread,
         "verified installed models are ready without network and callbacks stay on GUI thread");
+    const auto legacy = QDir(fixture.models).filePath(QStringLiteral("chordmini_btc.onnx"));
+    write(legacy, "old");
+    service.check();
+    waitFor([&] { return !service.busy(); });
+    require(service.status().state == ModelDownloadService::State::Ready && !service.replacingChordMini() &&
+        network.requests.isEmpty() && read(legacy) == "old", "valid Jiang pack ignores obsolete files on check");
     write(QDir(fixture.models).filePath(fixture.names.front()), "damaged");
     fixture.configure(network);
     fixture.missing(service);
@@ -216,7 +222,12 @@ void testDownload(Fixture& fixture)
     Network network;
     fixture.configure(network);
     ModelDownloadService service(fixture.root, fixture.models, nullptr, &network);
+    const auto legacy = QDir(fixture.models).filePath(QStringLiteral("chordmini_btc.onnx"));
+    write(legacy, "old");
+    write(legacy+".json", "old metadata");
+    write(legacy+".notes", "untouched");
     fixture.missing(service);
+    require(service.replacingChordMini() && read(legacy)=="old", "old pack survives checking");
     require(network.requests.size() == 1 && service.downloadBytes() == fixture.archive.size(), "only metadata before approval with exact compressed size");
     bool installing = false;
     int heartbeat = 0;
@@ -233,6 +244,9 @@ void testDownload(Fixture& fixture)
         require(read(QDir(fixture.models).filePath(name)) == read(QDir(fixture.payload).filePath(QStringLiteral("models/") + name)), "installed model content");
         require(QFileInfo::exists(QDir(fixture.models).filePath(name + QStringLiteral(".json"))), "sidecar installed");
     }
+    require(!service.replacingChordMini() && !QFileInfo::exists(legacy) &&
+            !QFileInfo::exists(legacy+".json") && read(legacy+".notes")=="untouched",
+        "verified upgrade removes only the retired graph and sidecar");
     require(QFileInfo::exists(QDir(fixture.models).filePath(QStringLiteral("MODEL_NOTICES.md"))), "notice stays beside models");
     fixture.checkCleanup();
     service.check();
@@ -248,6 +262,13 @@ void testErrors(Fixture& fixture)
     require(QFile::remove(QDir(fixture.root).filePath(QStringLiteral("models.json"))), "remove missing-manifest fixture");
     service.check();
     require(service.status().state == ModelDownloadService::State::Failed && network.requests.isEmpty(), "missing manifest fails clearly without guessing a model release");
+    auto stale = fixture.manifest;
+    stale.replace("jiang.onnx", "chordmini_btc.onnx");
+    write(QDir(fixture.root).filePath(QStringLiteral("models.json")), stale);
+    service.check();
+    require(service.status().state == ModelDownloadService::State::Failed &&
+        service.status().message.contains("jiang.onnx") && network.requests.isEmpty(),
+        "outdated manifest cannot approve a legacy model package");
     write(QDir(fixture.root).filePath(QStringLiteral("models.json")), fixture.manifest);
     network.metadataHttp = 404;
     service.check();
@@ -264,6 +285,8 @@ void testErrors(Fixture& fixture)
         service.status().message.contains(QStringLiteral("does not match")), "mismatched model release pin rejected before approval");
     fixture.configure(network);
     fixture.missing(service);
+    const auto legacy = QDir(fixture.models).filePath(QStringLiteral("chordmini_btc.onnx"));
+    write(legacy, "old");
     auto json = QJsonDocument::fromJson(network.metadata).object();
     json.insert(QStringLiteral("sha256"), QString(64, QLatin1Char('0')));
     network.metadata = QJsonDocument(json).toJson();
@@ -272,6 +295,7 @@ void testErrors(Fixture& fixture)
     waitFor([&] { return !service.busy(); });
     require(service.status().state == ModelDownloadService::State::Failed && service.status().message.contains(QStringLiteral("SHA-256")) &&
         !QFileInfo::exists(QDir(fixture.models).filePath(fixture.names.front())), "corrupt ZIP never installs models");
+    require(service.replacingChordMini() && read(legacy) == "old", "corrupt update preserves ChordMini");
     fixture.checkCleanup();
     fixture.configure(network);
     fixture.missing(service);
@@ -386,6 +410,8 @@ void testDialog(Fixture& fixture)
     // Models remain missing, and the manifest is read from the injected root.
     JamTasterService service(fixture.root, worker);
     const QString dialogModels = QDir(fixture.root).filePath(QStringLiteral("models"));
+    const auto legacy = QDir(dialogModels).filePath(QStringLiteral("chordmini_btc.onnx"));
+    write(legacy, "old");
     JamTasterDialog dialog(service, fixture.root, {}, {}, {}, {}, nullptr, &network);
     dialog.show();
     auto* download = dialog.findChild<QPushButton*>(QStringLiteral("JamTasterDownloadModels"));
@@ -393,7 +419,8 @@ void testDialog(Fixture& fixture)
     auto* label = dialog.findChild<QLabel*>(QStringLiteral("JamTasterModelsStatus"));
     require(download && retry && label, "dialog owns visible model controls");
     waitFor([&] { return download->isVisible(); });
-    require(label->text().contains(QStringLiteral("MB")) && network.requests.size() == 1,
+    require(download->text() == "Update models" && label->text().contains("Jiang") &&
+        label->text().contains("ChordMini") && label->text().contains("MB") && network.requests.size() == 1,
         "dialog shows size and waits for download approval");
     for (auto* button : dialog.findChildren<QPushButton*>()) {
         if (button->text() == QStringLiteral("Analyse Everything"))
@@ -403,19 +430,21 @@ void testDialog(Fixture& fixture)
     answer.setInterval(1);
     QObject::connect(&answer, &QTimer::timeout, [&] {
         if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-            require(message->text().contains(QStringLiteral("MB")), "approval popup describes size");
+            require(message->text().contains("MB") && message->text().contains("Jiang") &&
+                message->text().contains("ChordMini"), "approval describes model replacement and size");
             message->done(QMessageBox::Cancel);
             answer.stop();
         }
     });
     answer.start();
     download->click();
-    require(network.requests.size() == 1, "declining popup starts no archive request");
+    require(network.requests.size() == 1 && read(legacy)=="old", "declining popup starts no archive request");
     network.metadataHttp = 404;
     dialog.reject();
     dialog.show();
     waitFor([&] { return retry->isVisible() && retry->isEnabled() && label->text().contains(QStringLiteral("HTTP 404")); });
-    require(label->text().contains(QStringLiteral("HTTP 404")), "dialog shows release failure inline");
+    require(label->text().contains("Jiang") && label->text().contains("ChordMini") && read(legacy)=="old",
+        "failed download lookup keeps upgrade instructions and the installed files");
     network.metadataHttp = 200;
     retry->click();
     waitFor([&] { return download->isVisible(); });
@@ -433,7 +462,7 @@ void testDialog(Fixture& fixture)
     require(std::any_of(bars.begin(), bars.end(), [](auto* bar) { return bar->isVisible(); }), "download has a visible progress bar");
     dialog.reject();
     QApplication::processEvents();
-    require(!dialog.isVisible() && !service.taskActive() && !QFileInfo::exists(dialogModels + QStringLiteral("/adtof.onnx")), "close cancels download without starting analysis");
+    require(!dialog.isVisible() && !service.taskActive() && read(legacy)=="old" && !QFileInfo::exists(dialogModels + QStringLiteral("/adtof.onnx")), "close cancels download without starting analysis");
     fixture.checkCleanup();
 }
 } // namespace

@@ -29,8 +29,6 @@ enum class VoicingSource { Mix, Guitar };
 std::string refineVoicing(const Matrix& cqt, const std::string& label, double start, double end,
     VoicingSource source = VoicingSource::Mix);
 std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
-    const AudioBuffer& audio, const std::vector<double>& beats);
-std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
     const Matrix& cqt, const std::vector<double>& beats, double duration);
 std::vector<TimedLabel> fuseChordsWithBass(const std::vector<TimedLabel>& chords,
     const std::vector<NoteEvent>& bass);

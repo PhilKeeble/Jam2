@@ -16,7 +16,7 @@
 
 namespace {
 
-using jamtaster::native::requiredModelFiles;
+using jamtaster::native::kRequiredModelFiles;
 
 QString cleanLine(QString value)
 {
@@ -149,17 +149,13 @@ QString JamTasterService::workerPath() const
 QString JamTasterService::resolveModelsPath(const QString& externalModels, const QString& bundledModels)
 {
     const auto complete = [](const QString& path) {
-        for (const char* name : requiredModelFiles(QFileInfo(path).filesystemFilePath()))
+        for (const char* name : kRequiredModelFiles)
             if (!QFileInfo(QDir(path).filePath(QString::fromLatin1(name))).isFile()) return false;
         return true;
     };
     // Downloads and updater installs use the external directory. Older macOS
     // bundles may carry a complete model set inside their Resources directory.
-    if (complete(externalModels)) {
-        if (jamtaster::native::hasJiang(QFileInfo(externalModels).filesystemFilePath()) ||
-            !jamtaster::native::hasJiang(QFileInfo(bundledModels).filesystemFilePath())) return externalModels;
-    }
-    if (!complete(bundledModels)) return externalModels;
+    if (complete(externalModels) || !complete(bundledModels)) return externalModels;
     return bundledModels;
 }
 
@@ -182,7 +178,12 @@ bool JamTasterService::validateBundle(QString& error) const
         return false;
     }
     const QDir models(modelsPath());
-    for (const char* name : requiredModelFiles(models.filesystemPath())) {
+    if (!QFileInfo(models.filePath(jamtaster::native::kChordModelFile)).isFile() &&
+        QFileInfo(models.filePath(jamtaster::native::kLegacyChordModelFile)).isFile()) {
+        error = QStringLiteral("JamTaster now uses Jiang instead of ChordMini. Open JamTaster to update the models.");
+        return false;
+    }
+    for (const char* name : kRequiredModelFiles) {
         if (!QFileInfo(models.absoluteFilePath(QString::fromLatin1(name))).isFile()) {
             error = QStringLiteral("The JamTaster model %1 is missing. Open JamTaster to download the models.")
                 .arg(QString::fromLatin1(name));

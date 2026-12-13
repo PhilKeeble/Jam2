@@ -162,70 +162,6 @@ def _export_beat_this(component_root: Path) -> Path:
     return destination
 
 
-def _load_chordmini_model(component_root: Path):
-    import argparse as argparse_module
-    import importlib.util
-    import types
-    import torch
-
-    root = component_root / "models" / "chordmini"
-    for path in (root, root / "src"):
-        if str(path) not in sys.path:
-            sys.path.insert(0, str(path))
-    utility_package = "src.evaluation.utils"
-    if utility_package not in sys.modules:
-        stub = types.ModuleType(utility_package)
-        stub.__package__ = utility_package
-        stub.__path__ = [str(root / "src" / "evaluation" / "utils")]
-        sys.modules[utility_package] = stub
-    script = root / "src" / "evaluation" / "test.py"
-    spec = importlib.util.spec_from_file_location("jamtaster_native_chordmini", script)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("could not load the pinned ChordMini inference module")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    checkpoint = root / "checkpoints" / "btc_model_best.pth"
-    config = module.HParams.load(str(root / "config" / "ChordMini.yaml"))
-    arguments = argparse_module.Namespace(
-        model_type="BTC", checkpoint=str(checkpoint), model_file=None, seed=42,
-        verbose=False, smooth_predictions=False, smooth_logits=False, kernel_size=9,
-        use_gaussian=False, use_overlap=False, overlap_ratio=None,
-        vote_aggregation="logit", min_segment_duration=0.25,
-    )
-    model, _, _ = module.load_model(
-        str(checkpoint), "BTC", config, torch.device("cpu"), arguments
-    )
-    return model.eval(), checkpoint
-
-
-def _export_chordmini(component_root: Path) -> Path:
-    import torch
-
-    model, checkpoint = _load_chordmini_model(component_root)
-    torch.manual_seed(11)
-    sample = torch.randn(1, 108, 144)
-    with torch.inference_mode():
-        expected = [model(sample).numpy()]
-    destination = MODELS_ROOT / "chordmini_btc.onnx"
-    MODELS_ROOT.mkdir(parents=True, exist_ok=True)
-    torch.onnx.export(
-        model,
-        sample,
-        destination,
-        input_names=["cqt"],
-        output_names=["chord_logits"],
-        opset_version=17,
-        dynamo=False,
-    )
-    parity = _ort_parity(destination, "cqt", sample.numpy(), expected)
-    _export_metadata(
-        destination,
-        {"checkpoint": "chordmini/checkpoints/" + checkpoint.name, "sha256": _sha256(checkpoint)},
-        parity,
-    )
-    return destination
-
-
 def _slice_demucs_gates(path: Path) -> None:
     """Keep the two GLU inputs distinct on DirectML's graph-fusion path."""
     import onnx
@@ -390,7 +326,7 @@ def export_models(args: argparse.Namespace) -> None:
     component_root = Path(args.component_root).resolve()
     _prepare_ml_imports(component_root)
     selected = [args.model] if args.model != "all" else [
-        "beat-this", "basic-pitch", "chordmini", "adtof", "demucs-ft"
+        "beat-this", "basic-pitch", "adtof", "demucs-ft"
     ]
     for name in selected:
         started = time.perf_counter()
@@ -414,8 +350,6 @@ def export_models(args: argparse.Namespace) -> None:
                 {"maximum_absolute_error": 0.0, "mean_absolute_error": 0.0},
             )
             paths = [destination]
-        elif name == "chordmini":
-            paths = [_export_chordmini(component_root)]
         elif name == "adtof":
             paths = _export_adtof(component_root)
         elif name == "demucs-ft":
@@ -753,7 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     export_parser = commands.add_parser("export", help="convert pinned checkpoints to ONNX once")
     export_parser.add_argument(
-        "model", choices=("beat-this", "basic-pitch", "chordmini", "adtof", "demucs-ft", "all")
+        "model", choices=("beat-this", "basic-pitch", "adtof", "demucs-ft", "all")
     )
 
     reference_parser = commands.add_parser("reference", help="write Python reference tensors and events")

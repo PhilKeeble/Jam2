@@ -55,8 +55,7 @@ the same tempo is a musical join but **no change** in pulse grouping.
 
 Use the same scored run for input to each experiment. For a quick preview
 measurement use the following commands after the normal benchmark setup.
-The native scorer verifies both input hashes, replays CPU ChordMini on
-the same WAV and writes `scores.json` inside the experiment. It reports
+The native scorer verifies both input hashes and writes `scores.json` inside the experiment. It reports
 inversions separately on explicitly inverted intervals. Chord qualities
 outside the original BTC vocabulary have their own accuracy measure.
 
@@ -88,7 +87,7 @@ and onnxruntime-directml 1.22.0. The offline experiments also use numba.
 Only the averaged Jiang graph, its metadata and native code are needed
 to run this recognizer in Jam2.
 
-## Native Jiang and ChordMini comparison
+## Native Jiang decoder trials
 
 Use a fresh destination for each run. Export only when rebuilding the
 graph. Check the recorded CPU and DirectML probability errors and graph
@@ -99,8 +98,8 @@ $py = 'artifacts/jamtasting/venv/Scripts/python.exe'
 & $py tools/jamtaster/export_jiang.py artifacts/jamtasting/upstream app/jamtaster/models
 ```
 
-The optional capture mode of the Release corpus test runs both adapters
-on identical audio with four CPU threads. It records cold adapter times,
+The optional capture mode of the Release corpus test runs Jiang
+with four CPU threads. It records cold adapter time,
 chord events and six Jiang probability distributions per frame. Set
 `JAM2_TASTE_ORIGINAL=1` for original WAVs. By default the test reads
 the saved PCM16 other + bass mix. Use the same `JAM2_TASTE_RUN` throughout.
@@ -120,10 +119,7 @@ Remove-Item Env:JAM2_TASTE_EXPERIMENT
 adaptive change costs and reduces the preference for ambiguous silence.
 `solo` adds the recording-level seventh preference. Compare it to the
 native `jiang` capture before later voicing, beat and bass processing.
-`light` rewards ChordMini agreement. `confident` weights it by ChordMini's
-margin. `conditional` and `strong` also weight it by Jiang's uncertainty.
-The decoder reads no reference labels. The C++ scorer checks the input
-hashes. For the two-model cost, count both adapters and the combination.
+The decoder reads no reference labels. The C++ scorer checks input hashes.
 Keep all WAVs, captures and predictions in ignored local storage.
 
 ## Voicing controls
@@ -236,15 +232,15 @@ recordings even two masters of the same song can differ in offset and speed.
   quality matches one of the original 14 BTC qualities after alias handling.
   `btc_vocabulary_accuracy` measures root and quality over just that subset.
   The vocabulary stays fixed when comparing a future model.
-* Replay the production ChordMini adapter on the saved other + bass stems
-  on CPU, including the adapter's smoothing. Compare with the worker's final
+* Replay the production Jiang adapter on the saved other + bass stems
+  on CPU, including sequence decoding. Compare with the worker's final
   labels after all context and grid processing. Replaying with changed code
   can change the adapter result, so save each run's scores before editing.
 * Compare inferred structures and exported section starts separately. Ignore
   the first section start and the end of the file. This test measures boundary
   placement only. It does not grade section names or repeated-section identity.
 
-## First development baseline
+## First development baseline (historical, before the Jiang migration)
 
 Release at `70a0911`, DirectML on RTX 4090, four worker threads, seed 0.
 Both chord passes used DirectML. Values below are percentages except BPM.

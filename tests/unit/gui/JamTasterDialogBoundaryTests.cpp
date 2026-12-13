@@ -153,7 +153,7 @@ BundleFixture makeBundle(const QString& sourceWorker)
     writeFile(fixture.sourceOne, "synthetic source one");
     writeFile(fixture.sourceTwo, "synthetic source two");
     static constexpr std::array<const char*, 8> modelNames{
-        "beat_this.onnx", "basic_pitch.onnx", "chordmini_btc.onnx", "adtof.onnx",
+        "beat_this.onnx", "basic_pitch.onnx", "jiang.onnx", "adtof.onnx",
         "htdemucs_ft_0.onnx", "htdemucs_ft_1.onnx",
         "htdemucs_ft_2.onnx", "htdemucs_ft_3.onnx",
     };

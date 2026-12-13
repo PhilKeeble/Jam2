@@ -68,5 +68,5 @@ The adapted `app/jamtaster/third_party/demucs_onnx` source derives from
 sevagh/demucs.onnx revision `81fa192e6fcc88e35e887f6e6ccce91227f4e6f5` and is
 licensed under MIT; its licence remains beside the source. JamTaster also uses
 model artifacts derived from Demucs, Beat This, Spotify Basic Pitch,
-Music X Lab Jiang, ChordMini, and ADTOF. Exact provenance and model-weight licensing status are
+Music X Lab Jiang, and ADTOF. Exact provenance and model-weight licensing status are
 listed in `app/jamtaster/MODEL_NOTICES.md`.

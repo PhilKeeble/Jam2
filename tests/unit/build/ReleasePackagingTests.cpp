@@ -163,6 +163,13 @@ int main(int argc, char** argv)
         const auto models = QJsonDocument::fromJson(read(modelsManifest)).object();
         require(models.value(QStringLiteral("archive_root")).toString() == QStringLiteral("models/"),
             "application manifest pins the standalone models archive layout");
+        bool hasJiang = false;
+        for (const auto& file : models.value(QStringLiteral("files")).toArray()) {
+            const QString modelName = file.toObject().value(QStringLiteral("path")).toString();
+            require(modelName != QStringLiteral("chordmini_btc.onnx"), "manifest excludes obsolete ChordMini weights");
+            if (modelName == QStringLiteral("jiang.onnx")) hasJiang = true;
+        }
+        require(hasJiang, "application pins a model package with Jiang");
         for (const QByteArray& entry : entries) {
             require(!entry.endsWith(".onnx") && !entry.startsWith("settings/") &&
                     !entry.startsWith("tracks/") && !entry.startsWith("songs/") &&

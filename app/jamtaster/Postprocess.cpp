@@ -770,14 +770,6 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
 }
 
 std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
-    const AudioBuffer& audio,const std::vector<double>& beats)
-{
-    if(beats.empty())return {};
-    const auto mono = resampleSinc(audio.mono(), audio.sampleRate, 22050);
-    return analyzeChromaChords(chordMiniLogCqt(mono), beats, mono.size() / 22050.);
-}
-
-std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
     const Matrix& cqt, const std::vector<double>& beats, double duration)
 {
     if (beats.empty() || cqt.rows == 0) return {};

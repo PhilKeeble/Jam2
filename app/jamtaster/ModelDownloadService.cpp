@@ -1,4 +1,5 @@
 #include "ModelDownloadService.hpp"
+#include "ModelFiles.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -110,6 +111,11 @@ ModelDownloadService::Manifest readManifest(const QString& path)
     }
     require(total == json.value(QStringLiteral("unpacked_bytes")).toInteger() &&
         total < 4LL * 1024 * 1024 * 1024, QStringLiteral("Invalid model installation size."));
+    for (const auto* name : jamtaster::native::kRequiredModelFiles)
+        require(names.contains(QString::fromLatin1(name)),
+            QStringLiteral("The model manifest is missing %1. Reinstall this Jam2 build.").arg(QString::fromLatin1(name)));
+    require(!names.contains(QString::fromLatin1(jamtaster::native::kLegacyChordModelFile)),
+        QStringLiteral("This model manifest still includes ChordMini. Reinstall this Jam2 build."));
     return manifest;
 }
 
@@ -248,6 +254,11 @@ bool ModelDownloadService::busy() const { return reply_ || worker_; }
 void ModelDownloadService::setStatus(State state, QString message, int percent,
     qint64 received, qint64 total)
 {
+    if (state == State::Ready) replacingChordMini_ = false;
+    if (replacingChordMini_ && (state == State::FetchingMetadata || state == State::AwaitingApproval ||
+            state == State::Failed || state == State::Cancelled)) {
+        message.prepend(QStringLiteral("Update the models to use JamTaster. Jiang replaces ChordMini. "));
+    }
     status_ = {state, std::move(message), percent, received, total};
     if (statusChanged) statusChanged();
 }
@@ -283,6 +294,9 @@ void ModelDownloadService::check()
     if (busy()) return;
     cancelled_.store(false);
     try {
+        const QDir models(modelsDirectory_);
+        replacingChordMini_ = QFileInfo(models.filePath(QString::fromLatin1(jamtaster::native::kLegacyChordModelFile))).isFile() &&
+            !QFileInfo(models.filePath(QString::fromLatin1(jamtaster::native::kChordModelFile))).isFile();
         manifest_ = readManifest(manifestPath_);
         // Do not create a model directory merely to check its contents.
         const QString relative = QDir(root_).relativeFilePath(modelsDirectory_);
@@ -315,7 +329,8 @@ void ModelDownloadService::check()
 
 void ModelDownloadService::requestMetadata()
 {
-    setStatus(State::FetchingMetadata, QStringLiteral("Models are missing or damaged. Checking the download size..."));
+    setStatus(State::FetchingMetadata, replacingChordMini_ ? QStringLiteral("Checking the update size...") :
+        QStringLiteral("Models are missing or damaged. Checking the download size..."));
     QNetworkRequest request(QUrl(manifest_.archiveUrl.toString() + QStringLiteral(".json")));
     request.setTransferTimeout(30000);
     request.setRawHeader("User-Agent", "Jam2-model-download");
@@ -358,7 +373,7 @@ void ModelDownloadService::requestMetadata()
                 archiveBytes_ > 0 && archiveBytes_ < 2LL * 1024 * 1024 * 1024 && validHash(archiveHash_),
                 QStringLiteral("The model release metadata does not match this Jam2 build. Rebuild/upload the matching model package or reinstall Jam2."));
             setStatus(State::AwaitingApproval,
-                QStringLiteral("JamTaster needs a %1 MB model download. Models stay in this Jam2 folder; normal jamming can continue.")
+                QStringLiteral("Download size is %1 MB. You can keep playing during the download.")
                     .arg(static_cast<double>(archiveBytes_) / 1'000'000.0, 0, 'f', 1), 0);
         } catch (const std::exception& errorMessage) { fail(QString::fromUtf8(errorMessage.what())); }
     });
@@ -494,8 +509,7 @@ ModelDownloadService::Result ModelDownloadService::installArchive()
             json.value(QStringLiteral("sha256")).toString().toLatin1() == model.sha256,
             QStringLiteral("Model sidecar does not match %1.").arg(model.name));
     }
-    // All weights verify before replacing any installed file. No backups are
-    // retained; only declared model files, sidecars and the notice are touched.
+    // Verify the entire replacement before touching the installed pack.
     QStringList files{QStringLiteral("MODEL_NOTICES.md")};
     for (const auto& model : manifest_.files) files << model.name << model.name + QStringLiteral(".json");
     confinedPath(root_, modelsDirectory_, true);
@@ -509,6 +523,14 @@ ModelDownloadService::Result ModelDownloadService::installArchive()
         require(QFile::rename(source, destination), QStringLiteral("Could not install model file %1. Check folder permissions.").arg(files[i]));
         postProgress(State::Installing, QStringLiteral("Installing JamTaster models..."),
             90 + static_cast<int>((i + 1) * 10 / files.size()));
+    }
+    // Retire only the old graph and its sidecar after installing Jiang.
+    // Never clean up on an availability check or an interrupted download.
+    const QString legacy = QDir(modelsDirectory_).filePath(QString::fromLatin1(jamtaster::native::kLegacyChordModelFile));
+    for (const auto& path : {legacy, legacy + QStringLiteral(".json")}) {
+        if (!QFileInfo(path).isFile()) continue;
+        confinedPath(root_, path, false);
+        require(QFile::remove(path), QStringLiteral("Could not remove the old ChordMini file %1.").arg(path));
     }
     return {Outcome::Installed, {}};
 }

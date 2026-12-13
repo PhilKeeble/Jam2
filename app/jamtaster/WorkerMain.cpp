@@ -1,5 +1,4 @@
 #include "BeatThis.hpp"
-#include "ChordMini.hpp"
 #include "Jiang.hpp"
 #include "DemucsAdapter.hpp"
 #include "Dsp.hpp"
@@ -100,7 +99,7 @@ std::filesystem::path absolutePath(const std::filesystem::path& path)
 std::filesystem::path modelsRoot(const std::filesystem::path& executable)
 {
     const auto complete = [](const std::filesystem::path& path) {
-        for (const char* name : jamtaster::native::requiredModelFiles(path))
+        for (const char* name : jamtaster::native::kRequiredModelFiles)
             if (!std::filesystem::is_regular_file(jamtaster::native::filesystemIoPath(path / name))) return false;
         return true;
     };
@@ -254,8 +253,9 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     const auto started = Clock::now();
     const auto hash = sha256File(input);
     const auto path = sourceRoot(projectRoot, hash) / "quick-chords.json";
-    const bool jiang = hasJiang(models);
-    const char* recognizer = jiang ? "jiang" : "chordmini_btc";
+    constexpr auto recognizer = "jiang";
+    const auto model = models / kChordModelFile;
+    requireFiles({model});
     constexpr auto format = "jamtaster-quick-chords-v4";
     const bool force = request.get("force").boolValue(request.get("options").get("force").boolValue());
     if (!force && std::filesystem::is_regular_file(filesystemIoPath(path))) {
@@ -283,8 +283,6 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     }
     emitProgress(5, "chords", "Finding chords in the original WAV");
     const auto audio = readWav(input);
-    const auto model = models / (std::string(recognizer) + ".onnx");
-    requireFiles({model});
     // A short preview is a fresh process. Session setup dominates its GPU
     // time, so prefer CPU unless the caller has selected a device.
     auto options = inferenceOptions(request);
@@ -296,9 +294,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
         request.get("threads").integerValue() <= 0) threads = std::min(4, threads);
     Acceleration acceleration(models, Workload::Chords, 0, options);
     Matrix features;
-    const auto analysis = jiang ?
-        Jiang::decode(Jiang(model, threads, &acceleration).predict(audio, &features)) :
-        ChordMini(model, threads, &acceleration).analyze(audio, &features);
+    const auto analysis = Jiang::decode(Jiang(model, threads, &acceleration).predict(audio, &features));
     const auto voicingStart = Clock::now();
     Json chords = Json::array();
     for (const auto& chord : analysis.chords) {
@@ -307,7 +303,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
         item["start"] = chord.start;
         item["end"] = chord.end;
         item["label"] = refineVoicing(features, chord.label, chord.start, chord.end,
-            jiang ? VoicingSource::Guitar : VoicingSource::Mix);
+            VoicingSource::Guitar);
         item["model_label"] = chord.label;
         item["margin"] = chord.confidenceMargin;
         item["alternative"] = chord.alternative;
@@ -319,7 +315,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     result["source_sha256"] = hash;
     result["chords"] = chords;
     result["chord_model"] = recognizer;
-    result["device"] = acceleration.device(jiang ? Network::Jiang : Network::Chord);
+    result["device"] = acceleration.device(Network::Jiang);
     result["inference"] = acceleration.diagnostics();
     result["preprocessing_seconds"] = analysis.preprocessingSeconds;
     result["inference_seconds"] = analysis.inferenceSeconds;

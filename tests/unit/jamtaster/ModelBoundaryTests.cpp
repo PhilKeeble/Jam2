@@ -3,7 +3,6 @@
 #include <cstdlib>
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
-#include "ChordMini.hpp"
 #include "Jiang.hpp"
 #include "DemucsAdapter.hpp"
 #include "OnnxModel.hpp"
@@ -269,6 +268,12 @@ void testJiang(const std::filesystem::path& models)
     const auto result = Jiang::decode(prediction);
     require(result.featureFrames == 1 + music.frames()/512 && features.columns == 144 &&
             features.rows == 1 + music.frames()/2048, "Jiang features across overlapping windows");
+    require(std::all_of(features.values.begin(), features.values.end(), [](float v) { return std::isfinite(v); }),
+        "Jiang supplies finite log magnitudes for chord voicing");
+    // The synthetic A2 and A3 should peak at their own bins, one octave apart.
+    for (int bin : {42, 66})
+        require(features.at(6, bin) > features.at(6, bin - 2) && features.at(6, bin) > features.at(6, bin + 2),
+            "Jiang chroma preserves the expected pitch bins for voicing");
     double previous = 0;
     for (const auto& c : result.chords) {
         require(c.start == previous && c.end > c.start && !c.label.empty() &&
@@ -288,23 +293,6 @@ void testJiang(const std::filesystem::path& models)
         decoded[1].start==30*(512./22050), "Jiang separates bass inversions from chord extensions");
     forced.probabilities.values[0] = std::numeric_limits<float>::quiet_NaN();
     requireThrows([&]{ (void)Jiang::decode(forced); }, "reject non-finite Jiang output");
-}
-
-void testChordMini(const std::filesystem::path& models)
-{
-    using namespace jamtaster::native;
-    ChordMini model(models / "chordmini_btc.onnx", 1);
-    const ChordAnalysis result = model.analyze(syntheticMusic(22050, 3.0));
-    require(result.featureFrames == 33 && !result.chords.empty() &&
-            result.preprocessingSeconds >= 0.0 && result.inferenceSeconds >= 0.0 &&
-            result.postprocessingSeconds >= 0.0 &&
-            std::all_of(result.chords.begin(), result.chords.end(),
-                [](const ChordSegment& chord) {
-                    return chord.start >= 0.0 && chord.end > chord.start &&
-                        chord.end <= 3.1 && !chord.label.empty() &&
-                        std::isfinite(chord.confidenceMargin);
-                }),
-        "ChordMini emits bounded labelled segments from the staged graph");
 }
 
 void testDemucsLoadBoundary(const std::filesystem::path& models)
@@ -341,7 +329,6 @@ int main(int argc, char** argv)
         testBeatThis(models);
         testBasicPitch(models);
         testAdtof(models);
-        testChordMini(models);
         testJiang(models);
         testDemucsLoadBoundary(models);
         std::cout << "JamTaster model boundary tests passed\n";

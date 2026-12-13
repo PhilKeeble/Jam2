@@ -54,36 +54,17 @@ def experiment(folder, item, indices, names, cases):
     extensions[:, 0] = 0
     triads = p[:, triad]
     bass_scores = p[:, bass]
-    # Support the actual ChordMini quality, giving partial credit for its root.
     roots = (triad-1) % 12
-    roots[0] = -1
-    support = np.zeros_like(triads)
-    confidence = np.zeros((len(p), 1), dtype=np.float32)
-    labels = np.array([name.split("/")[0] for name in names])
-    for chord in item["predictions"]["btc"]["chords"]:
-        raw = chord["label"]
-        note, _, q = raw.partition(":")
-        if note not in NAMES:
-            continue
-        quality = {"min": "m", "min7": "m7", "maj6": "6", "min6": "m6",
-                   "hdim7": "m7b5"}.get(q, q)
-        span = slice(round(chord["start"]/HOP), round(chord["end"]/HOP))
-        confidence[span] = min(1., max(0., chord["margin"]/2))
-        support[span] = .35*(roots == NAMES.index(note)) + .65*(labels == note+quality)
 
     for name, config in cases.items():
         cost = config.get("cost", 30.)
         scores = triads + config.get("bass", 1.)*bass_scores + config.get("suffix", 1.)*extensions
         scores[:, 0] -= config.get("silence", 0.)
         scores[:, seventh > 86] += config.get("seventh", 0.)
-        if "btc" in config:
-            scores += config["btc"] * support * (confidence if config.get("gate") else 1.)
         if "prior" in config:
             # Soft recording-level support for recurring triads.
             prior = np.log(.01 + probs[:, :73].mean(axis=0))
             scores[:, 1:] += config["prior"] * (prior[triad[1:]] - prior.max())
-        if "uncertain" in config:
-            scores += config["uncertain"]*support*confidence*(1.-probs[:, :73].max(1,keepdims=True))
         if "adaptive" in config:
             # Learn a bounded preference for sevenths from voiced frames.
             voiced = 1. - probs[:, 0]
@@ -114,6 +95,9 @@ def main():
     parser.add_argument("captures", nargs="+", type=Path)
     args = parser.parse_args()
     cases = json.loads(args.config.read_bytes())
+    for name, config in cases.items():
+        if config.keys() & {"btc", "gate", "uncertain"}:
+            parser.error(f"{name} requires the retired two-model benchmark")
     indices, names = vocabulary()
     for folder in args.captures:
         result = json.loads((folder / "predictions.json").read_bytes())

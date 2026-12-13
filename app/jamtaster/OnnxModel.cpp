@@ -164,10 +164,6 @@ std::vector<TensorResult> AnalysisModel::run(std::vector<float>& values,
         result.push_back(tensor("probabilities", {1000,100}));
         if (acceleration_->run(network_, {input}, {view(result[0])})) return result;
         break;
-    case Network::Chord:
-        result.push_back(tensor("chord_logits", {1,108,170}));
-        if (acceleration_->run(network_, {input}, {view(result[0])})) return result;
-        break;
     case Network::Pitch:
         result.push_back(tensor("StatefulPartitionedCall:2", {8,172,88}));
         result.push_back(tensor("StatefulPartitionedCall:1", {8,172,88}));

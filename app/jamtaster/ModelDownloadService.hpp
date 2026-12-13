@@ -50,6 +50,7 @@ public:
 
     const Status& status() const { return status_; }
     bool busy() const;
+    bool replacingChordMini() const { return replacingChordMini_; }
     qint64 downloadBytes() const { return archiveBytes_; }
     void check();
     void download();
@@ -75,6 +76,7 @@ private:
     QString staging_;
     Manifest manifest_;
     Status status_;
+    bool replacingChordMini_ = false;
     qint64 archiveBytes_ = 0;
     QByteArray archiveHash_;
     QNetworkAccessManager* network_ = nullptr;

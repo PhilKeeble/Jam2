@@ -93,7 +93,7 @@ int main(int argc, char** argv)
             "service fixture directories must be creatable");
         writeFile(input, "synthetic wav placeholder");
         static constexpr std::array<const char*, 8> modelNames{
-            "beat_this.onnx", "basic_pitch.onnx", "chordmini_btc.onnx", "adtof.onnx",
+            "beat_this.onnx", "basic_pitch.onnx", "jiang.onnx", "adtof.onnx",
             "htdemucs_ft_0.onnx", "htdemucs_ft_1.onnx",
             "htdemucs_ft_2.onnx", "htdemucs_ft_3.onnx",
         };
@@ -121,13 +121,20 @@ int main(int argc, char** argv)
         for (const char* name : modelNames) writeFile(QDir(external).filePath(QString::fromLatin1(name)), "model");
         require(JamTasterService::resolveModelsPath(external, models) == external,
             "a complete external model set takes precedence over the bundle");
-        writeFile(QDir(models).filePath(QStringLiteral("jiang.onnx")), "model");
-        require(JamTasterService::resolveModelsPath(external, models) == models,
+        writeFile(QDir(external).filePath(QStringLiteral("chordmini_btc.onnx")), "old");
+        require(JamTasterService::resolveModelsPath(external, models) == external,
+            "a verified Jiang pack can coexist with leftover legacy weights");
+        require(QFile::remove(QDir(external).filePath(QStringLiteral("jiang.onnx"))) &&
+                JamTasterService::resolveModelsPath(external, models) == models,
             "legacy external weights do not hide a complete Jiang pack");
-        writeFile(QDir(external).filePath(QStringLiteral("jiang.onnx")), "model");
-        require(QFile::remove(QDir(external).filePath(QStringLiteral("chordmini_btc.onnx"))) &&
-                JamTasterService::resolveModelsPath(external, models) == external,
-            "Jiang does not require ChordMini in the same pack");
+        writeFile(QDir(models).filePath(QStringLiteral("chordmini_btc.onnx")), "old");
+        require(QFile::remove(QDir(models).filePath(QStringLiteral("jiang.onnx"))), "create legacy bundle");
+        JamTasterService legacy(bundle, expectedWorker);
+        require(!legacy.isAvailable() && legacy.bundleStatus().contains("Jiang") &&
+                legacy.bundleStatus().contains("ChordMini") && legacy.bundleStatus().contains("update"),
+            "legacy weights cannot start analysis and give an update hint");
+        writeFile(QDir(models).filePath(QStringLiteral("jiang.onnx")), "model");
+        require(legacy.isAvailable(), "installing Jiang makes the bundle usable");
         require(QFile::remove(QDir(external).filePath(QStringLiteral("adtof.onnx"))), "remove external fixture model");
         require(JamTasterService::resolveModelsPath(external, QDir(root).filePath(QStringLiteral("absent"))) == external,
             "missing model sets report the normal external download destination without mixing sets");

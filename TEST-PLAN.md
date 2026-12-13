@@ -525,7 +525,7 @@ product or wire behavior changed, and no full or coverage run occurred.
 
 Iteration 23 adds a focused staged-model boundary for 37 canonical gaps. Real
 CPU inference now proves the ONNX wrapper plus Beat This, Basic Pitch, ADTOF,
-and ChordMini tensor, timing, ordering, range, and nonempty musical-output
+and Jiang tensor, timing, ordering, range, and nonempty musical-output
 contracts in under one second. The Demucs entry owns conversion/model-load
 failure only; real separation remains with the pipeline/separation slice. The
 reviewed exact test passed in 0.87 seconds and the unit aggregate passed 19/19

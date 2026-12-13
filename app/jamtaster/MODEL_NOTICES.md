@@ -14,7 +14,6 @@ runtime or release package.
 | CPJKU/beat_this | `final0` | MIT code and published weights | Beat/downbeat model |
 | Spotify Basic Pitch | 0.4.0 | Apache-2.0 | Bass-note ONNX model |
 | music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition | `481f4ce703f8822b99f4037e9104ba1760e21ea3` | MIT repository | Jiang chord recognition |
-| ptnghia-j/ChordMini | pinned converted checkpoint | MIT repository | Legacy model packs and comparison |
 | ADTOF-pytorch / original ADTOF | pinned converted checkpoint | Redistribution unresolved; original material is CC BY-NC-SA 4.0 | Drum transcription model |
 
 The two ADTOF partitions are derived from the same checkpoint as the complete
@@ -32,7 +31,6 @@ Project sources:
 - <https://github.com/CPJKU/beat_this>
 - <https://github.com/spotify/basic-pitch>
 - <https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition>
-- <https://github.com/ptnghia-j/ChordMini>
 - <https://github.com/xavriley/ADTOF-pytorch>
 - <https://github.com/MZehren/ADTOF>
 

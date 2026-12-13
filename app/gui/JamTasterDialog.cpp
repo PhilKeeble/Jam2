@@ -90,11 +90,15 @@ JamTasterDialog::JamTasterDialog(
     layout->addWidget(modelsBox);
     modelsBox->hide();
     connect(downloadModelsButton_, &QPushButton::clicked, this, [this] {
-        const auto answer = QMessageBox::question(this, QStringLiteral("Download JamTaster models"),
-            QStringLiteral("Download %1 MB of analysis models now?\n\n"
-                "Models are saved in your Jam2 data folder. Your jam can keep playing. "
-                "Closing JamTaster cancels the download.")
-                .arg(static_cast<double>(modelDownload_->downloadBytes()) / 1'000'000.0, 0, 'f', 1),
+        const bool update = modelDownload_->replacingChordMini();
+        const auto question = update
+            ? QStringLiteral("Update JamTaster models (%1 MB)?\n\nThis installs Jiang and removes ChordMini. ")
+            : QStringLiteral("Download %1 MB of analysis models now?\n\n");
+        const auto answer = QMessageBox::question(this,
+            update ? QStringLiteral("Update JamTaster models") : QStringLiteral("Download JamTaster models"),
+            question.arg(static_cast<double>(modelDownload_->downloadBytes()) / 1'000'000.0, 0, 'f', 1) +
+                QStringLiteral("Models are saved in your Jam2 data folder. Your jam can keep playing. "
+                    "Closing JamTaster cancels the download."),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
         if (answer == QMessageBox::Yes) modelDownload_->download();
     });
@@ -356,6 +360,8 @@ void JamTasterDialog::refreshModelState()
         status.state != State::AwaitingApproval);
     modelsProgress_->setRange(0, status.percent < 0 ? 0 : 100);
     if (status.percent >= 0) modelsProgress_->setValue(status.percent);
+    downloadModelsButton_->setText(modelDownload_->replacingChordMini()
+        ? QStringLiteral("Update models") : QStringLiteral("Download models"));
     downloadModelsButton_->setVisible(status.state == State::AwaitingApproval);
     retryModelsButton_->setVisible(status.state == State::Failed || status.state == State::Cancelled);
     retryModelsButton_->setEnabled(!modelDownload_->busy());

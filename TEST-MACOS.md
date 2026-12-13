@@ -571,7 +571,7 @@ VST3/VFX3 profiles remain deferred.
   same target must continue using `release/components/jamtaster/models` on
   Windows. Keep this platform selection centralized in `tests/CMakeLists.txt`;
   do not repair the Mac endpoint by changing the Windows package contract.
-  Require actual Beat This, Basic Pitch, ADTOF, and ChordMini CPU
+  Require actual Beat This, Basic Pitch, ADTOF, and Jiang CPU
   inference with the same tensor counts, finite outputs, nonempty musical
   events, bounds, sorting, and invalid-range/shape rejection as Windows.
 - Confirm the test executable resolves the imported ONNX Runtime 1.23 dylib via
@@ -1085,7 +1085,7 @@ VST3/VFX3 profiles remain deferred.
   `jam2_jamtaster_worker_protocol_units` against those exact staged paths.
   Confirm ADTOF is found at
   `Jam2.app/Contents/Resources/jamtaster/models/adtof.onnx` and that sibling
-  Beat This, Basic Pitch, ChordMini, and Demucs assets resolve without a test
+  Beat This, Basic Pitch, Jiang, and Demucs assets resolve without a test
   copy or alternate bundle.
 - Run the fake-loopback unit and exactly-four-peer modal integration. The test
   backend must remain independent of CoreAudio while the MainWindow workflow

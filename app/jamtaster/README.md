@@ -12,6 +12,10 @@ weights against the pinned `models.json`. Missing or damaged models offer
 download, verification and installation progress. Metadata requests and downloads
 are asynchronous; hashing and extraction use a low-priority worker thread.
 Failures offer Retry; closing the dialog cancels setup and leaves the jam running.
+An older ChordMini pack without Jiang offers **Update models**. Approval
+downloads the full pinned pack. After verification and installation the
+updater deletes only the retired graph and its JSON sidecar. A complete
+Jiang installation works even if obsolete files remain.
 Models are installed under `components/jamtaster/models/` on Windows and macOS.
 One reusable `temp/jamtaster-models/` folder holds partial downloads and extraction
 and is removed after completion, cancellation or failure. A lock protects setup
@@ -57,7 +61,7 @@ Jam2 writes a protocol-1 JSON request and starts one worker process. The worker
 emits newline-delimited progress, result and error objects. Supported actions
 are `detect_bpm`, `detect_chords`, `split_stems`, `analyze_all` and `convert_song`.
 
-Find Chords uses ChordMini on the original WAV. It caches timestamped
+Find Chords uses Jiang on the original WAV. It caches timestamped
 predictions and margins separately in `quick-chords.json` under the source
 hash. The preview skips stem separation and leaves the tempo, grid and
 converted song untouched. For recordings up to 30 seconds it defaults to
@@ -92,7 +96,7 @@ tempo, section, note and imported-lane changes.
 
 ## Native pipeline
 
-The worker runs the four-model HTDemucs FT ensemble, Beat This, ChordMini,
+The worker runs the four-model HTDemucs FT ensemble, Beat This, Jiang,
 Basic Pitch and ADTOF through ONNX Runtime. Native post-processing aligns the
 grid, restores drum patterns and dynamics, uses bass/chord/groove context, finds
 meaningful bar-aligned section changes, and exports up to twelve sections with
