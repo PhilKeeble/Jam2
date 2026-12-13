@@ -29,6 +29,7 @@ void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats,
 void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats);
 double estimateBpm(const std::vector<double>& beats);
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback = 4);
+int chordRoot(const std::string& label);
 std::string normalizeChord(const std::string& raw);
 enum class VoicingSource { Mix, Guitar };
 std::string refineVoicing(const Matrix& cqt, const std::string& label, double start, double end,

@@ -374,3 +374,52 @@ also support an inner meter change. Benchmark times reuse sessions
 and deliberately measure both models. For standalone CPU comparisons
 set JAM2_TEST_DIRECTML to 0. A production worker uses CPU for both short
 windows. For cold costs inspect explore_seconds in its tempo.json.
+
+
+### Whole-song comparisons
+
+Use the local r5-render-dev audio above and the GuitarSet annotations.
+The following commands use fresh paths. Omit the render steps when
+the same scenario is already available.
+
+```powershell
+python tools/jamtaster/song_context.py artifacts/jamtasting/r6-final.json --scenario
+release\jam2.exe debug run artifacts\jamtasting\r6-final.json
+python tools/jamtaster/song_context.py artifacts/jamtasting/r6-dev
+python tools/jamtaster/song_context.py artifacts/jamtasting/r6-res --reserved
+artifacts\jamtasting\venv\Scripts\python.exe tools/jamtaster/song_context.py artifacts/jamtasting/r6-riffs --riffs
+python tools/jamtaster/benchmark.py artifacts/jamtasting/r6-before --private artifacts/jamtasting/r6-dev/private.json
+```
+
+Run the last command on the starting build. Score that directory with
+the Release corpus CTest above. For repeated experiments the new native
+scorer can read the original worker reports and stems directly.
+
+```powershell
+$env:JAM2_TASTE_RUN = (Resolve-Path artifacts/jamtasting/r6-before).Path
+$env:JAM2_TASTE_CONTEXT = (New-Item -ItemType Directory artifacts/jamtasting/context-run).FullName
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+Remove-Item Env:JAM2_TASTE_CONTEXT
+python tools/jamtaster/context_results.py artifacts/jamtasting/context-run
+```
+
+This leaves the stored chord windows, detected drum subset and existing
+section decisions fixed before applying the new context pass. Recompute
+the full decisions and JamJar on matched stems for the actual comparison.
+
+```powershell
+python tools/jamtaster/benchmark.py artifacts/jamtasting/r6-after --private artifacts/jamtasting/r6-dev/private.json --reuse-stems-from artifacts/jamtasting/r6-before
+$env:JAM2_TASTE_RUN = (Resolve-Path artifacts/jamtasting/r6-after).Path
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+python tools/jamtaster/context_results.py artifacts/jamtasting/r6-before artifacts/jamtasting/r6-after
+python tools/jamtaster/audit_exports.py artifacts/jamtasting/r6-after
+Remove-Item Env:JAM2_TASTE_RUN
+```
+
+Repeat with the reserved and riff manifests in fresh folders after
+selecting settings. Keep the local audio, annotations and logs private.
+Event F1 pools counts. Harmony is weighted by labelled duration. Timing
+coverage averages the per-recording fraction with the correct grouping
+and tempo within 4%. Comparisons check the model pack, source hashes and
+agreement of each saved grid with its full analysis. Separation is
+included in total time. Compare its cost separately when stems are reused.

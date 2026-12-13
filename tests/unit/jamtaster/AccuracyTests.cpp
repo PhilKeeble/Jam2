@@ -3,6 +3,7 @@
 #include "ExploreThis.hpp"
 #include "Dsp.hpp"
 #include "Postprocess.hpp"
+#include "SongContext.hpp"
 #include "BasicPitch.hpp"
 #include "Jiang.hpp"
 #include "Hash.hpp"
@@ -662,12 +663,119 @@ void rhythmBenchmark(const QJsonArray& cases, const QDir& root, const QString& m
         "Cannot save rhythm comparison");
 }
 
+// Replay the post-transcription decisions on identical evidence. Cached
+// drum output may omit hits removed by repair, so confirm selected changes
+// in a fresh worker run before treating them as end-to-end improvements.
+void contextBenchmark(const QJsonArray& cases, const QDir& root, const QDir& out)
+{
+    QJsonArray rows;
+    for (const auto item : cases) {
+        const auto ref = item.toObject();
+        const auto hash = ref["sha256"].toString();
+        const QDir source(root.filePath("analysis/sources/"+hash));
+        const auto report = readObject(source.filePath("analysis.json"));
+        const auto input = report["input"].toObject();
+        check(!hash.isEmpty() && input["sha256"] == hash, "Mismatched source");
+        const double duration = input["duration_seconds"].toDouble();
+        const auto recorded = report["analysis"].toObject();
+        Analysis a;
+        a.beats = times(recorded["beats"], duration);
+        a.downbeats = times(recorded["downbeats"], duration);
+        a.bpm = recorded["bpm"].toDouble();
+        a.detectedBpm = report["detected_bpm"].toDouble();
+        a.beatsPerBar = recorded["beats_per_bar"].toInt();
+        for (const auto v : recorded["pulse_regions"].toArray()) {
+            const auto x = v.toObject();
+            a.pulseRegions.push_back({x["start"].toDouble(),x["bpm"].toDouble(),
+                x["pulses"].toInt(),x["supporting_bars"].toInt()});
+        }
+        for (const auto v : recorded["drums"].toArray()) {
+            const auto x = v.toObject();
+            if (x["provenance"]=="detected")
+                a.drums.push_back({x["time"].toDouble(),x["lane"].toString().toStdString()});
+        }
+        for (const auto v : recorded["bass"].toArray()) {
+            const auto x = v.toObject();
+            a.bass.push_back({x["start"].toDouble(),x["end"].toDouble(),x["midi"].toInt()});
+        }
+        for (const auto v : report["chroma_chords"].toArray()) {
+            const auto x = v.toObject();
+            ChordEvidence window;
+            window.start = x["start"].toDouble();
+            window.end = x["end"].toDouble();
+            const auto profile = x["profile"].toArray();
+            check(profile.size()==12, "Missing pitch profile");
+            for (int i = 0; i < 12; ++i) window.profile[i] = profile[i].toDouble();
+            a.chordEvidence.push_back(window);
+        }
+        for (const auto& key : {"structures","chords"}) {
+            auto& labels = QString(key)=="structures" ? a.structures : a.chords;
+            for (const auto v : recorded[key].toArray()) {
+                const auto x = v.toObject();
+                labels.push_back({x["start"].toDouble(),x["end"].toDouble(),
+                    x["label"].toString().toStdString(),x["confidence"].toDouble()});
+            }
+        }
+        const auto score = [&]{
+            auto r = rhythmScore(ref,duration,a);
+            if (ref.contains("chords")) {
+                Spans chords;
+                for (const auto& c : a.chords)
+                    chords.push_back({c.start,c.end,chord(QString::fromStdString(c.label))});
+                r["final_chords"] = harmonyScore(spans(ref["chords"],duration),chords);
+            }
+            Times starts;
+            QJsonArray boundaries;
+            for (size_t j = 1; j < a.structures.size(); ++j) {
+                starts.push_back(a.structures[j].start);
+                boundaries.append(a.structures[j].start);
+            }
+            r["cuts"] = boundaries;
+            if (ref.contains("sections")) r["structures"] = events(times(ref["sections"],duration),starts,.5);
+            return r;
+        };
+        QJsonObject row{{"id",ref["id"]},{"sha256",hash},{"baseline",score()}};
+        std::map<std::string,AudioBuffer> stems;
+        if (duration >= 48) {
+            const auto path = QFileInfo(source.filePath("stems")).filesystemFilePath();
+            for (const std::string name : {"drums","other","bass"})
+                stems[name] = readWav(path/(name+".wav"));
+        }
+        const auto start = std::chrono::steady_clock::now();
+        const auto review = reviewSong(a,duration,stems);
+        row["rhythm_changes"] = review.rhythmChanges;
+        const auto original = a.chords;
+        row["chord_changes"] = reviewRepeatedChords(a);
+        QJsonArray edits;
+        for (size_t j = 0; j < original.size(); ++j) {
+            if (original[j].label == a.chords[j].label) continue;
+            edits.append(QJsonObject{{"start",original[j].start},
+                {"old",QString::fromStdString(original[j].label)},
+                {"new",QString::fromStdString(a.chords[j].label)}});
+        }
+        row["edits"] = edits;
+        applyReturnBoundaries(a,review.boundaries,duration);
+        row["seconds"] = std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+        row["review"] = score();
+        rows.append(row);
+    }
+    QSaveFile output(out.filePath("context.json"));
+    const auto bytes = QJsonDocument(QJsonObject{{"cases",rows}}).toJson();
+    check(output.open(QIODevice::WriteOnly) && output.write(bytes)==bytes.size() && output.commit(),
+        "Cannot save context comparison");
+}
+
 void benchmark(const QString& directory, const QString& models)
 {
     const QDir root(directory);
     const auto run = readObject(root.filePath("references.json"));
     const auto cases = run["cases"].toArray();
     check(!cases.isEmpty(), "Empty benchmark");
+    const auto context = qEnvironmentVariable("JAM2_TASTE_CONTEXT");
+    if (!context.isEmpty()) {
+        check(QDir(context).exists() && QDir(context).isEmpty(), "Use an empty context output directory");
+        return contextBenchmark(cases, root, QDir(context));
+    }
     const auto rhythm = qEnvironmentVariable("JAM2_TASTE_RHYTHM");
     if (!rhythm.isEmpty()) {
         check(QDir(rhythm).exists() && QDir(rhythm).isEmpty(), "Use an empty rhythm output directory");

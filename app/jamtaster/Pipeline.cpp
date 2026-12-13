@@ -14,6 +14,7 @@
 #include "Hash.hpp"
 #include "Json.hpp"
 #include "Postprocess.hpp"
+#include "SongContext.hpp"
 #include "Wav.hpp"
 
 #include <algorithm>
@@ -46,6 +47,7 @@ Json analysisSettings(const PipelineOptions& options)
     settings["harmony_revision"] = jam2::harmony::kRecognitionRevision;
     settings["name"] = options.name;
     settings["seed"] = options.seed;
+    settings["song_context_revision"] = 1;
     settings["tempo_revision"] = kTempoRevision;
     settings["requested_meter"] = options.requestedMeter;
     settings["requested_bpm"] = options.requestedBpm;
@@ -150,6 +152,16 @@ std::vector<DrumHit> convert(const std::vector<DrumEvent>& hits,const std::strin
 
 } // namespace
 
+static void recordPulse(Json& tempo, const Analysis& pulse)
+{
+    tempo["bpm"] = pulse.detectedBpm;
+    tempo["project_bpm"] = std::round(pulse.detectedBpm);
+    tempo["beats_per_bar"] = pulse.beatsPerBar;
+    tempo["pulse_regions"] = pulseRegionsJson(pulse.pulseRegions);
+    tempo["beats"] = jsonNumbers(pulse.beats);
+    tempo["downbeats"] = jsonNumbers(pulse.downbeats);
+}
+
 Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& models,
     int threads, Acceleration& acceleration, Analysis& pulse)
 {
@@ -186,8 +198,6 @@ Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& model
     const bool selected = checked && preferExploreGrid(pulse, alternate, raw.onsetStrength);
     if (selected) std::swap(pulse, alternate);
     const bool corrected = recoverMeterPassages(input, raw.onsetStrength, pulse, checked ? &alternate : nullptr);
-    if (pulse.pulseRegions.size() > 1)
-        pulse.warnings.emplace_back("Sustained changes in pulse or grouping detected. Check the timing map for unconfirmed changes.");
 
     Json tempo = Json::object();
     tempo["format"] = "jamtaster-tempo-v1";
@@ -203,12 +213,7 @@ Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& model
     tempo["explore_seconds"] = secondSeconds;
     if (!fallback.empty()) tempo["explore_error"] = fallback;
     tempo["meter_repaired"] = corrected;
-    tempo["bpm"] = pulse.detectedBpm;
-    tempo["project_bpm"] = std::round(pulse.detectedBpm);
-    tempo["beats_per_bar"] = pulse.beatsPerBar;
-    tempo["pulse_regions"] = pulseRegionsJson(pulse.pulseRegions);
-    tempo["beats"] = jsonNumbers(pulse.beats);
-    tempo["downbeats"] = jsonNumbers(pulse.downbeats);
+    recordPulse(tempo,pulse);
     return tempo;
 }
 
@@ -251,7 +256,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     tempo["input_path"] = std::filesystem::absolute(options.input).generic_string();
     tempo["source_sha256"] = sourceHash;
     tempo["elapsed_seconds"] = timings["beat_tracking_seconds"];
-    writeText(sourceRoot / "tempo.json", tempo.dump(2));
+
     checkpoint("beat_tracking", 27);
 
     started=Clock::now();const auto chordSource=mixMono(stems.at("other"),stems.at("bass"));const auto chordPath=sourceRoot/"chord-source.wav";writeWavPcm16(chordPath,chordSource);timings["chord_source_preparation_seconds"]=elapsed(started);checkpoint("chord_source_preparation",36);
@@ -262,8 +267,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     for (auto& chord : result.analysis.chords)
         chord.label = refineVoicing(features, chord.label, chord.start, chord.end);
     acceleration.release(Network::Jiang);
-    result.analysis.chordEvidence = analyzeChromaChords(features, result.analysis.beats, duration).second;
-    features = {};
+
     timings["chord_seconds"]=elapsed(started);checkpoint("chords",51);
 
     started=Clock::now();Adtof drumModel(options.modelsRoot/"adtof.onnx",options.threads, &acceleration);const std::array<float,5> thresholds{.12F,.16F,.12F,.05F,.20F};
@@ -275,26 +279,44 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     std::vector<double> tomTimes;for(const auto&h:result.analysis.drums)if(h.lane=="Mid Tom")tomTimes.push_back(h.time);const bool rimMode=tomCount>=16&&tomCount>snareCount*2&&tomTimes.back()-tomTimes.front()>=duration*.60;
     if(rimMode){for(auto&h:result.analysis.drums)if(h.lane=="Mid Tom")h.lane="Cross-stick / Rim";for(auto&h:result.analysis.drumCandidates)if(h.lane=="Mid Tom")h.lane="Cross-stick / Rim";}
     enrichDynamics(result.analysis.drums,result.analysis.drumCandidates,stems.at("drums"));result.analysis.drumDivision=options.drumDivision;timings["drum_seconds"]=elapsed(started);checkpoint("drums",66);
-    started=Clock::now();result.analysis.drums=repairDrums(result.analysis.drums,result.analysis.drumCandidates,result.analysis.beats,result.analysis.bpm,result.analysis.beatsPerBar,options.drumDivision,3,8,rimMode);timings["drum_repair_seconds"]=elapsed(started);checkpoint("drum_repair",70);
-    started=Clock::now();result.analysis.drums=shapeDrumDynamics(result.analysis.drums,result.analysis.beats,result.analysis.downbeats,result.analysis.bpm,result.analysis.beatsPerBar,options.drumDivision);timings["drum_dynamics_seconds"]=elapsed(started);checkpoint("drum_dynamics",73);
-
     started=Clock::now();BasicPitch pitchModel(options.modelsRoot/"basic_pitch.onnx",options.threads, &acceleration);result.analysis.bass=convert(pitchModel.analyze(stems.at("bass"),options.minimumBassMidi,options.maximumBassMidi));
     const double irregularity=coefficientOfVariation(result.analysis.bass);const bool sparse=result.analysis.bass.size()<result.analysis.beats.size()*.75;const bool recovery=sparse&&(result.analysis.bass.size()<4||irregularity<0||irregularity>.25);
     if(recovery){auto recovered=convert(pitchModel.analyze(source,options.minimumBassMidi,options.maximumBassMidi));int ceiling=std::min(options.maximumBassMidi,options.minimumBassMidi+18);if(!result.analysis.bass.empty()){std::vector<int> pitches;for(const auto&n:result.analysis.bass)pitches.push_back(n.midi);std::sort(pitches.begin(),pitches.end());ceiling=std::min(options.maximumBassMidi,pitches[static_cast<std::size_t>(std::lround((pitches.size()-1)*.9))]+2);}for(const auto& note:recovered)if(note.midi<=ceiling&&note.end-note.start>=.12&&std::none_of(result.analysis.bass.begin(),result.analysis.bass.end(),[&](const auto& existing){return existing.midi==note.midi&&std::abs(existing.start-note.start)<=.10;}))result.analysis.bass.push_back(note);}
     acceleration.release(Network::Pitch);
-    timings["bass_seconds"]=elapsed(started);checkpoint("bass",82);
+    timings["bass_seconds"]=elapsed(started);checkpoint("bass",76);
 
     started = Clock::now();
     auto& analysis = result.analysis;
     analysis.bass = contextualizeBass(std::move(analysis.bass), analysis.chords);
     alignBassAttacks(analysis.bass, stems.at("bass"));
     correctBassOctaves(analysis.bass, stems.at("bass"), options.minimumBassMidi);
+    timings["bass_context_seconds"] = elapsed(started);
+    started = Clock::now();
+    auto review = reviewSong(analysis, duration, stems);
+    timings["song_grid_seconds"] = elapsed(started);
+    if (analysis.pulseRegions.size() > 1)
+        analysis.warnings.emplace_back("Sustained changes in pulse or grouping detected. Check the timing map for unconfirmed changes.");
+    tempo["context_changes"] = review.rhythmChanges;
+    if (review.rhythmChanges) recordPulse(tempo, analysis);
+    writeText(sourceRoot / "tempo.json", tempo.dump(2));
+    started = Clock::now();
+    analysis.chordEvidence = analyzeChromaChords(features, analysis.beats, duration).second;
+    features = {};
+    timings["chroma_seconds"] = elapsed(started);
+    started=Clock::now();result.analysis.drums=repairDrums(result.analysis.drums,result.analysis.drumCandidates,result.analysis.beats,result.analysis.bpm,result.analysis.beatsPerBar,options.drumDivision,3,8,rimMode);timings["drum_repair_seconds"]=elapsed(started);checkpoint("drum_repair",79);
+    started=Clock::now();result.analysis.drums=shapeDrumDynamics(result.analysis.drums,result.analysis.beats,result.analysis.downbeats,result.analysis.bpm,result.analysis.beatsPerBar,options.drumDivision);timings["drum_dynamics_seconds"]=elapsed(started);checkpoint("drum_dynamics",82);
+
+    started = Clock::now();
     analysis.chords = stabilizeChords(std::move(analysis.chords), duration);
     analysis.chords = contextualizeChords(analysis.chords, analysis.chordEvidence, analysis.bass, analysis.beats, duration);
     analysis.chords = fuseChordsWithBass(analysis.chords, analysis.bass);
-    timings["preliminary_context_seconds"] = elapsed(started);
+    timings["preliminary_context_seconds"] = elapsed(started) + timings["bass_context_seconds"];
+    started = Clock::now();
+    review.chordChanges = reviewRepeatedChords(analysis);
+    timings["song_harmony_seconds"] = elapsed(started);
     started = Clock::now();
     analysis.structures = inferSongSections(analysis, duration, stems);
+    applyReturnBoundaries(analysis, review.boundaries, duration);
     timings["structure_seconds"] = elapsed(started);
     checkpoint("structure", 87);
     started = Clock::now();
@@ -312,6 +334,9 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     std::vector<std::pair<std::string,double>> realtimeFactors;for(const auto&[key,value]:timings)if(key.ends_with("_seconds")&&key!="audio_duration_seconds"&&duration>0)realtimeFactors.emplace_back(key.substr(0,key.size()-8)+"_realtime_factor",value/duration);for(const auto&[key,value]:realtimeFactors)timings[key]=value;
     auto report = analysisJson(result.analysis,result.sections,timings,options.input,sourceHash,source.sampleRate,source.frames(),source.channels,exported.quantization);
     result.inference = acceleration.diagnostics();
+    report["song_context"]["boundaries"] = jsonNumbers(review.boundaries);
+    report["song_context"]["rhythm_changes"] = review.rhythmChanges;
+    report["song_context"]["chord_changes"] = review.chordChanges;
     report["configuration"]["device"] = acceleration.device();
     report["configuration"]["settings"] = analysisSettings(options);
     report["inference"] = result.inference;

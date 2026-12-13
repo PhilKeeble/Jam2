@@ -7,6 +7,7 @@
 #include "Hash.hpp"
 #include "Json.hpp"
 #include "Postprocess.hpp"
+#include "SongContext.hpp"
 #include "Wav.hpp"
 
 #if JAMTASTER_NATIVE_HAS_DEMUCS
@@ -227,6 +228,124 @@ void testPipelineUtilities()
     require(jamtaster::native::fuseChordsWithBass(upper, {{0, .1, 45}}).front().label == "C" &&
         jamtaster::native::fuseChordsWithBass(upper, {{0, 2, 40}}).front().label == "C/E",
         "a short passing bass note cannot rewrite a chord, sustained thirds support inversions");
+}
+
+void testSongReview()
+{
+    using namespace jamtaster::native;
+    Analysis a;
+    constexpr int rate = 200, pulses = 252;
+    constexpr double duration = pulses*.5;
+    std::map<std::string,AudioBuffer> stems;
+    for (const auto* name : {"drums","other","bass"})
+        stems[name] = AudioBuffer{rate,1,std::vector<float>(rate*pulses/2)};
+    for (int i = 0; i < pulses; ++i) {
+        const bool five = i>=48 && i<108, three = i>=156 && i<204;
+        const int meter = five ? 5 : three ? 3 : 4;
+        a.beats.push_back(.5*i);
+        if (i%4==0) a.downbeats.push_back(.5*i);
+        a.bass.push_back({.5*i,.5*i+.4,36});
+        a.drums.push_back({.5*i,"Kick"});
+        const int local = i<48 ? i : i<108 ? i-48 : i<156 ? i-108 : i<204 ? i-156 : i-204;
+        const double accent = local%meter==0 ? 1. : .1;
+        for (int j = 0; j < rate/2; ++j) {
+            const int index = i*rate/2+j;
+            const double attack = j<24 ? 1. : .3;
+            stems.at("drums").samples[index] = float(attack*accent*(five ? .03 : .6));
+            stems.at("other").samples[index] = float((.4+.3*std::sin(local*2.7+j*.05))*(three ? .04 : 1.));
+            stems.at("bass").samples[index] = float(accent*(three ? .05 : .6));
+        }
+    }
+    a.pulseRegions = pulseRegions(a.beats,a.downbeats);
+    a.bpm = a.detectedBpm = 120;
+    auto fixed = a;
+    fixed.allowTimingMap = false;
+    require(reviewSong(fixed,duration,stems).rhythmChanges==0 && fixed.downbeats==a.downbeats,
+        "manual overrides protect both the pulse and bar grid");
+    require(reviewSong(fixed,24,stems).boundaries.empty() && reviewSong(fixed,duration,{}).boundaries.empty(),
+        "short and incomplete material has no return evidence");
+    auto repaired = a;
+    repaired.bass.clear();
+    for (auto& hit : repaired.drums) hit.provenance = "repaired_repetition";
+    require(!reviewSong(repaired,duration,stems).rhythmChanges && repaired.downbeats==a.downbeats,
+        "inferred hits cannot reinforce their own grid");
+    const auto review = reviewSong(a,duration,stems);
+    require(review.boundaries==std::vector<double>{24,54,78,102}, "two distinct departures from a returning riff");
+    require(review.rhythmChanges==2 && a.pulseRegions.size()==5 && a.pulseRegions[1].pulses==5 &&
+        a.pulseRegions[3].pulses==3 && a.beats==fixed.beats, "recover both groups without moving measured beats");
+    auto incomplete = fixed;
+    incomplete.allowTimingMap = true;
+    incomplete.beats.erase(incomplete.beats.begin()+108, incomplete.beats.begin()+151);
+    const auto original = incomplete.beats;
+    require(!reviewSong(incomplete,duration,stems).rhythmChanges && incomplete.beats==original &&
+        incomplete.downbeats==fixed.downbeats, "a missing middle cannot authorize unrelated grid edits");
+    a.structures = {{0,duration,"Section A"}};
+    auto excerpt = a;
+    excerpt.beats.resize(97);
+    excerpt.downbeats.resize(24);
+    excerpt.structures.front().end = 48;
+    applyReturnBoundaries(excerpt,{16,32},48);
+    require(excerpt.structures.size()==1, "a return alone cannot override short-form section guards");
+    applyReturnBoundaries(a,review.boundaries,duration);
+    require(a.structures.size()==5 && a.structures[1].end==54 && a.structures.back().end==duration,
+        "contrasting returns delimit contiguous sections");
+    const auto sections = chooseSections(a,duration);
+    require(sections.size()==5 && sections[1].beats==60 && sections[3].beats==48 &&
+        !sections[1].timing.empty() && sections[1].timing.front().pulses==5 &&
+        !sections[3].timing.empty() && sections[3].timing.front().pulses==3,
+        "bar groupings survive section selection without changing the pulse count");
+    applyReturnBoundaries(a,{27.,30.,110.},duration);
+    require(a.structures.size()==5, "no extra micro-sections");
+    for (auto& [name,audio] : stems)
+        for (size_t j = rate*24; j < audio.samples.size(); ++j) audio.samples[j]=audio.samples[j%(rate*24)];
+    require(reviewSong(fixed,duration,stems).boundaries.empty(),"an uninterrupted loop stays together");
+}
+
+void testRepeatedHarmony()
+{
+    using namespace jamtaster::native;
+    Analysis a;
+    for (int j = 0; j < 3; ++j) {
+        a.chords.push_back({16.*j,16.*j+16,j==1 ? "C" : "Cm",j==1 ? .2 : 1.5});
+        for (int k = 0; k < 16; ++k) {
+            const double t = j*16.+k;
+            ChordEvidence x;
+            x.start = t;
+            x.end = t+1;
+            x.profile[0]=.55;
+            x.profile[3]=.25;
+            x.profile[7]=.2;
+            a.chordEvidence.push_back(x);
+            a.bass.push_back({t,t+1,36});
+            a.drums.push_back({t,"Kick"});
+        }
+    }
+    auto changed = a;
+    require(reviewRepeatedChords(changed)==1 && changed.chords[1].label=="Cm" &&
+        changed.chords[1].start==16 && changed.chords[1].end==32,"two corroborating passages clarify a weak third");
+    changed = a;
+    changed.chords[1].label = "F";
+    require(!reviewRepeatedChords(changed),"a different root is protected");
+    changed = a;
+    changed.chords[1].confidence = 1.1;
+    require(!reviewRepeatedChords(changed),"strong local decision is protected");
+    changed = a;
+    for (auto& x : changed.chordEvidence) std::swap(x.profile[3],x.profile[4]);
+    require(!reviewRepeatedChords(changed),"local third contradicts the vote");
+    changed = a;
+    changed.chords[1].label = "-";
+    require(reviewRepeatedChords(changed)==1 && changed.chords[1].label=="Cm",
+        "root, fifth and bass corroborate an implied riff chord");
+    changed = a;
+    changed.chords[1].label = "-";
+    for (auto& window : changed.chordEvidence)
+        if (window.start>=16 && window.start<32) window.profile={};
+    require(!reviewRepeatedChords(changed),"repeated backing must not fill a silent break");
+    changed = a;
+    changed.chordEvidence.resize(31);
+    require(!reviewRepeatedChords(changed),"no phrase rewrite on a short take");
+    a.chords.back().label="D";
+    require(!reviewRepeatedChords(a),"many similar beats in one donor are a single vote");
 }
 
 void testMeterPassage()
@@ -1394,6 +1513,8 @@ int main()
         testWavRoundTrip();
         testWavMixAndCrop();
         testPipelineUtilities();
+        testSongReview();
+        testRepeatedHarmony();
         testMeterPassage();
         testExploreRhythm();
         testOfflinePulseTiming();

@@ -170,6 +170,11 @@ int main(int argc, char** argv)
         const Json manifest = Json::parse(readText(sourceRoot / "manifest.json"));
         require(tempo.get("short_window_cpu").boolValue() && tempo.get("rhythm_threads").integerValue() <= 4 &&
                 tempo.get("device").stringValue() == "cpu", "short clips skip fixed GPU sessions");
+        require(analysisReport.get("configuration").get("settings").get("song_context_revision").integerValue()==1 &&
+                analysisReport.get("song_context").get("boundaries").isArray() &&
+                analysisReport.get("song_context").get("rhythm_changes").integerValue(-1)==0 &&
+                tempo.get("context_changes").integerValue(-1)==0 && result.timings.contains("song_grid_seconds") &&
+                result.timings.contains("song_harmony_seconds"), "short analysis reports context without grid changes");
         require(tempo.get("revision").integerValue() == kTempoRevision &&
                 analysisReport.get("configuration").get("settings").get("tempo_revision").integerValue() == kTempoRevision &&
                 !tempo.get("pulse_model").stringValue().empty() &&

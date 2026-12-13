@@ -115,6 +115,27 @@ sustained timing change with strong rhythmic and harmonic contrast can
 qualify. Musical cuts are at least eight bars and twelve seconds apart.
 The 512-beat capacity of a bank can require extra physical splits.
 
+Full analysis checks for returning passages in the instrument stems
+without requiring a fixed beat count. Matches need sustained contrast
+at the boundaries. This extra pass leaves the section decisions on
+clips of 32 estimated bars or fewer to the short-clip rules above.
+It does not assign a role to a returning passage.
+
+After transcription, detected kicks, snares and bass attacks can
+corroborate a different local pulse or bar grouping. This check runs
+before drum repair. It requires a supported path across all candidate
+spans. Either manual BPM or meter disables this timing pass. The full
+worker saves the revised grid to both the analysis and tempo reports.
+A standalone tempo request can reuse that result. A forced standalone
+request runs the original rhythm analysis without transcription.
+
+The chord pass compares pitch, bass and percussion across windows of
+up to nine beats. It needs two other occurrences and local evidence to
+change a weak chord. A different root is protected. Quick Chords skips
+this pass. See the full report's `song_context` for proposed boundaries,
+revised rhythm spans and chord edit counts. Proposed boundaries can be
+merged with existing sections or rejected by the spacing checks.
+
 The tempo tooltip distinguishes the project grid from sustained changes in
 the source recording. A recurring five- or seven-pulse accent pattern can
 revise local bar starts without moving the detected beats. A change of

@@ -1,10 +1,11 @@
 """Local full-analysis cases with measured joins, returns and negative controls."""
 import argparse
+import hashlib
 import json
 import wave
 from pathlib import Path
 
-from benchmark import ROOT, digest, guitar, jam2
+from benchmark import ROOT, guitar, jam2
 
 
 def join(folder, name, parts):
@@ -24,19 +25,25 @@ def join(folder, name, parts):
                 item["signature_changes"].append(dict(start=start, pulses=part["pulses"], bpm=part["bpm"]))
                 for key in ("beats", "downbeats"):
                     item[key].extend(start+t for t in part[key])
-                item["chords"].extend(dict(c, start=start+c["start"], end=start+c["end"])
+                stop = start + src.getnframes() / src.getframerate()
+                item["chords"].extend(dict(c, start=start+c["start"], end=min(stop, start+c["end"]))
                                       for c in part["chords"])
                 dest.writeframes(src.readframes(src.getnframes()))
     if len({(r["bpm"], r["pulses"]) for r in item["signature_changes"]}) == 1:
         item.update(bpm=parts[0][1]["bpm"], pulses=parts[0][1]["pulses"])
-    item["sha256"] = digest(path)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024*1024), b""):
+            digest.update(block)
+    item["sha256"] = digest.hexdigest()
     return item
 
 
 def cases(folder, reserved):
     root = ROOT / "artifacts/jamtasting" / ("r6-render" if reserved else "r5-render-dev")
     samples = json.loads((root / "full-form-corpus.json").read_bytes())["samples"]
-    forms = {s["form_id"]: jam2(s, root) for s in samples if s["audio_mix"]}
+    forms = {s["form_id"]: jam2(s, root) for s in samples
+             if s["audio_mix"] and s["requested_complexity"] == 4 and s["sample_index"] == 0}
     plans = ([
         ("rock-riff-16", "fusion-10", "rock-riff-16", "fusion-14", "rock-riff-16"),
         ("house-16", "techno-odd-15", "house-16", "country-waltz-24", "house-16"),
@@ -60,12 +67,43 @@ def cases(folder, reserved):
         yield join(folder, "performances-"+str(i), parts)
 
 
+def riff_cases(folder):
+    """Stress same-root changes, passing notes and fifths in longer takes."""
+    import numpy as np
+    import soundfile as sf
+    from riffs import generate
+
+    base = folder / "sources"
+    generate(base, True)
+    for original in json.loads((base / "reference.json").read_bytes()):
+        audio, rate = sf.read(base / original["audio"])
+        # Change gain and drive on the same performance. A difference in
+        # distortion alone should not produce a new musical section.
+        parts = []
+        for number, drive in enumerate((1., 2.5, .65, 1.5)):
+            path = folder / f"{original['id']}-{number}.wav"
+            sf.write(path, .8*np.tanh(audio*drive), rate)
+            parts.append((original["id"], dict(original, audio=path)))
+        yield join(folder, "riff-"+original["id"], parts)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--reserved", action="store_true")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--reserved", action="store_true")
+    kind.add_argument("--riffs", action="store_true")
+    kind.add_argument("--scenario", action="store_true")
     args = parser.parse_args()
     folder = args.folder.resolve()
+    if args.scenario:
+        scenario = dict(schema="jam2-debug-scenario", run_id="r6-final",
+                        operation="validate.music-full-form-corpus", profile="fast",
+                        artifacts=dict(root="r6-render"),
+                        corpus=dict(render_audio=True, matched_complexity_seeds=True, samples_per_cell=2))
+        with folder.open("x", encoding="utf8") as dest:
+            json.dump(scenario, dest)
+        raise SystemExit(0)
     folder.mkdir(exist_ok=False, parents=True)
-    entries = list(cases(folder, args.reserved))
+    entries = list(riff_cases(folder) if args.riffs else cases(folder, args.reserved))
     (folder / "private.json").write_text(json.dumps(entries), encoding="utf8")

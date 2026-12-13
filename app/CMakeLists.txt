@@ -425,6 +425,7 @@ set(JAMTASTER_SOURCES
     jamtaster/OnnxModel.cpp
     jamtaster/Pipeline.cpp
     jamtaster/Postprocess.cpp
+    jamtaster/SongContext.cpp
     jamtaster/Wav.cpp
     jamtaster/third_party/demucs_onnx/dsp.cpp
     jamtaster/third_party/demucs_onnx/model_apply.cpp

@@ -1186,6 +1186,8 @@ void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& re
     result.beatsPerBar = inferMeter(result.beats, result.downbeats);
 }
 
+int chordRoot(const std::string& label) { return rootPc(label); }
+
 std::string normalizeChord(const std::string& raw)
 {
     std::string value = raw;
