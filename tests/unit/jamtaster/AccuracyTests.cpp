@@ -642,10 +642,6 @@ void rhythmBenchmark(const QJsonArray& cases, const QDir& root, const QString& m
         const auto baseline = evaluate(raw, "baseline");
         evaluate(threshold, "threshold");
         const auto second = evaluate(sequence, "sequence");
-        row["context"] = row.value(preferExploreGrid(baseline, second, raw.onsetStrength) ? "sequence" : "baseline");
-        auto joint = decodeTatums(tatums, int(input.rows), PulseDecoder::Sequence, &raw);
-        joint.onsetStrength = raw.onsetStrength;
-        evaluate(joint, "joint");
         auto enhanced = baseline;
         row["meter_change"] = recoverMeterPassages(input,raw.onsetStrength,enhanced,nullptr);
         row["single"] = rhythmScore(ref,duration,enhanced);

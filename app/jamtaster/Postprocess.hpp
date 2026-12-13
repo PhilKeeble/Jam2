@@ -13,7 +13,7 @@ namespace jamtaster::native {
 struct Matrix;
 struct BeatAnalysis;
 
-inline constexpr int kTempoRevision = 14;
+inline constexpr int kTempoRevision = 15;
 bool recoverMeterPassages(const Matrix& mel, const std::vector<float>& flux,
     Analysis& base, const Analysis* other);
 bool needsSecondGrid(const Analysis& base, const std::vector<float>& flux);

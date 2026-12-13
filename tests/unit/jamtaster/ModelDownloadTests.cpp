@@ -138,7 +138,7 @@ struct Fixture {
         payload(QDir(path).filePath(QStringLiteral("payload")))
     {
         names = {QStringLiteral("adtof.onnx"), QStringLiteral("basic_pitch.onnx"),
-            QStringLiteral("beat_this.onnx"), QStringLiteral("jiang.onnx"),
+            QStringLiteral("beat_this.onnx"), QStringLiteral("explore_this.onnx"), QStringLiteral("jiang.onnx"),
             QStringLiteral("htdemucs_ft_0.onnx"), QStringLiteral("htdemucs_ft_1.onnx"),
             QStringLiteral("htdemucs_ft_2.onnx"), QStringLiteral("htdemucs_ft_3.onnx")};
         QJsonArray files;
@@ -215,6 +215,12 @@ void testInstalled(Fixture& fixture)
     fixture.missing(service);
     require(network.requests.size() == 1 && network.requests.front().endsWith(QStringLiteral("Jam2-models.zip.json")),
         "damaged model checks only pinned metadata before approval");
+    fixture.installFiles();
+    require(QFile::remove(QDir(fixture.models).filePath("explore_this.onnx")), "simulate pre-Explore package");
+    fixture.configure(network);
+    fixture.missing(service);
+    require(!service.replacingChordMini() && service.status().message.contains("Explore This") &&
+        service.status().message.contains("Update"), "rhythm update explained before approval");
 }
 
 void testDownload(Fixture& fixture)

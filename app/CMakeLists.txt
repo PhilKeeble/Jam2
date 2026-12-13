@@ -479,6 +479,8 @@ set(JAMTASTER_MODEL_FILES
     basic_pitch.onnx.json
     beat_this.onnx
     beat_this.onnx.json
+    explore_this.onnx
+    explore_this.onnx.json
     jiang.onnx
     jiang.onnx.json
     htdemucs_ft_0.onnx

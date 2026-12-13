@@ -825,38 +825,39 @@ bool bridgePulseChange(Analysis& result, const std::vector<float>& flux)
 }
 } // namespace
 
-
-
 // A repeating timbre can reveal a missing bar length even when both
 // downbeat detectors prefer four. Examine sustained, nearly metronomic
 // passages between measured downbeats. The changes here are timing
 // evidence only. They do not request section cuts.
-namespace {
+namespace
+{
 using Bands = std::array<double, 8>;
 
 double phaseContrast(const std::vector<Bands>& values, int period)
 {
     const int n = static_cast<int>(values.size());
     if (n <= period) return 0;
-    Bands mean{};
+    Bands mean {};
     for (const auto& v : values)
-        for (std::size_t i = 0; i < v.size(); ++i) mean[i] += v[i]/n;
+        for (std::size_t i = 0; i < v.size(); ++i)
+            mean[i] += v[i] / n;
     double variance = 0, grouped = 0;
     for (int phase = 0; phase < period; ++phase) {
-        Bands sums{};
+        Bands sums {};
         int count = 0;
         for (int j = phase; j < n; j += period) {
             ++count;
             for (std::size_t i = 0; i < sums.size(); ++i) {
-                const double d = values[j][i]-mean[i];
-                variance += d*d;
+                const double d = values[j][i] - mean[i];
+                variance += d * d;
                 sums[i] += d;
             }
         }
-        for (double d : sums) grouped += d*d/count;
+        for (double d : sums)
+            grouped += d * d / count;
     }
-    if (variance < .05*n) return 0;
-    return 1 - (1-grouped/variance)*(n-1)/(n-period);
+    if (variance < .05 * n) return 0;
+    return 1 - (1 - grouped / variance) * (n - 1) / (n - period);
 }
 
 struct Passage {
@@ -867,79 +868,83 @@ struct Passage {
 int closestPulse(const std::vector<double>& values, double t)
 {
     auto it = std::lower_bound(values.begin(), values.end(), t);
-    if (it != values.begin() && (it == values.end() || t-it[-1] < *it-t)) --it;
-    return static_cast<int>(it-values.begin());
+    if (it != values.begin() && (it == values.end() || t - it[-1] < *it - t)) --it;
+    return static_cast<int>(it - values.begin());
 }
 } // namespace
 
-bool recoverMeterPassages(const Matrix& mel, const std::vector<float>& flux,
-    Analysis& base, const Analysis* other)
+bool recoverMeterPassages(const Matrix& mel, const std::vector<float>& flux, Analysis& base, const Analysis* other)
 {
-    if (mel.columns != 128 || mel.rows < 1000 || flux.size() != mel.rows ||
-        base.beats.size() < 32 || base.downbeats.size() < 6) return false;
-    if (mel.values.size() != mel.rows*mel.columns) return false;
+    if (mel.columns != 128 || mel.rows < 1000 || flux.size() != mel.rows || base.beats.size() < 32
+        || base.downbeats.size() < 6)
+        return false;
+    if (mel.values.size() != mel.rows * mel.columns) return false;
     // A repeating subdivision alone cannot overturn an uninterrupted grid.
-    if (base.pulseRegions.size() == 1 &&
-        base.pulseRegions.front().supportingBars + 1 == int(base.downbeats.size())) return false;
+    if (base.pulseRegions.size() == 1
+        && base.pulseRegions.front().supportingBars + 1 == int(base.downbeats.size()))
+        return false;
     // Do not extend an already well-supported change into its neighbours.
     if (base.pulseRegions.size() > 1 || (!base.pulseRegions.empty() && base.pulseRegions.front().pulses % 2)) {
         int observed = 0;
-        for (const auto& r : base.pulseRegions) observed += r.pulses*r.supportingBars;
-        if (observed >= .85*base.beats.size()) return false;
+        for (const auto& r : base.pulseRegions)
+            observed += r.pulses * r.supportingBars;
+        if (observed >= .85 * base.beats.size()) return false;
     }
     const int frames = static_cast<int>(mel.rows);
-    std::vector<Bands> prefix(frames+1);
+    std::vector<Bands> prefix(frames + 1);
     for (int i = 0; i < frames; ++i) {
-        auto& s = prefix[i+1];
+        auto& s = prefix[i + 1];
         s = prefix[i];
-        for (int j = 0; j < 128; ++j) s[j/16] += mel.at(i,j)/16.;
+        for (int j = 0; j < 128; ++j)
+            s[j / 16] += mel.at(i, j) / 16.;
     }
     const auto features = [&](double t) {
-        const int frame = std::clamp(int(std::lround(t*50)),0,frames);
-        const int a = std::max(0,frame-1), b = std::min(frames,frame+5);
-        Bands result{};
-        for (int j = 0; j < 8; ++j) result[j] = (prefix[b][j]-prefix[a][j]) / (b-a);
+        const int frame = std::clamp(int(std::lround(t * 50)), 0, frames);
+        const int a = std::max(0, frame - 1), b = std::min(frames, frame + 5);
+        Bands result {};
+        for (int j = 0; j < 8; ++j)
+            result[j] = (prefix[b][j] - prefix[a][j]) / (b - a);
         return result;
     };
     // Compare one, two and four seconds around each bar start.
     const auto distance = [&](double t) {
-        const int i = int(std::lround(t*50));
-        if (i < 200 || i+200 >= frames) return 0.;
+        const int i = int(std::lround(t * 50));
+        if (i < 200 || i + 200 >= frames) return 0.;
         double product = 1;
-        for (int w : {50,100,200}) {
+        for (int w : { 50, 100, 200 }) {
             double sum = 0;
             for (int j = 0; j < 8; ++j) {
-                const double d = (prefix[i+w][j]+prefix[i-w][j]-2*prefix[i][j])/w;
-                sum += d*d;
+                const double d = (prefix[i + w][j] + prefix[i - w][j] - 2 * prefix[i][j]) / w;
+                sum += d * d;
             }
             product *= sum;
         }
-        return std::pow(product, 1./6);
+        return std::pow(product, 1. / 6);
     };
-    const auto novelty = [&](double t) {
-        return std::max({distance(t-.5),distance(t),distance(t+.5)});
-    };
+    const auto novelty = [&](double t) { return std::max({ distance(t - .5), distance(t), distance(t + .5) }); };
     const auto& beats = base.beats;
     std::vector<double> contrast;
-    for (double t : base.downbeats) contrast.push_back(novelty(t));
+    for (double t : base.downbeats)
+        contrast.push_back(novelty(t));
     const double typical = median(contrast);
     std::vector<int> anchors;
     for (std::size_t j = 0; j < contrast.size(); ++j) {
         const int index = closestPulse(beats, base.downbeats[j]);
-        if (index < 16 || index+16 >= int(beats.size()) || contrast[j] < std::max(.85, 1.25*typical)) continue;
-        if (!anchors.empty() && beats[index]-beats[anchors.back()] < 1.) {
+        if (index < 16 || index + 16 >= int(beats.size()) || contrast[j] < std::max(.85, 1.25 * typical)) continue;
+        if (!anchors.empty() && beats[index] - beats[anchors.back()] < 1.) {
             if (contrast[j] > novelty(beats[anchors.back()])) anchors.back() = index;
-        } else anchors.push_back(index);
+        } else
+            anchors.push_back(index);
     }
-    Passage best{};
+    Passage best {};
     for (int first : anchors) {
         const double start = beats[first];
-        for (auto pos = std::upper_bound(anchors.begin(),anchors.end(),first); pos != anchors.end(); ++pos) {
+        for (auto pos = std::upper_bound(anchors.begin(), anchors.end(), first); pos != anchors.end(); ++pos) {
             const int last = *pos;
-            const double duration = beats[last]-start;
+            const double duration = beats[last] - start;
             if (duration > 120.) break;
             if (duration < 12.) continue;
-            std::set<int> counts{last-first};
+            std::set<int> counts { last - first };
             auto addCounts = [&](const Analysis& grid) {
                 const auto& regions = grid.pulseRegions;
                 auto it = std::lower_bound(regions.begin(), regions.end(), start,
@@ -947,35 +952,38 @@ bool recoverMeterPassages(const Matrix& mel, const std::vector<float>& flux,
                 if (it != regions.begin()) --it;
                 for (; it != regions.end() && it->start < beats[last]; ++it) {
                     const auto& region = *it;
-                    if (region.bpm <= 0 || region.start + 60.*region.supportingBars*
-                        region.pulses/region.bpm <= start) continue;
-                    const double n = duration*region.bpm/60.;
-                    if (std::abs(n-std::round(n)) < .45) counts.insert(int(std::round(n)));
+                    if (region.bpm <= 0
+                        || region.start + 60. * region.supportingBars * region.pulses / region.bpm <= start)
+                        continue;
+                    const double n = duration * region.bpm / 60.;
+                    if (std::abs(n - std::round(n)) < .45) counts.insert(int(std::round(n)));
                 }
             };
             // The detector may drop a few pulses near a change. Allow
             // a second count from the median spacing in the passage.
             std::vector<double> gaps;
-            for (int j = first; j < last; ++j) gaps.push_back(beats[j+1]-beats[j]);
+            for (int j = first; j < last; ++j)
+                gaps.push_back(beats[j + 1] - beats[j]);
             const double gap = median(gaps);
-            if (gap > .2) counts.insert(int(std::round(duration/gap)));
+            if (gap > .2) counts.insert(int(std::round(duration / gap)));
             addCounts(base);
             if (other && !other->beats.empty()) {
                 addCounts(*other);
-                counts.insert(closestPulse(other->beats,beats[last])-closestPulse(other->beats,start));
+                counts.insert(closestPulse(other->beats, beats[last]) - closestPulse(other->beats, start));
             }
             for (int n : counts) {
-                const double step = duration/std::max(1,n);
-                if (n < 24 || step < .24 || step > 1.3 || (n%3 && n%5 && n%7)) continue;
+                const double step = duration / std::max(1, n);
+                if (n < 24 || step < .24 || step > 1.3 || (n % 3 && n % 5 && n % 7)) continue;
                 std::vector<Bands> accents;
                 int covered = 0, missing = 0, run = 0, longest = 0;
                 double on = 0, off = 0, head = 0, tail = 0;
                 for (int k = 0; k < n; ++k) {
-                    const double t = start + k*step;
+                    const double t = start + k * step;
                     const auto agrees = [&](const std::vector<double>& pulses) {
-                        return !pulses.empty() && std::abs(pulses[closestPulse(pulses,t)]-t) < std::min(.07,.16*step);
+                        return !pulses.empty()
+                            && std::abs(pulses[closestPulse(pulses, t)] - t) < std::min(.07, .16 * step);
                     };
-                    const double attack = attackAt(flux,t);
+                    const double attack = attackAt(flux, t);
                     if (agrees(beats) || (other && agrees(other->beats))) {
                         ++covered;
                         run = 0;
@@ -984,65 +992,80 @@ bool recoverMeterPassages(const Matrix& mel, const std::vector<float>& flux,
                         if (attack < .05) ++missing;
                     }
                     on += attack;
-                    const double between = attackAt(flux,t+.5*step);
+                    const double between = attackAt(flux, t + .5 * step);
                     off += between;
-                    if (k < 8) head += attack-1.4*between;
-                    if (n-k <= 8) tail += attack-1.4*between;
+                    if (k < 8) head += attack - 1.4 * between;
+                    if (n - k <= 8) tail += attack - 1.4 * between;
                     accents.push_back(features(t));
                 }
-                if (covered < .7*n || longest > 4 || missing > .05*n || on < 1.2*off || on < .08*n) continue;
-                std::array<double,8> periodicity{};
-                for (int p : {2,3,4,5,7}) periodicity[p] = phaseContrast(accents,p);
-                for (int p : {3,5,7}) {
-                    if (n%p || n < 8*p) continue;
+                if (covered < .7 * n || longest > 4 || missing > .05 * n || on < 1.2 * off || on < .08 * n)
+                    continue;
+                std::array<double, 8> periodicity {};
+                for (int p : { 2, 3, 4, 5, 7 })
+                    periodicity[p] = phaseContrast(accents, p);
+                for (int p : { 3, 5, 7 }) {
+                    if (n % p || n < 8 * p) continue;
                     double competitor = 0.;
-                    for (int q : {2,3,4,5,7}) if (q != p) competitor = std::max(competitor,periodicity[q]);
+                    for (int q : { 2, 3, 4, 5, 7 })
+                        if (q != p) competitor = std::max(competitor, periodicity[q]);
                     const auto supports = [&](const Analysis& a) {
                         const auto& regions = a.pulseRegions;
-                        auto it = std::lower_bound(regions.begin(), regions.end(), start-.07,
+                        auto it = std::lower_bound(regions.begin(), regions.end(), start - .07,
                             [](const PulseRegion& r, double t) { return r.start < t; });
-                        for (; it != regions.end() && it->start < start+.5*duration; ++it) {
-                            if (it->pulses == p && it->supportingBars >= 7 &&
-                                std::abs(it->bpm*step/60.-1) < .02) return true;
+                        for (; it != regions.end() && it->start < start + .5 * duration; ++it) {
+                            if (it->pulses == p && it->supportingBars >= 7
+                                && std::abs(it->bpm * step / 60. - 1) < .02)
+                                return true;
                         }
                         return false;
                     };
                     const bool confirmed = supports(base) || (other && supports(*other));
-                    if ((periodicity[p] < .23 || periodicity[p] < competitor+.15) &&
-                        !(confirmed && on > 2*off && head > 0 && tail > 0)) continue;
+                    // At unchanged speed, repeating accents can be subdivisions
+                    // of the original bar. Require independent meter support
+                    // before overturning a mostly regular reading.
+                    if (!confirmed && base.pulseRegions.size() == 1) {
+                        const auto& prior = base.pulseRegions.front();
+                        if (prior.pulses * prior.supportingBars >= .68 * beats.size()
+                            && std::abs(prior.bpm * step / 60. - 1) < .02)
+                            continue;
+                    }
+                    if ((periodicity[p] < .23 || periodicity[p] < competitor + .15)
+                        && !(confirmed && on > 2 * off && head > 0 && tail > 0))
+                        continue;
                     int right = 0;
                     for (int k = 0; k < n; k += p) {
-                        const double t = start+k*step;
-                        right += std::abs(base.downbeats[closestPulse(base.downbeats,t)]-t) < .07;
+                        const double t = start + k * step;
+                        right += std::abs(base.downbeats[closestPulse(base.downbeats, t)] - t) < .07;
                     }
-                    if (right*p >= .9*n && n == last-first) continue;
-                    const double strength = duration * (1+periodicity[p]) * std::sqrt(novelty(start)*novelty(beats[last]));
-                    if (strength > best.strength) best = {first,last,n,p,strength};
+                    if (right * p >= .9 * n && n == last - first) continue;
+                    const double strength
+                        = duration * (1 + periodicity[p]) * std::sqrt(novelty(start) * novelty(beats[last]));
+                    if (strength > best.strength) best = { first, last, n, p, strength };
                 }
             }
         }
     }
     if (best.count == 0) return false;
     const double start = beats[best.first], end = beats[best.last];
-    const double step = (end-start)/best.count;
+    const double step = (end - start) / best.count;
     std::vector<double> pulse, bars;
     for (int k = 0; k < best.count; ++k) {
-        const double t = start + k*step;
-        const double old = beats[closestPulse(beats,t)];
-        const double chosen = std::abs(t-old) < .10*step ? old : t;
+        const double t = start + k * step;
+        const double old = beats[closestPulse(beats, t)];
+        const double chosen = std::abs(t - old) < .10 * step ? old : t;
         pulse.push_back(chosen);
-        if (k%best.pulses == 0) bars.push_back(chosen);
+        if (k % best.pulses == 0) bars.push_back(chosen);
     }
-    auto it = base.beats.erase(base.beats.begin()+best.first,base.beats.begin()+best.last);
-    base.beats.insert(it,pulse.begin(),pulse.end());
+    auto it = base.beats.erase(base.beats.begin() + best.first, base.beats.begin() + best.last);
+    base.beats.insert(it, pulse.begin(), pulse.end());
     auto& down = base.downbeats;
-    auto at = down.erase(std::lower_bound(down.begin(),down.end(),start),
-        std::lower_bound(down.begin(),down.end(),end));
-    down.insert(at,bars.begin(),bars.end());
-    base.pulseRegions = pulseRegions(base.beats,down);
-    if (bridgePulseChange(base,flux)) base.pulseRegions = pulseRegions(base.beats,down);
+    auto at = down.erase(
+        std::lower_bound(down.begin(), down.end(), start), std::lower_bound(down.begin(), down.end(), end));
+    down.insert(at, bars.begin(), bars.end());
+    base.pulseRegions = pulseRegions(base.beats, down);
+    if (bridgePulseChange(base, flux)) base.pulseRegions = pulseRegions(base.beats, down);
     base.detectedBpm = estimateBpm(base.beats);
-    base.beatsPerBar = inferMeter(base.beats,down);
+    base.beatsPerBar = inferMeter(base.beats, down);
     return true;
 }
 
@@ -1057,31 +1080,43 @@ bool needsSecondGrid(const Analysis& base, const std::vector<float>& flux)
     double established = 0;
     for (const auto& r : base.pulseRegions)
         if (r.bpm > 0) established += r.supportingBars * r.pulses * 60. / r.bpm;
-    if (established < .68*span) return true;
-    if (base.beatsPerBar != 4 || base.detectedBpm > 122 || base.pulseRegions.size() > 1)
+    if (established < .68 * span) return true;
+    // Give the primary model the same six-bar protection as the
+    // competing grid. Strong subdivisions alone cannot double that tempo.
+    if (base.beatsPerBar != 4 || base.detectedBpm > 122 || base.pulseRegions.size() != 1
+        || base.pulseRegions.front().supportingBars >= 6)
         return false;
     double existing = 0, added = 0;
     for (std::size_t i = 1; i < base.beats.size(); ++i) {
-        existing += attackAt(flux,base.beats[i-1]);
-        added += attackAt(flux,.5*(base.beats[i]+base.beats[i-1]));
+        existing += attackAt(flux, base.beats[i - 1]);
+        added += attackAt(flux, .5 * (base.beats[i] + base.beats[i - 1]));
     }
-    return added > existing && added > .04*(base.beats.size()-1);
+    return added > existing && added > .04 * (base.beats.size() - 1);
 }
 
 // Require the denser grid to explain the measured pulses and have
 // independent attack support between them. A double-time hi-hat by
 // itself is weak evidence of a tempo error.
-bool preferExploreGrid(const Analysis& base, const Analysis& alternate,
-    const std::vector<float>& flux)
+bool preferExploreGrid(const Analysis& base, const Analysis& alternate, const std::vector<float>& flux)
 {
-    if (alternate.pulseRegions.size() != 1 || base.beats.size() < 14 ||
-        alternate.beats.empty() || base.detectedBpm <= 0 || alternate.detectedBpm <= 0) return false;
+    if (alternate.pulseRegions.size() != 1 || base.beats.size() < 14 || alternate.beats.empty()
+        || base.detectedBpm <= 0 || alternate.detectedBpm <= 0)
+        return false;
     const auto& region = alternate.pulseRegions.front();
     const double span = base.beats.back() - base.beats.front();
-    const auto length = [](const PulseRegion& r) {
-        return r.bpm > 0 ? r.supportingBars * r.pulses * 60. / r.bpm : 0.;
-    };
-    if (span <= 0 || region.supportingBars < 6) return false;
+    const auto length
+        = [](const PulseRegion& r) { return r.bpm > 0 ? r.supportingBars * r.pulses * 60. / r.bpm : 0.; };
+    if (span <= 0 || region.supportingBars < 6 || region.pulses < 2 || region.bpm <= 0) return false;
+    // Keep the first observed bar when it coincides with the start of the
+    // recording. The alternative can miss a whole bar but must agree on
+    // its phase. A pickup without a bar label has no such constraint.
+    if (!base.downbeats.empty() && base.downbeats.front() <= .07) {
+        const double offset = (region.start - base.downbeats.front()) * region.bpm / 60.;
+        if (std::abs(std::remainder(offset, double(region.pulses))) > .25) return false;
+    }
+    // Subdividing four into two creates equally regular bars, so
+    // regularity alone cannot justify introducing those extra starts.
+    if (region.pulses == 2 && base.beatsPerBar == 4) return false;
     const double ratio = alternate.detectedBpm / base.detectedBpm;
     const bool twice = std::abs(ratio - 2) <= .04;
     // If the primary detector cannot sustain even four bars, require a
@@ -1090,16 +1125,16 @@ bool preferExploreGrid(const Analysis& base, const Analysis& alternate,
     if (base.pulseRegions.empty() && region.pulses == 4 && !alternate.downbeats.empty()) {
         int shared = 0;
         for (double t : base.downbeats)
-            shared += std::abs(alternate.downbeats[closestPulse(alternate.downbeats,t)] - t) < .07;
-        if (shared >= 4 && length(region) >= .72 * span &&
-            (base.beatsPerBar == 2 || !twice) && shared >= .35 * alternate.downbeats.size())
+            shared += std::abs(alternate.downbeats[closestPulse(alternate.downbeats, t)] - t) < .07;
+        if (shared >= 4 && length(region) >= .72 * span && (base.beatsPerBar == 2 || !twice)
+            && shared >= .35 * alternate.downbeats.size())
             return true;
     }
     if (length(region) < .73 * span) return false;
     if (!twice && std::abs(ratio - 1) > .02) return false;
-    const double period = 60./alternate.detectedBpm;
+    const double period = 60. / alternate.detectedBpm;
     const auto aligned = [&](double t) {
-        return std::abs(alternate.beats[closestPulse(alternate.beats, t)] - t) < std::min(.07,.2*period);
+        return std::abs(alternate.beats[closestPulse(alternate.beats, t)] - t) < std::min(.07, .2 * period);
     };
     if (std::count_if(base.beats.begin(), base.beats.end(), aligned) < .86 * base.beats.size()) return false;
     if (!twice) {
@@ -1108,26 +1143,27 @@ bool preferExploreGrid(const Analysis& base, const Analysis& alternate,
         double established = 0;
         for (const auto& prior : base.pulseRegions) {
             established += length(prior);
-            if ((prior.pulses % 2 && prior.pulses != region.pulses) ||
-                std::abs(prior.bpm/region.bpm - 1) > .04) return false;
+            if ((prior.pulses % 2 && prior.pulses != region.pulses) || std::abs(prior.bpm / region.bpm - 1) > .04)
+                return false;
         }
-        return established < .68*span && length(region) > established + .18*span;
+        return established < .68 * span && length(region) > established + .18 * span;
     }
-    if (base.beatsPerBar != 4 || region.pulses != 4 || flux.empty() ||
-        base.pulseRegions.size() > 1 || alternate.detectedBpm > 240) return false;
+    if (base.beatsPerBar != 4 || region.pulses != 4 || flux.empty() || base.pulseRegions.size() > 1
+        || alternate.detectedBpm > 240)
+        return false;
     double existing = 0, added = 0, between = 0;
     int supported = 0;
     for (std::size_t j = 1; j < base.beats.size(); ++j) {
-        const double start = base.beats[j-1], end = base.beats[j];
-        const double mid = .5*(start + end);
-        if (!aligned(mid) || std::abs((end-start)/period - 2) > .25) continue;
+        const double start = base.beats[j - 1], end = base.beats[j];
+        const double mid = .5 * (start + end);
+        if (!aligned(mid) || std::abs((end - start) / period - 2) > .25) continue;
         existing += attackAt(flux, start);
         added += attackAt(flux, mid);
-        between += .5*(attackAt(flux, .5*(start+mid)) + attackAt(flux, .5*(mid+end)));
+        between += .5 * (attackAt(flux, .5 * (start + mid)) + attackAt(flux, .5 * (mid + end)));
         ++supported;
     }
-    return supported >= .8*(base.beats.size()-1) && added > existing &&
-        added > 1.12*between && added > .04*supported;
+    return supported >= .8 * (base.beats.size() - 1) && added > existing && added > 1.12 * between
+        && added > .04 * supported;
 }
 
 void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& result)
@@ -1148,8 +1184,6 @@ void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& re
         result.pulseRegions = pulseRegions(result.beats, result.downbeats);
     result.detectedBpm = estimateBpm(result.beats);
     result.beatsPerBar = inferMeter(result.beats, result.downbeats);
-    if (result.pulseRegions.size() > 1)
-        result.warnings.emplace_back("Sustained changes in pulse or grouping detected. Check the timing map for unconfirmed changes.");
 }
 
 std::string normalizeChord(const std::string& raw)

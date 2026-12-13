@@ -168,6 +168,14 @@ int main(int argc, char** argv)
         const Json analysisReport = Json::parse(readText(result.analysisReport));
         const Json complete = Json::parse(readText(sourceRoot / "progress.json"));
         const Json manifest = Json::parse(readText(sourceRoot / "manifest.json"));
+        require(tempo.get("revision").integerValue() == kTempoRevision &&
+                analysisReport.get("configuration").get("settings").get("tempo_revision").integerValue() == kTempoRevision &&
+                !tempo.get("pulse_model").stringValue().empty() &&
+                tempo.get("pulse_model").stringValue() == manifest.get("models").get("pulse_model").stringValue() &&
+                tempo.get("explore_checked").boolValue() ==
+                    (manifest.get("models").get("explore_this").stringValue() == "final0") &&
+                tempo.get("explore_error").stringValue().empty(),
+            "full pipeline publishes matching rhythm diagnostics and invalidates previous tempo caches");
         require(manifest.get("models").get("chord").stringValue()=="jiang" &&
                 analysisReport.get("configuration").get("settings").get("chord_model").stringValue()=="jiang",
             "full analysis uses Jiang and keys the cache to its chord recognizer");

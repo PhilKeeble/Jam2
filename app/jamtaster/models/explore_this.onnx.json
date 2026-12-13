@@ -1,0 +1,17 @@
+{
+  "format": "jamtaster-native-export-v1",
+  "model": "explore_this.onnx",
+  "bytes": 29888548,
+  "sha256": "3c1967434ab55eff4581597856e7065efad6237441dc0b228a07d889c06affde",
+  "source": {
+    "checkpoint": "final0",
+    "sha256": "ca262c9848f0b8c232bc82eb22bf4f024011487c8155a0b716b98a1608438ed0",
+    "revision": "066c36ea8c82661b77938ee88e3e0a10070ce494"
+  },
+  "parity": {
+    "maximum_absolute_error": 9.5367431640625e-06,
+    "mean_absolute_error": 4.90989634727157e-07
+  },
+  "created_at": 1797186765.5779922,
+  "graph_transform": "Static 1500 frames, batched peak pooling, native subgrid decoding"
+}

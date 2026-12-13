@@ -77,6 +77,7 @@ private:
     Manifest manifest_;
     Status status_;
     bool replacingChordMini_ = false;
+    bool addingExplore_ = false;
     qint64 archiveBytes_ = 0;
     QByteArray archiveHash_;
     QNetworkAccessManager* network_ = nullptr;

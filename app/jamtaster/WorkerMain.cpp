@@ -1,4 +1,3 @@
-#include "BeatThis.hpp"
 #include "Jiang.hpp"
 #include "../ChordVocabulary.hpp"
 #include "DemucsAdapter.hpp"
@@ -213,33 +212,16 @@ Json detectTempo(
     }
 
     const auto model = models / "beat_this.onnx";
-    requireFiles({model});
+    requireFiles({model, models / jamtaster::native::kExploreModelFile});
     emitProgress(5, "tempo", "Detecting tempo and downbeats");
     const auto audio = jamtaster::native::readWav(input);
     jamtaster::native::Acceleration acceleration(models, jamtaster::native::Workload::Tempo,
         0, inferenceOptions(request));
-    jamtaster::native::BeatThis analyzer(model, threadCount(request), &acceleration);
-    const auto analysis = analyzer.analyze(audio);
     jamtaster::native::Analysis pulse;
-    jamtaster::native::trackPulse(audio, analysis, pulse);
-    const double bpm = pulse.detectedBpm;
-
-    Json result = Json::object();
-    result["format"] = "jamtaster-tempo-v1";
-    result["revision"] = jamtaster::native::kTempoRevision;
-    result["raw_beat_count"] = analysis.beats.size();
-    result["raw_downbeat_count"] = analysis.downbeats.size();
-    result["action"] = "detect_bpm";
+    auto result = jamtaster::native::analyzeRhythm(audio, models, threadCount(request), acceleration, pulse);
     result["input_path"] = absolutePath(input).generic_string();
     result["source_sha256"] = sourceHash;
-    result["device"] = acceleration.device();
     result["inference"] = acceleration.diagnostics();
-    result["bpm"] = bpm;
-    result["project_bpm"] = std::round(bpm);
-    result["beats_per_bar"] = pulse.beatsPerBar;
-    result["pulse_regions"] = jamtaster::native::pulseRegionsJson(pulse.pulseRegions);
-    result["beats"] = jamtaster::native::jsonNumbers(pulse.beats);
-    result["downbeats"] = jamtaster::native::jsonNumbers(pulse.downbeats);
     result["elapsed_seconds"] = elapsed(started);
     writeText(resultPath, result.dump(2));
     updateIndex(projectRoot, sourceHash, input, {{"tempo", resultPath}});

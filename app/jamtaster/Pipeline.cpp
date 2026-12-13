@@ -3,6 +3,7 @@
 #include "Adtof.hpp"
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
+#include "ExploreThis.hpp"
 #include "Jiang.hpp"
 #include "../ChordVocabulary.hpp"
 #include "ModelFiles.hpp"
@@ -149,6 +150,60 @@ std::vector<DrumHit> convert(const std::vector<DrumEvent>& hits,const std::strin
 
 } // namespace
 
+Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& models,
+    int threads, Acceleration& acceleration, Analysis& pulse)
+{
+    const auto input = rhythmSpectrogram(source);
+    const auto raw = BeatThis(models / "beat_this.onnx", threads, &acceleration).analyzeSpectrogram(input);
+    acceleration.release(Network::Beat);
+    trackPulse(source, raw, pulse);
+    const bool checked = needsSecondGrid(pulse, raw.onsetStrength);
+    Analysis alternate;
+    double secondSeconds = 0;
+    std::string fallback;
+    if (checked) {
+        const auto start = Clock::now();
+        try {
+            const auto tatums = ExploreThis(models / kExploreModelFile, threads, &acceleration).predict(input);
+            acceleration.release(Network::Explore);
+            auto evidence = decodeTatums(tatums, static_cast<int>(input.rows), PulseDecoder::Sequence);
+            evidence.onsetStrength = raw.onsetStrength;
+            trackPulse(source, evidence, alternate);
+        } catch (const std::exception& e) {
+            // A failed or empty second opinion must not discard a usable grid.
+            acceleration.release(Network::Explore);
+            fallback = e.what();
+            alternate = {};
+        }
+        secondSeconds = elapsed(start);
+    }
+    const bool selected = checked && preferExploreGrid(pulse, alternate, raw.onsetStrength);
+    if (selected) std::swap(pulse, alternate);
+    const bool corrected = recoverMeterPassages(input, raw.onsetStrength, pulse, checked ? &alternate : nullptr);
+    if (pulse.pulseRegions.size() > 1)
+        pulse.warnings.emplace_back("Sustained changes in pulse or grouping detected. Check the timing map for unconfirmed changes.");
+
+    Json tempo = Json::object();
+    tempo["format"] = "jamtaster-tempo-v1";
+    tempo["revision"] = kTempoRevision;
+    tempo["raw_beat_count"] = raw.beats.size();
+    tempo["raw_downbeat_count"] = raw.downbeats.size();
+    tempo["action"] = "detect_bpm";
+    tempo["device"] = acceleration.device(selected ? Network::Explore : Network::Beat);
+    tempo["pulse_model"] = selected ? "explore_this" : "beat_this";
+    tempo["explore_checked"] = checked;
+    tempo["explore_seconds"] = secondSeconds;
+    if (!fallback.empty()) tempo["explore_error"] = fallback;
+    tempo["meter_repaired"] = corrected;
+    tempo["bpm"] = pulse.detectedBpm;
+    tempo["project_bpm"] = std::round(pulse.detectedBpm);
+    tempo["beats_per_bar"] = pulse.beatsPerBar;
+    tempo["pulse_regions"] = pulseRegionsJson(pulse.pulseRegions);
+    tempo["beats"] = jsonNumbers(pulse.beats);
+    tempo["downbeats"] = jsonNumbers(pulse.downbeats);
+    return tempo;
+}
+
 PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progress)
 {
     if(options.input.empty()||options.projectRoot.empty()||options.modelsRoot.empty())throw std::runtime_error("taste requires input, project root and models root");
@@ -178,29 +233,15 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     Json stemValues=Json::object();for(const auto&[name,path]:stemPaths)stemValues[name]=std::filesystem::absolute(path).generic_string();stemsReport["stems"]=stemValues;writeText(sourceRoot/"stems.json",stemsReport.dump(2));checkpoint("separation",18);
     std::map<std::string,AudioBuffer> stems;for(const auto&[name,path]:stemPaths)stems[name]=readWav(path);
 
-    started=Clock::now();BeatThis beatModel(options.modelsRoot/"beat_this.onnx",options.threads, &acceleration);const auto beatResult=beatModel.analyze(source);
-    acceleration.release(Network::Beat);
-    trackPulse(source, beatResult, result.analysis);
+    started = Clock::now();
+    Json tempo = analyzeRhythm(source, options.modelsRoot, options.threads, acceleration, result.analysis);
     result.analysis.bpm = std::round(options.requestedBpm > 0 ? options.requestedBpm : result.analysis.detectedBpm);
     result.analysis.allowTimingMap = options.requestedBpm <= 0 && options.requestedMeter <= 0;
     if (options.requestedMeter > 0) result.analysis.beatsPerBar = options.requestedMeter;
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
     timings["beat_tracking_seconds"] = elapsed(started);
-    Json tempo = Json::object();
-    tempo["format"] = "jamtaster-tempo-v1";
-    tempo["revision"] = kTempoRevision;
-    tempo["raw_beat_count"] = beatResult.beats.size();
-    tempo["raw_downbeat_count"] = beatResult.downbeats.size();
-    tempo["action"] = "detect_bpm";
     tempo["input_path"] = std::filesystem::absolute(options.input).generic_string();
     tempo["source_sha256"] = sourceHash;
-    tempo["device"] = acceleration.device(Network::Beat);
-    tempo["bpm"] = result.analysis.detectedBpm;
-    tempo["project_bpm"] = std::round(result.analysis.detectedBpm);
-    tempo["beats_per_bar"] = inferMeter(result.analysis.beats, result.analysis.downbeats);
-    tempo["pulse_regions"] = pulseRegionsJson(result.analysis.pulseRegions);
-    tempo["beats"] = jsonNumbers(result.analysis.beats);
-    tempo["downbeats"] = jsonNumbers(result.analysis.downbeats);
     tempo["elapsed_seconds"] = timings["beat_tracking_seconds"];
     writeText(sourceRoot / "tempo.json", tempo.dump(2));
     checkpoint("beat_tracking", 27);
@@ -268,7 +309,10 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     report["inference"] = result.inference;
     writeText(result.analysisReport, report.dump(2));
     Json manifest=Json::object();manifest["format"]="jamtaster-manifest-v1";manifest["display_name"]=options.name;manifest["song_slug"]=slug;manifest["source_sha256"]=sourceHash;manifest["analysis"]=result.analysisReport.filename().generic_string();manifest["jamjar"]=result.jamjar.filename().generic_string();manifest["jamjar_bytes"]=exported.jamjarBytes;manifest["assets"]=exported.assets;manifest["quantization"]=exported.quantization;manifest["song_folder"]=result.songRoot.generic_string();manifest["analysis_folder"]=sourceRoot.generic_string();
-    Json models=Json::object();models["demucs"]="htdemucs_ft";models["beat_this"]="final0";models["chord"]="jiang";models["adtof_revision"]="frame-rnn";models["basic_pitch"]="0.4.0";manifest["models"]=models;writeText(sourceRoot/"manifest.json",manifest.dump(2));
+    Json models=Json::object();models["demucs"]="htdemucs_ft";models["beat_this"]="final0";
+    if (tempo.get("explore_checked").boolValue()) models["explore_this"] = "final0";
+    models["pulse_model"] = tempo.get("pulse_model").stringValue();
+    models["chord"]="jiang";models["adtof_revision"]="frame-rnn";models["basic_pitch"]="0.4.0";manifest["models"]=models;writeText(sourceRoot/"manifest.json",manifest.dump(2));
     Json complete=progressJson(options,"complete",100,duration,elapsed(pipelineStarted),timings,acceleration.device());complete["status"]="complete";complete["inference"]=result.inference;writeText(sourceRoot/"progress.json",complete.dump(2));if(progress)progress(100,"complete");return result;
 }
 

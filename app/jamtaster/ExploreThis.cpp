@@ -44,8 +44,7 @@ float logOdds(double probability)
 }
 } // namespace
 
-BeatAnalysis decodeTatums(std::span<const Tatum> tatums, int frames, PulseDecoder decoder,
-    const BeatAnalysis* evidence)
+BeatAnalysis decodeTatums(std::span<const Tatum> tatums, int frames, PulseDecoder decoder)
 {
     if (frames < 0) throw std::invalid_argument("Invalid rhythm frame count");
     BeatAnalysis result;
@@ -63,18 +62,6 @@ BeatAnalysis decodeTatums(std::span<const Tatum> tatums, int frames, PulseDecode
         if (frame <= previous || frame >= frames)
             throw std::invalid_argument("Unordered or out-of-range subdivision");
         previous = frame;
-        // Match a local peak rather than a single 20 ms frame. Cap the
-        // contribution of either network so a disagreement at one
-        // attack cannot shift an entire passage by itself.
-        const auto support = [frame, frames](const std::vector<float>& values) {
-            if (values.size() != static_cast<std::size_t>(frames))
-                throw std::invalid_argument("Rhythm evidence length mismatch");
-            const auto first = values.begin()+std::max(0,frame-2);
-            const auto last = values.begin()+std::min(frames,frame+3);
-            return .65 * std::clamp(*std::max_element(first,last), -1.5f, 4.f);
-        };
-        const double beatWeight = evidence ? support(evidence->beatLogits) : 0.;
-        const double barWeight = evidence ? support(evidence->downbeatLogits) : 0.;
         const auto peak = *std::max_element(logits.begin(), logits.end());
         double total = 0, beat = 0, downbeat = 0;
         for (std::size_t j = 0; j < states.size(); ++j) {
@@ -86,8 +73,7 @@ BeatAnalysis decodeTatums(std::span<const Tatum> tatums, int frames, PulseDecode
             if (state.downbeat) downbeat += weight;
             if (sequence) {
                 const int from = score[state.previous] >= score[best] - penalty ? state.previous : best;
-                next[j] = logits[j] + score[from] - (from == state.previous ? 0. : penalty)
-                    + (state.beat ? beatWeight : 0.) + (state.downbeat ? barWeight : 0.);
+                next[j] = logits[j] + score[from] - (from == state.previous ? 0. : penalty);
                 history[i][j] = static_cast<std::uint16_t>(from);
             }
         }

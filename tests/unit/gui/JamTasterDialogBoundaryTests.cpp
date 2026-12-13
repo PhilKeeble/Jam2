@@ -152,8 +152,8 @@ BundleFixture makeBundle(const QString& sourceWorker)
         "dialog fixture directories must be creatable");
     writeFile(fixture.sourceOne, "synthetic source one");
     writeFile(fixture.sourceTwo, "synthetic source two");
-    static constexpr std::array<const char*, 8> modelNames{
-        "beat_this.onnx", "basic_pitch.onnx", "jiang.onnx", "adtof.onnx",
+    static constexpr std::array<const char*, 9> modelNames{
+        "beat_this.onnx", "explore_this.onnx", "basic_pitch.onnx", "jiang.onnx", "adtof.onnx",
         "htdemucs_ft_0.onnx", "htdemucs_ft_1.onnx",
         "htdemucs_ft_2.onnx", "htdemucs_ft_3.onnx",
     };

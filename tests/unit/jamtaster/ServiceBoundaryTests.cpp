@@ -92,8 +92,8 @@ int main(int argc, char** argv)
         require(QDir().mkpath(models) && QDir().mkpath(project),
             "service fixture directories must be creatable");
         writeFile(input, "synthetic wav placeholder");
-        static constexpr std::array<const char*, 8> modelNames{
-            "beat_this.onnx", "basic_pitch.onnx", "jiang.onnx", "adtof.onnx",
+        static constexpr std::array<const char*, 9> modelNames{
+            "beat_this.onnx", "explore_this.onnx", "basic_pitch.onnx", "jiang.onnx", "adtof.onnx",
             "htdemucs_ft_0.onnx", "htdemucs_ft_1.onnx",
             "htdemucs_ft_2.onnx", "htdemucs_ft_3.onnx",
         };
@@ -135,6 +135,12 @@ int main(int argc, char** argv)
             "legacy weights cannot start analysis and give an update hint");
         writeFile(QDir(models).filePath(QStringLiteral("jiang.onnx")), "model");
         require(legacy.isAvailable(), "installing Jiang makes the bundle usable");
+        const auto explore = QDir(models).filePath(QStringLiteral("explore_this.onnx"));
+        require(QFile::remove(explore) && !legacy.isAvailable() &&
+                legacy.bundleStatus().contains("Explore This") && legacy.bundleStatus().contains("update"),
+            "the previous Jiang package needs a rhythm update");
+        writeFile(explore, "model");
+        require(legacy.isAvailable(), "installation completes the new rhythm package");
         require(QFile::remove(QDir(external).filePath(QStringLiteral("adtof.onnx"))), "remove external fixture model");
         require(JamTasterService::resolveModelsPath(external, QDir(root).filePath(QStringLiteral("absent"))) == external,
             "missing model sets report the normal external download destination without mixing sets");

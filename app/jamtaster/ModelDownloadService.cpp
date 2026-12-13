@@ -254,10 +254,12 @@ bool ModelDownloadService::busy() const { return reply_ || worker_; }
 void ModelDownloadService::setStatus(State state, QString message, int percent,
     qint64 received, qint64 total)
 {
-    if (state == State::Ready) replacingChordMini_ = false;
-    if (replacingChordMini_ && (state == State::FetchingMetadata || state == State::AwaitingApproval ||
+    if (state == State::Ready) replacingChordMini_ = addingExplore_ = false;
+    if ((replacingChordMini_ || addingExplore_) && (state == State::FetchingMetadata || state == State::AwaitingApproval ||
             state == State::Failed || state == State::Cancelled)) {
-        message.prepend(QStringLiteral("Update the models to use JamTaster. Jiang replaces ChordMini. "));
+        message.prepend(replacingChordMini_
+            ? QStringLiteral("Update the models to use JamTaster. Jiang replaces ChordMini. ")
+            : QStringLiteral("Update the models to add Explore This for rhythm analysis. "));
     }
     status_ = {state, std::move(message), percent, received, total};
     if (statusChanged) statusChanged();
@@ -297,6 +299,8 @@ void ModelDownloadService::check()
         const QDir models(modelsDirectory_);
         replacingChordMini_ = QFileInfo(models.filePath(QString::fromLatin1(jamtaster::native::kLegacyChordModelFile))).isFile() &&
             !QFileInfo(models.filePath(QString::fromLatin1(jamtaster::native::kChordModelFile))).isFile();
+        addingExplore_ = QFileInfo(models.filePath(QString::fromLatin1(jamtaster::native::kChordModelFile))).isFile() &&
+            !QFileInfo(models.filePath(QString::fromLatin1(jamtaster::native::kExploreModelFile))).isFile();
         manifest_ = readManifest(manifestPath_);
         // Do not create a model directory merely to check its contents.
         const QString relative = QDir(root_).relativeFilePath(modelsDirectory_);

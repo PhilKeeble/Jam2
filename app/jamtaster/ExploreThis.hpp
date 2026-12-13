@@ -15,8 +15,7 @@ struct Tatum {
 
 enum class PulseDecoder { Threshold, Sequence };
 
-BeatAnalysis decodeTatums(std::span<const Tatum> tatums, int frames, PulseDecoder decoder,
-    const BeatAnalysis* evidence = nullptr);
+BeatAnalysis decodeTatums(std::span<const Tatum> tatums, int frames, PulseDecoder decoder);
 
 class ExploreThis {
 public:

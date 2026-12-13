@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
+#include "ExploreThis.hpp"
 #include "Jiang.hpp"
 #include "DemucsAdapter.hpp"
 #include "OnnxModel.hpp"
@@ -134,6 +135,15 @@ void testProviders(const std::filesystem::path& models)
     BeatThis cpuBeat(models / "beat_this.onnx", 2);
     require(beat.analyze(longMusic).beats == cpuBeat.analyze(longMusic).beats,
         "fixed beat frames preserve beat locations");
+    const auto mel = rhythmSpectrogram(longMusic);
+    const auto sequence = [&](Acceleration* device) {
+        ExploreThis model(models / "explore_this.onnx", 2, device);
+        return decodeTatums(model.predict(mel), static_cast<int>(mel.rows), PulseDecoder::Sequence);
+    };
+    const auto accelerated = sequence(&gpu);
+    const auto cpuSequence = sequence(nullptr);
+    require(!cpuSequence.beats.empty() && cpuSequence.beats == accelerated.beats &&
+            cpuSequence.downbeats == accelerated.downbeats, "Explore This CPU/DirectML bar and beat parity across a join");
     Jiang chord(models / "jiang.onnx", 1, &gpu);
     auto prediction = chord.predict(music);
     const auto cpuChords = Jiang(models / "jiang.onnx", 1).predict(music);
@@ -141,7 +151,7 @@ void testProviders(const std::filesystem::path& models)
         cpuChords.probabilities.values.begin(), cpuChords.probabilities.values.end(),
         [](float a, float b){ return std::abs(a-b) < .001F; }), "Jiang CPU/DirectML parity");
     require(!Jiang::decode(prediction).chords.empty(), "accelerated chord prediction");
-    for (auto n : {Network::Beat, Network::Jiang, Network::Pitch, Network::DrumFeatures})
+    for (auto n : {Network::Beat, Network::Explore, Network::Jiang, Network::Pitch, Network::DrumFeatures})
         require(std::string(gpu.device(n)) == "directml", gpu.diagnostics().dump());
     require(!gpu.run(Network::Pitch, {}, {}) && !gpu.available(Network::Pitch),
         "failed GPU run retires the session");
@@ -185,7 +195,14 @@ void testBeatThis(const std::filesystem::path& models)
 {
     using namespace jamtaster::native;
     BeatThis model(models / "beat_this.onnx", 1);
-    const BeatAnalysis result = model.analyze(syntheticMusic(22050, 3.0));
+    const auto clip = syntheticMusic(22050, 3.0);
+    const BeatAnalysis result = model.analyze(clip);
+    ExploreThis other(models / "explore_this.onnx", 1);
+    const auto mel = rhythmSpectrogram(clip);
+    const auto peaks = other.predict(mel);
+    require(!peaks.empty() && peaks.back().frame < int(mel.rows), "padding leaked into the short clip");
+    requireThrows([&] { other.predict(Matrix{1, 64, std::vector<float>(64)}); }, "invalid rhythm feature width");
+
     require(result.beatLogits.size() == 151 &&
             result.downbeatLogits.size() == result.beatLogits.size() &&
             result.preprocessingSeconds >= 0.0 && result.inferenceSeconds >= 0.0 &&

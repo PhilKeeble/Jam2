@@ -259,7 +259,10 @@ void testMeterPassage()
     require(!recoverMeterPassages(input,std::vector<float>(frames),grid,nullptr),
         "meter changed without onsets");
     require(grid.downbeats == steady, "weak evidence modified the original grid");
-    require(recoverMeterPassages(input,flux,grid,nullptr), "sustained grouping in five missed");
+    require(!recoverMeterPassages(input,flux,grid,nullptr), "repeating subdivision overrode steady tempo");
+    Analysis other = grid;
+    other.pulseRegions = {{24,120,5,12}};
+    require(recoverMeterPassages(input,flux,grid,&other), "sustained grouping in five missed");
     require(grid.pulseRegions.size()==3 && grid.pulseRegions[1].pulses==5 &&
         grid.pulseRegions[1].start==24 && grid.pulseRegions[2].start==54,
         "grouping lost a boundary");
@@ -296,13 +299,6 @@ void testExploreRhythm()
     require(changed.downbeats.size() == 4 && changed.downbeats.back() == 315/50.f,
         "sequence must follow a change from five to three");
     require(decodeTatums({}, 30, PulseDecoder::Sequence).beats.empty(), "empty grid created beats");
-    BeatAnalysis guide;
-    requireThrows([&] { decodeTatums(input, 360, PulseDecoder::Sequence, &guide); },
-        "guide must use the same spectrogram frames");
-    guide.beatLogits.assign(360, 0);
-    guide.downbeatLogits.assign(360, 0);
-    require(decodeTatums(input, 360, PulseDecoder::Sequence, &guide).beats == changed.beats,
-        "neutral evidence must preserve the sequence");
     Analysis slow, fast;
     slow.detectedBpm = 90;
     fast.detectedBpm = 180;
@@ -313,9 +309,26 @@ void testExploreRhythm()
         flux[std::lround(50*i/3.)] = i%2 ? .3f : .2f;
     }
     fast.pulseRegions.push_back({0,180,4,7});
+    Analysis secure;
+    secure.detectedBpm = 100;
+    secure.pulseRegions = {{0,100,4,7}};
+    std::vector<float> subdivisions(960);
+    for (int i = 0; i < 32; ++i) {
+        secure.beats.push_back(.6*i);
+        subdivisions[30*i+15] = .8f;
+    }
+    require(!needsSecondGrid(secure,subdivisions), "strong subdivisions doubled a supported 100 BPM clip");
+    slow.pulseRegions = {{0,90,4,4}};
     require(needsSecondGrid(slow,flux), "strong midpoint attacks merit a second grid");
     require(preferExploreGrid(slow,fast,flux), "corroborated fast pulse should be retained");
     require(!preferExploreGrid(slow,fast,std::vector<float>(550)), "silent midpoints require caution");
+    slow.downbeats = {0};
+    fast.pulseRegions.front().start = 1./3;
+    require(!preferExploreGrid(slow,fast,flux), "displaced alternate lost the opening downbeat");
+    fast.pulseRegions.front().start = 0;
+    auto halfBars = slow;
+    halfBars.pulseRegions = {{0,90,2,7}};
+    require(!preferExploreGrid(slow,halfBars,flux), "half bars won solely through regularity");
     slow.beatsPerBar = 5;
     require(!preferExploreGrid(slow,fast,flux), "a fifth beat must not be reinterpreted as double time");
     requireThrows([&] { decodeTatums(input, 300, PulseDecoder::Threshold); }, "late subdivision accepted");

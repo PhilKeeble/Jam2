@@ -183,6 +183,11 @@ bool JamTasterService::validateBundle(QString& error) const
         error = QStringLiteral("JamTaster now uses Jiang instead of ChordMini. Open JamTaster to update the models.");
         return false;
     }
+    if (QFileInfo(models.filePath(jamtaster::native::kChordModelFile)).isFile() &&
+        !QFileInfo(models.filePath(jamtaster::native::kExploreModelFile)).isFile()) {
+        error = QStringLiteral("Open JamTaster to update the models. This version adds Explore This for rhythm analysis.");
+        return false;
+    }
     for (const char* name : kRequiredModelFiles) {
         if (!QFileInfo(models.absoluteFilePath(QString::fromLatin1(name))).isFile()) {
             error = QStringLiteral("The JamTaster model %1 is missing. Open JamTaster to download the models.")
