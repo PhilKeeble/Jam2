@@ -1254,3 +1254,15 @@ and callback tests verify projected frames and rendered clicks. The 20
 targeted Release unit checks passed after the preview update. An independent
 WAV header and JamJar timing check of 124 development lanes matched to the
 frame, with contiguous selected source intervals.
+
+### Seek and callback follow-up
+
+The mapped arrangement endpoint follows a manual prepared seek, including
+the prepared speed. Added a two-slot PCM test across four callback offsets.
+The final sample of a grouped 7/8 bar and first sample of a 150 BPM bank
+are adjacent. The first new click and next beat use the new source phase
+and the epoch is unchanged. This is a callback test, separate from the
+four-peer program tests. Both this test and the workflow check passed.
+One existing stopped-playback listening test missed its staging event
+and subsequent commit. A standalone repeat and four consecutive Release
+repeats passed unchanged. The cause of the intermittent failure is unknown.

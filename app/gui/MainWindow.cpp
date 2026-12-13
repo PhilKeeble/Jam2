@@ -6986,7 +6986,7 @@ quint64 MainWindow::arrangementEndOffset(const PlaybackGrid::Position& position,
     const auto& banks = looperProject_.banks();
     if (!arrangementLocalTiming_ && !banks.at(live).meterMap && !banks.at(nextBank).meterMap &&
         !bankGridTimingDiffers(nextBank)) return 0;
-    const double offset = trackRecordingWorkflow_.globalTransportSourceOrigin() -
+    const double offset = trackRecordingWorkflow_.sectionSourceOrigin(position) -
         position.epochSourcePosition + bankExactOutputFrames(live, position.sampleRate);
     return offset > 0 && offset < (1ULL << 52) ? static_cast<quint64>(std::llround(offset)) : 0;
 }

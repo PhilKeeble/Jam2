@@ -262,7 +262,7 @@ public:
     bool globalTransportPlaying() const noexcept {
         return global_transport_playing_;
     }
-    double globalTransportSourceOrigin() const noexcept { return global_transport_source_origin_; }
+    double sectionSourceOrigin(const PlaybackGrid::Position& position) const noexcept;
     std::uint64_t globalTransportStartFrame() const noexcept {
         return global_transport_start_frame_;
     }

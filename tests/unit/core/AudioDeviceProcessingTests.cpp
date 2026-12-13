@@ -1516,6 +1516,63 @@ void testSectionTiming()
     expect(anyNonzero(after), "clearing a map resumes uniform clicks");
 }
 
+void testMappedPreparedHandoff()
+{
+    using Source = jam2::audio::PreparedTrackSource;
+    using namespace jam2::metronome;
+    const MeterChange changes[]{{1, 180, 7, 8, 1, 21}};
+    const auto first = std::make_shared<const MeterMap>(PatternSnapshot{},changes);
+    PatternSnapshot base;
+    base.bpm = 150;
+    const auto second = std::make_shared<const MeterMap>(base,std::span<const MeterChange>{});
+    const auto length = static_cast<std::uint64_t>(first->frameAtBeat(11,48000));
+    for (std::uint64_t origin : {31, 179, 256, 513}) {
+        Source source(210000);
+        jam2::audio::StreamControl control;
+        configureMetronome(control);
+        control.prepared_source = &source;
+        control.metronome_epoch_sample_time.store(origin);
+        const auto boundary = origin + length;
+        control.section_timing.publish({first,second,boundary});
+        for (int bank = 0; bank < 2; ++bank) {
+            const int slot = source.claimLoadingSlot();
+            expect(slot >= 0,"two prepared banks have independent slots");
+            if (slot < 0) return;
+            const auto frames = bank ? 40000ULL : length;
+            std::fill_n(source.loadingData(slot),frames,bank ? -900 : 500);
+            expect(source.publishReady(slot,frames,48000),"publish bank for mapped transition");
+            Source::Command swap,play;
+            swap.type = Source::CommandType::Swap;
+            swap.slot = slot;
+            swap.targetFrame = bank ? boundary : origin;
+            play.type = Source::CommandType::Play;
+            play.targetFrame = swap.targetFrame;
+            expect(source.enqueueBatch(std::array{swap,play}),"queue mapped transition");
+        }
+        std::uint64_t beat = 0;
+        bool seamless = true, downbeat = false, nextBeat = false, oldBeat = false;
+        for (std::uint64_t raw = 0; raw < boundary+25000; raw += 256) {
+            std::array<std::int32_t,256> output{}, stem{}, clicks{};
+            processing::mix_prepared_source(&control,output,raw,stem);
+            processing::mix_metronome_click(&control,48000,raw,beat,output,clicks);
+            for (std::size_t j = 0; j < output.size(); ++j) {
+                const auto frame = raw+j;
+                const int expected = frame < origin ? 0 : frame < boundary ? 500 : -900;
+                seamless &= stem[j] == expected*65536;
+                if (!clicks[j] || frame < boundary) continue;
+                const auto offset = frame-boundary;
+                if (offset < 128) downbeat = true;
+                if (offset >= 19200 && offset < 19328) nextBeat = true;
+                if (offset >= 16000 && offset < 16128) oldBeat = true;
+            }
+        }
+        expect(seamless && source.underruns() == 0,
+            "prepared PCM crosses a grouped barline with no repeated, missing or silent frames");
+        expect(downbeat && nextBeat && !oldBeat && control.metronome_epoch_sample_time.load() == origin,
+            "the new bank starts on its downbeat and follows its own tempo without moving the epoch");
+    }
+}
+
 void testLoopedPunchMetronomePhase()
 {
     using Source = jam2::audio::PreparedTrackSource;
@@ -1914,6 +1971,7 @@ int main()
     testMetronomeOutput();
     testMetronomeSeekPhase();
     testSectionTiming();
+    testMappedPreparedHandoff();
     testLoopedPunchMetronomePhase();
     testRecordingIntoSilentLoopTail();
     testRecordingMetronomePriority();

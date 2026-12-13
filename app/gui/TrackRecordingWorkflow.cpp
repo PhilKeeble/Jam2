@@ -705,6 +705,15 @@ void TrackRecordingWorkflow::cancelPreparedAttach() noexcept
     pending_prepared_attach_target_frame_ = 0;
 }
 
+double TrackRecordingWorkflow::sectionSourceOrigin(const PlaybackGrid::Position& position) const noexcept
+{
+    if (!manual_seek_valid_ || manual_seek_engine_ < global_transport_start_frame_)
+        return global_transport_source_origin_;
+    const auto musical = jam2::transport_musical_frame_from_raw(
+        manual_seek_engine_, position.renderOffsetFrames);
+    return position.tempo.position(musical) - manual_seek_source_ * position.tempo.rate();
+}
+
 qint64 TrackRecordingWorkflow::currentAudiblePositionMs(
     const PlaybackGrid::Position& enginePosition,
     qint64 durationMs,

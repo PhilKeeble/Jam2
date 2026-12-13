@@ -429,6 +429,14 @@ void testSnapshotsAndCountdown()
             runningAttach.targetFrame == 264000 &&
             runningAttach.sourceFrame == 63800,
         "a replacement prepared mix must join running transport on a safe beat at the shared timeline offset");
+    PlaybackGrid::Position seekClock{};
+    require(workflow.sectionSourceOrigin(seekClock) == 200., "an ordinary start keeps its transport origin");
+    workflow.noteManualPreparedSeek(48000, 120000);
+    require(workflow.sectionSourceOrigin(seekClock) == 72000.,
+        "a seek advances the end of a mapped arrangement by the selected source position");
+    seekClock.tempo.rate_ppm = 500000;
+    require(workflow.sectionSourceOrigin(seekClock) == 36000.,
+        "listening speed applies to both the cursor and the playback clock");
 
     snapshot.transport_revision = 2;
     snapshot.transport_pending = true;
