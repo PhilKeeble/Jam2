@@ -55,7 +55,11 @@ passes reuse the same activations. The checkpoint converter emits all three.
 
 Jam2 writes a protocol-1 JSON request and starts one worker process. The worker
 emits newline-delimited progress, result and error objects. Supported actions
-are `detect_bpm`, `split_stems`, `analyze_all` and `convert_song`.
+are `detect_bpm`, `detect_chords`, `split_stems`, `analyze_all` and `convert_song`.
+
+Find Chords uses ChordMini on the original WAV. It caches timestamped
+predictions and margins separately in `quick-chords.json` under the source
+hash. The preview leaves the tempo, grid and converted song untouched.
 
 The internal command is:
 

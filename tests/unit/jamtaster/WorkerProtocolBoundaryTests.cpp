@@ -274,6 +274,29 @@ int main(int argc, char** argv)
                 updated.value(QStringLiteral("raw_beat_count")).toInt() > 0,
             "worker recomputes an outdated tempo estimate before returning it");
         const QString stemsRoot = QDir(sourceRoot).absoluteFilePath(QStringLiteral("stems"));
+        QJsonObject quick = base;
+        quick.insert(QStringLiteral("action"), QStringLiteral("detect_chords"));
+        quick.insert(QStringLiteral("options"), QJsonObject{});
+        const auto quickRun = runWorker(worker, writeRequest(root, "quick", quick), root);
+        const auto quickResult = finalEvent(quickRun, "result").value("result").toObject();
+        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v1" &&
+            quickResult.value("source_sha256") == sourceHash && quickResult.value("chords").isArray() &&
+            quickResult.value("device") == "cpu" && quickResult.value("inference_seconds").toDouble() > 0 &&
+            !QDir(stemsRoot).exists() &&
+            !QFileInfo::exists(QDir(sourceRoot).filePath("analysis.json")),
+            "quick chord inference uses the original WAV and stores a separate result");
+        const auto cachedQuick = runWorker(worker, writeRequest(root, "cached-quick", quick), root);
+        require(cachedQuick.exitCode == 0 && !hasProgress(cachedQuick, "chords", 5) &&
+            finalEvent(cachedQuick, "result").value("result").toObject() == quickResult,
+            "quick chord cache preserves the timestamps without repeating inference");
+        const auto silentPath = QDir(root).filePath("silent.wav");
+        jamtaster::native::writeWavPcm16(silentPath.toStdWString(),
+            jamtaster::native::AudioBuffer{22050, 1, std::vector<float>(22050)});
+        quick["input_path"] = silentPath;
+        const auto silent = runWorker(worker, writeRequest(root, "silence", quick), root);
+        require(silent.exitCode == 0 && hasProgress(silent, "chords", 5) &&
+            finalEvent(silent, "result").value("result").toObject()["chords"].toArray().isEmpty(),
+            "a different silent source produces no invented chords");
         require(QDir().mkpath(stemsRoot), "cached stem root must be creatable");
         const auto stemAudio = syntheticMusic(22050, 6.0);
         for (const QString& stem : {

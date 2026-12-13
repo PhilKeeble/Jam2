@@ -162,3 +162,80 @@ A CTest pass checks the scoring process, not an accuracy threshold.
   Checkpoint bytes include training state. Runtime sizes need separate
   measurement. Keep both local. No explicit ChordFormer redistribution
   license found at the tested revision.
+
+### Pulse, section and source coverage experiments
+
+* Compare four-bar phrases with up to four additional bars on either side.
+  Require contrast in multiple features, discount repeated eight-bar patterns
+  and use median stem levels. Default minimum spacing is eight bars, with a
+  four-bar edge window. Clips of 32 detected bars or less remain intact.
+  Tests cover brief fills, cyclic material and a contrasting passage and return.
+* `splice-01` has 2 cuts instead of 7. One matches within 500 ms and the
+  other is one bar early. `macro-01` reduced Blessed Be from 10 cuts to 4.
+  Restricting RMS computation to each bar reduced structure time on that
+  song from 13.82 s to 0.044 s on this machine.
+* Inspection exposed independently snapped export intervals, including a
+  17.7 s overlap in `macro-01` and lost final bars in two eight-bar clips.
+  Share adjacent boundaries, retain both endpoints and use additional
+  banks only at the physical size limit. In `timing-03`, `short-03` and
+  `blessed-03` all 19 had zero measured source gaps and overlaps.
+  Interval coverage does not verify rendered bar phase. Audit actual audio
+  and drum positions especially on pickups, tails and local tempo changes.
+* Repair isolated missing beats inside a stable pulse. Collapse subdivisions
+  only when downbeat detections are also crowded. The first version improved
+  waltz downbeat F1 from 88.9 to 98.0% but reduced bebop beat F1 from 68.3
+  to 66.7%. Excluded two-pulse readings from subdivision suppression.
+  In `timing-04` bebop recovered to 68.3% and the waltz gain held.
+  In `blessed-04`, using the nearest observed main pulse and strongly
+  supported bar phase gave 99.0% beat and 99.5% downbeat F1. The four cuts
+  match only one of seven score markers within 0.5 s. Keep improving.
+
+### Chord comparison, development only
+
+All systems received the same WAV bytes for each comparison. The native
+scorer measures seconds with both root and quality correct, ignoring
+inversion in this column. One, three and five indicate the first N folds
+averaged before the original HMM with the extended dictionary.
+
+| Model | 9 annotated stem mixes | 6 original guitar excerpts | 6 guitar stem mixes |
+| --- | ---: | ---: | ---: |
+| ChordMini | 61.11% | 49.03% | 48.84% |
+| Jiang 1 / 3 / 5 | 65.37 / 65.26 / 66.49% | 49.94 / 52.39 / 50.47% | 49.99 / 52.16 / 50.33% |
+| ChordFormer 1 / 3 / 5 | 75.37 / 75.93 / 76.17% | 53.02 / 48.82 / 48.21% | 52.99 / 48.85 / 48.21% |
+
+* Valid runs are `chords-d02`, `chords-s03` and `chords-m02`. Discarded
+  earlier ChordFormer results after finding its CQTV2 converts magnitudes
+  to relative dB before the crop. Jiang takes linear magnitudes.
+* Five-fold ChordFormer matched 23.0% of 28.69 annotated inversion seconds
+  on the nine tracks, Jiang 6.5%, BTC 0%. None matched any of 24.89
+  inversion seconds on the short set. Exact quality agreement outside the
+  BTC vocabulary was zero on short clips and at best 4.3% on the nine
+  tracks (one-fold ChordFormer). Root-only accuracy obscures this gap.
+* On short originals the median measured CPU analysis time excluding load
+  was 191 ms for native BTC, 135/247/361 ms for Jiang and 111/182/254 ms
+  for ChordFormer. The latter use Python with PyTorch and librosa and
+  include feature extraction and decoding. These are exploratory timings.
+* ONNX sizes per fold are 1,886,506 bytes for Jiang and 24,642,078 for
+  ChordFormer. Current BTC is 13,073,924 bytes. For a fixed 1,000-frame
+  input, CPU ONNX agreed with PyTorch for all ten folds (max probability
+  difference below 0.000063). Median CPU session load and warm inference
+  were 15/43 ms for Jiang and 72/59 ms for ChordFormer. Jiang DirectML
+  agreed within 0.000003 with 865/30 ms median load/warm. ChordFormer
+  DirectML failed parity on every fold (0.832 to 0.975 maximum absolute
+  probability difference). Do not ship that path. These are graph checks,
+  not whole-song deployment tests. Keep the original networks as references.
+
+### Quick chords
+
+* Added a read-only Find Chords preview on the original WAV, isolated
+  `quick-chords.json`, source hash checks and cache reuse. Silence returns
+  no chords. The action makes no edits to the track or jam.
+* `quick-cpu-01` and `quick-dml-01` achieved identical 49.03% agreement
+  across the six clips. Median wall time including process startup was
+  409 ms CPU or 1,003 ms DirectML, cached 20–21 ms. Full analysis in
+  `short-base` took a median 7.53 s before reporting. Default to CPU
+  for previews up to 30 s, respecting explicit device and thread options.
+* Release CTests passed for native, metrics, model, pipeline, protocol,
+  service, dialog, model download fixtures and four-peer sharing. The
+  protocol test also passed after changing the short default. A separate
+  `quick-auto-01` run confirmed CPU selection and a 404 ms median.

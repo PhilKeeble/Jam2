@@ -2,6 +2,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTextStream>
@@ -89,6 +90,13 @@ int main(int argc, char** argv)
         if (!writeJson(QDir(sourceRoot).absoluteFilePath(QStringLiteral("tempo.json")), result)) {
             return 6;
         }
+    } else if (action == QStringLiteral("detect_chords")) {
+        result.insert(QStringLiteral("format"), QStringLiteral("jamtaster-quick-chords-v1"));
+        result.insert(QStringLiteral("source_sha256"), syntheticHash);
+        result.insert(QStringLiteral("chords"), QJsonArray{QJsonObject{
+            {"start", 0.25}, {"end", 1.5}, {"label", "A:min7"}}});
+        if (!writeJson(QDir(sourceRoot).absoluteFilePath(QStringLiteral("quick-chords.json")), result))
+            return 6;
     } else if (action == QStringLiteral("split_stems")) {
         result.insert(QStringLiteral("format"), QStringLiteral("jamtaster-stems-v1"));
         result.insert(QStringLiteral("source_sha256"), syntheticHash);

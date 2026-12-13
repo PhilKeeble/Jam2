@@ -32,6 +32,45 @@ WAVs of a previous run for the same corpus. The script checks the input
 hash in the stem manifest and separation model hashes first. Compare
 downstream times separately from full cold runs.
 
+## Optional chord experiments
+
+Use the same scored run for input to each experiment. For a quick preview
+measurement use the following commands after the normal benchmark setup.
+The native scorer verifies both input hashes, replays CPU ChordMini on
+the same WAV and writes `scores.json` inside the experiment. It reports
+inversions separately on explicitly inverted intervals. Chord qualities
+outside the original BTC vocabulary have their own accuracy measure.
+
+```powershell
+python tools/jamtaster/benchmark.py artifacts/jamtasting/quick --quick-from $env:JAM2_TASTE_RUN --defaults
+$env:JAM2_TASTE_EXPERIMENT = (Resolve-Path artifacts/jamtasting/quick).Path
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+Remove-Item Env:JAM2_TASTE_EXPERIMENT
+```
+
+To compare research checkpoints locally, replace the first command with
+the following and set the experiment folder to `research`. Omit `--original`
+to use the worker's saved PCM16 chord-source mix. The optional `--export`
+compares fixed-window graph probabilities with PyTorch and records timing
+and provider profiles. Musical scores always use whole-recording PyTorch.
+Keep input length bounded since full attention memory grows quadratically.
+
+```powershell
+artifacts\jamtasting\venv\Scripts\python.exe tools/jamtaster/compare_chords.py $env:JAM2_TASTE_RUN artifacts/jamtasting/research --original --export
+```
+
+The research helper performs no downloads. Under
+`artifacts/jamtasting/upstream`, use `jiang` for
+[Jiang et al.](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/tree/481f4ce703f8822b99f4037e9104ba1760e21ea3)
+and `chordformer` for
+[ChordFormer](https://github.com/mwaseemrandhawa/ChordFormer/tree/0d1071a130c3afbcc757d6d4b136d342d3746ea0).
+Keep each tree's five original best checkpoints under its `cache_data`.
+The helper checks the source hashes before executing inference definitions.
+Tested with Python 3.10, torch 2.8.0, librosa 0.11.0, numpy 1.26.4,
+scipy 1.15.3, soundfile 0.13.1, onnx 1.17.0 and onnxruntime-directml
+1.22.0. Keep code, weights, recordings and exports in the private experiment
+area. See [the tracking document](../../MODEL-IMPROVEMENT.md) for limitations.
+
 The runner reports any worker failure as a nonzero exit. On the specific
 missing beat boundary error during phrase stretching it also retries once
 without stretching. If that succeeds, score the run as usual and inspect

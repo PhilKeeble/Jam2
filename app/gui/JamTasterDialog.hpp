@@ -11,6 +11,7 @@
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
 class JamTasterService;
@@ -55,6 +56,7 @@ private:
     void syncTaskState();
     void confirmCancelTask();
     void refreshSavedResults();
+    void showQuickChords(const QJsonObject& result);
     void acceptJobResult(const QJsonObject& result);
     bool loadFullAnalysis(const QString& convertedSong);
     void refreshResultsUi();
@@ -96,6 +98,8 @@ private:
     QLabel* sectionsValue_ = nullptr;
     QPushButton* analyzeButton_ = nullptr;
     QPushButton* bpmButton_ = nullptr;
+    QPushButton* quickChordsButton_ = nullptr;
+    QPlainTextEdit* quickChords_ = nullptr;
     QPushButton* stemsButton_ = nullptr;
     QPushButton* applySelectedButton_ = nullptr;
     QPushButton* createSongButton_ = nullptr;

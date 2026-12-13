@@ -107,14 +107,19 @@ Features meanFeatures(const std::vector<Features>& rows, int first, int last)
 double barRmsDb(const AudioBuffer& audio, double start, double end)
 {
     if (audio.sampleRate <= 0 || audio.frames() == 0) return -120.0;
-    const auto mono = audio.mono();
-    const auto first = std::min(mono.size(), static_cast<std::size_t>(std::max(0.0,
+    const auto first = std::min(audio.frames(), static_cast<std::size_t>(std::max(0.0,
         std::round(start * audio.sampleRate))));
-    const auto last = std::min(mono.size(), static_cast<std::size_t>(std::max(0.0,
+    const auto last = std::min(audio.frames(), static_cast<std::size_t>(std::max(0.0,
         std::round(end * audio.sampleRate))));
     if (last <= first) return -120.0;
     double square = 0.0;
-    for (auto index = first; index < last; ++index) square += mono[index] * mono[index];
+    for (auto index = first; index < last; ++index) {
+        double sample = 0;
+        for (int c = 0; c < audio.channels; ++c)
+            sample += audio.samples[index * audio.channels + c];
+        sample /= audio.channels;
+        square += sample * sample;
+    }
     return 20.0 * std::log10(std::max(1.0e-8, std::sqrt(square / (last - first))));
 }
 
@@ -200,6 +205,63 @@ double estimateBpm(const std::vector<double>& beats)
         slopes.push_back(numerator / denominator);
     }
     return 60.0 / (slopes.empty() ? period : median(std::move(slopes)));
+}
+
+void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats)
+{
+    refineCompoundPulse(beats, downbeats);
+    if (beats.size() < 16 || downbeats.size() < 4) return;
+    const double period = 60.0 / estimateBpm(beats);
+    const auto regular = [period](double gap) { return std::abs(gap / period - 1) < .15; };
+    std::size_t steady = 0;
+    for (std::size_t i = 1; i < beats.size(); ++i)
+        steady += regular(beats[i] - beats[i-1]);
+    if (steady < .70 * (beats.size() - 1)) return;
+
+    // Only suppress subdivisions when the bar tracker also starts firing
+    // on consecutive pulses. A clean double-time passage can be intentional.
+    int crowded = 0;
+    for (std::size_t i = 1; i < downbeats.size(); ++i)
+        crowded += downbeats[i] - downbeats[i-1] < 1.25 * period;
+    const bool subdivisions = crowded >= 3 && inferMeter(beats, downbeats) >= 3;
+    std::vector<double> pulses{beats.front()};
+    for (std::size_t i = 1; i < beats.size(); ++i) {
+        const double gap = (beats[i] - pulses.back()) / period;
+        if (gap > 1.88 && gap < 2.12 && i + 1 < beats.size() &&
+            regular(beats[i+1] - beats[i]) && (i == 1 || regular(beats[i-1] - beats[i-2]))) {
+            pulses.push_back((pulses.back() + beats[i]) * .5);
+        } else if (subdivisions && gap < .75) {
+            // Seek an observed main pulse. Never move a played attack.
+            const double expected = pulses.back() + period;
+            for (std::size_t next = i + 1; next < beats.size() && beats[next] < expected + .15 * period; ++next)
+                if (regular(beats[next] - pulses.back()) &&
+                    std::abs(beats[next] - expected) < std::abs(beats[i] - expected)) i = next;
+        }
+        pulses.push_back(beats[i]);
+    }
+    beats = std::move(pulses);
+    if (!subdivisions) return;
+    const int meter = inferMeter(beats, downbeats);
+    if (meter < 3) return;
+    // Require a recurring bar phase across the recording before repairing
+    // noisy stretches. Leave coherent changes of meter alone.
+    std::vector<int> votes(meter);
+    for (double t : downbeats) {
+        const int index = nearestBeat(beats, t);
+        if (std::abs(beats[index] - t) < .15 * period) ++votes[index % meter];
+    }
+    const auto best = std::max_element(votes.begin(), votes.end());
+    const int phase = static_cast<int>(best - votes.begin());
+    const int support = *best;
+    votes[phase] = 0;
+    if (support < 6 || support * meter < .65 * beats.size() ||
+        support < 2 * *std::max_element(votes.begin(), votes.end())) return;
+    std::vector<double> bars;
+    for (std::size_t i = phase; i < beats.size(); i += meter) {
+        if (!bars.empty() && !regular((beats[i] - bars.back()) / meter)) return;
+        bars.push_back(beats[i]);
+    }
+    downbeats = std::move(bars);
 }
 
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback)
@@ -501,7 +563,7 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     const std::map<std::string, AudioBuffer>& stems, int minimumInternalBars,
     int maximumSections)
 {
-    constexpr int contextBars = 2;
+    constexpr int contextBars = 4;
     constexpr std::size_t maximumUnsplitBars = 32;
     const auto& beats = analysis.beats;
     const int meter = std::max(1, analysis.beatsPerBar);
@@ -509,25 +571,25 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     const std::size_t detectedBars =
         (beatIntervals + static_cast<std::size_t>(meter) - 1U) /
         static_cast<std::size_t>(meter);
-    if (detectedBars <= maximumUnsplitBars)
+    if (detectedBars <= maximumUnsplitBars || maximumSections <= 1)
         return {{0.0, duration, "Section A", 0.0}};
     if (beats.size() < static_cast<std::size_t>(meter * 2)) return {{0,duration,"Section A",0}};
     std::vector<int> downbeatIndices;
     for (const auto value : analysis.downbeats) downbeatIndices.push_back(nearestBeat(beats, value));
     std::sort(downbeatIndices.begin(), downbeatIndices.end());
     downbeatIndices.erase(std::unique(downbeatIndices.begin(), downbeatIndices.end()), downbeatIndices.end());
-    if (downbeatIndices.size() < 3) for (int i=0;i<static_cast<int>(beats.size());i+=meter) downbeatIndices.push_back(i);
+    if (downbeatIndices.size() < 3) {
+        downbeatIndices.clear();
+        for (int i=0;i<static_cast<int>(beats.size());i+=meter) downbeatIndices.push_back(i);
+    }
     std::vector<int> clean;
     for (const int value : downbeatIndices)
         if (clean.empty() || value - clean.back() >= std::max(2, meter - 1)) clean.push_back(value);
     std::vector<std::pair<double,double>> bars;
     for (std::size_t i=1;i<clean.size();++i)
         if (beats[clean[i]] > beats[clean[i-1]]) bars.emplace_back(beats[clean[i-1]], std::min(duration, beats[clean[i]]));
-    // The input may be an excerpt rather than a complete song. Only require enough
-    // audio to measure both sides of a boundary; do not reserve presumed intro or
-    // outro bars at either edge.
     if (bars.size() < static_cast<std::size_t>(contextBars * 2))
-        return {{bars.empty()?0.0:bars.front().first, bars.empty()?duration:bars.back().second,"Section A",0}};
+        return {{0, duration, "Section A", 0}};
     std::vector<Features> chords(bars.size()), drums(bars.size()), bass(bars.size());
     std::map<std::string, std::vector<double>> energy;
     for (std::size_t bar=0;bar<bars.size();++bar) {
@@ -553,28 +615,48 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         }
         for (const auto& [name,audio] : stems) energy[name].push_back(barRmsDb(audio,start,end));
     }
-    struct Candidate { int bar; double score; bool clear; };
+    struct Candidate { int bar; double score; };
     std::vector<Candidate> candidates;
     for (int index=contextBars; index<=static_cast<int>(bars.size())-contextBars; ++index) {
-        const double chordChange=featureDistance(meanFeatures(chords,index-contextBars,index),meanFeatures(chords,index,index+contextBars));
-        const double drumChange=featureDistance(meanFeatures(drums,index-contextBars,index),meanFeatures(drums,index,index+contextBars));
-        const double bassChange=featureDistance(meanFeatures(bass,index-contextBars,index),meanFeatures(bass,index,index+contextBars));
+        // Compare phrases, then check that the contrast persists beyond the
+        // neighbouring bars. An eight-bar cycle has similar outer and inner
+        // phrases on opposite sides of the proposed cut.
+        const auto contrast = [index](const std::vector<Features>& rows) {
+            const auto left = meanFeatures(rows, index - contextBars, index);
+            const auto right = meanFeatures(rows, index, index + contextBars);
+            double change = 2 * featureDistance(left, right);
+            int weight = 2;
+            if (index >= 2 * contextBars) {
+                const auto before = meanFeatures(rows, index - 2 * contextBars, index - contextBars);
+                change += featureDistance(before, right) - featureDistance(before, left);
+                ++weight;
+            }
+            if (index + 2 * contextBars <= static_cast<int>(rows.size())) {
+                const auto after = meanFeatures(rows, index + contextBars, index + 2 * contextBars);
+                change += featureDistance(left, after) - featureDistance(right, after);
+                ++weight;
+            }
+            return std::max(0.0, change / weight);
+        };
+        const double chordChange = contrast(chords);
+        const double drumChange = contrast(drums);
+        const double bassChange = contrast(bass);
         double energyChange=0.0;
         for (const auto& [name,values] : energy) {
-            const double left=.5*(values[index-2]+values[index-1]);
-            const double right=.5*(values[index]+values[std::min(index+1,static_cast<int>(values.size())-1)]);
+            const double left = median({values.begin()+index-contextBars, values.begin()+index});
+            const double right = median({values.begin()+index, values.begin()+index+contextBars});
             energyChange += std::min(1.0,std::abs(right-left)/12.0);
         }
         if (!energy.empty()) energyChange/=energy.size();
         // Rank only the measured musical change. A boundary need not land on a
         // four-bar phrase when the supplied recording begins or ends mid-song.
-        const double score=.43*chordChange+.36*drumChange+.13*bassChange+.08*energyChange;
+        const double score=.30*chordChange+.35*drumChange+.10*bassChange+.25*energyChange;
         const int modalities=(chordChange>=.24)+(drumChange>=.24)+(bassChange>=.24)+(energyChange>=.24);
-        candidates.push_back({index,score,(score>=.36&&modalities>=2)||score>=.58});
+        if (score >= .32 && modalities >= 2) candidates.push_back({index, score});
     }
-    std::sort(candidates.begin(),candidates.end(),[](const auto&a,const auto&b){return a.score>b.score;});
+    std::stable_sort(candidates.begin(),candidates.end(),[](const auto&a,const auto&b){return a.score>b.score;});
     std::vector<int> selected;
-    for(const auto& candidate:candidates) if(candidate.clear&&std::all_of(selected.begin(),selected.end(),[&](int b){return std::abs(b-candidate.bar)>=minimumInternalBars;})) {
+    for(const auto& candidate:candidates) if(std::all_of(selected.begin(),selected.end(),[&](int b){return std::abs(b-candidate.bar)>=minimumInternalBars;})) {
         selected.push_back(candidate.bar); if(selected.size()>=static_cast<std::size_t>(maximumSections-1)) break;
     }
     std::sort(selected.begin(),selected.end());
@@ -582,31 +664,58 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     std::vector<TimedLabel> result;
     for(std::size_t i=1;i<bounds.size();++i) result.push_back({bars[bounds[i-1]].first,bars[bounds[i]-1].second,
         "Section "+std::string(1,static_cast<char>('A'+i-1)),0.0});
+    result.front().start = 0;
+    result.back().end = duration;
     return result;
 }
 
 std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration)
 {
     if (analysis.beats.size() < 2) throw std::runtime_error("at least two beats are required");
-    std::vector<int> boundaries;
-    for (const auto value : analysis.downbeats) boundaries.push_back(nearestBeat(analysis.beats,value));
-    std::sort(boundaries.begin(),boundaries.end()); boundaries.erase(std::unique(boundaries.begin(),boundaries.end()),boundaries.end());
-    if (boundaries.empty()) for(int i=0;i<static_cast<int>(analysis.beats.size());i+=analysis.beatsPerBar) boundaries.push_back(i);
+    const int meter = analysis.beatsPerBar;
+    if (duration <= 0 || analysis.bpm <= 0 || meter < 1 || meter > 512)
+        throw std::runtime_error("invalid section timing");
+    const double period = 60.0 / (analysis.detectedBpm > 0 ? analysis.detectedBpm : analysis.bpm);
+    const int capacity = (512 / meter) * meter;
     std::vector<SectionChoice> result;
-    for(std::size_t section=0;section<analysis.structures.size()&&section<12;++section) {
-        const auto& item=analysis.structures[section];
-        const int first=*std::min_element(boundaries.begin(),boundaries.end(),[&](int a,int b){return std::abs(analysis.beats[a]-item.start)<std::abs(analysis.beats[b]-item.start);});
-        std::vector<int> ends;
-        for(int value:boundaries) if(value-first>=analysis.beatsPerBar&&value-first<=512&&(value-first)%analysis.beatsPerBar==0) ends.push_back(value);
-        if(ends.empty()) continue;
-        const int last=*std::min_element(ends.begin(),ends.end(),[&](int a,int b){return std::abs(analysis.beats[a]-item.end)<std::abs(analysis.beats[b]-item.end);});
-        result.push_back({"section-"+std::string(1,static_cast<char>('a'+section)),item.label,
-            std::max(0.0,analysis.beats[first]),std::min(duration,analysis.beats[last]),first,last-first});
-    }
-    if(result.empty()) {
-        int count=std::max(analysis.beatsPerBar,static_cast<int>(std::lround(duration*analysis.bpm/60.0/analysis.beatsPerBar))*analysis.beatsPerBar);
-        if(count>512) throw std::runtime_error("full sample exceeds 512 beat section limit");
-        result.push_back({"full","Full Sample",0,duration,0,count});
+    double start = 0;
+    const auto append = [&](double end, int count, const std::string& label) {
+        if (result.size() == 12) throw std::runtime_error("arrangement exceeds twelve sections");
+        const bool fallback = analysis.structures.empty();
+        const auto role = fallback ? "full" :
+            "section-" + std::string(1, static_cast<char>('a' + result.size()));
+        result.push_back({role, label, start, end, nearestBeat(analysis.beats, start), count});
+        start = end;
+    };
+    // Internal cuts are shared. Independently snapping an end to a different
+    // downbeat than the following start can lose or repeat several bars.
+    const auto size = std::max<std::size_t>(1, analysis.structures.size());
+    for (std::size_t i = 0; i < size; ++i) {
+        const double end = i + 1 == size ? duration :
+            analysis.beats[nearestBeat(analysis.beats, analysis.structures[i+1].start)];
+        if (end <= start || end > duration) throw std::runtime_error("invalid section boundary");
+        const auto label = analysis.structures.empty() ? "Full Sample" : analysis.structures[i].label;
+        const int first = nearestBeat(analysis.beats, start);
+        const int last = nearestBeat(analysis.beats, end);
+        const int detected = last - first;
+        const double expected = (end - start) / period;
+        int count = std::max(1, static_cast<int>(std::lround(expected / meter))) * meter;
+        if (analysis.beats[first] == start && analysis.beats[last] == end &&
+            detected > 0 && detected % meter == 0 && std::abs(detected - expected) < .10 * expected)
+            count = detected;
+        while (count > capacity) {
+            // A physical bank limit is the only reason to divide a single
+            // musical section. Require a real beat near the intended cut.
+            const int part = (count / meter / 2) * meter;
+            const int length = std::min(capacity, part);
+            const double target = start + (end - start) * length / count;
+            const double cut = analysis.beats[nearestBeat(analysis.beats, target)];
+            if (cut <= start || cut >= end || std::abs(cut - target) > period)
+                throw std::runtime_error("no reliable boundary within 512 beat section limit");
+            append(cut, length, label);
+            count -= length;
+        }
+        append(end, count, label);
     }
     return result;
 }

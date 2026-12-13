@@ -95,6 +95,8 @@ ChordAnalysis ChordMini::analyze(const AudioBuffer& audio)
     ChordAnalysis result;
     auto stage = Clock::now();
     auto mono = audio.mono();
+    if (std::all_of(mono.begin(), mono.end(), [](float x) { return x == 0; }))
+        return result;
     mono = resampleSinc(mono, audio.sampleRate, 22050);
     const auto cqt = chordMiniLogCqt(mono);
     result.featureFrames = cqt.rows;

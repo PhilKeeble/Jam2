@@ -1,4 +1,5 @@
 #include "BeatThis.hpp"
+#include "ChordMini.hpp"
 #include "DemucsAdapter.hpp"
 #include "FileSystem.hpp"
 #include "Hash.hpp"
@@ -211,14 +212,15 @@ Json detectTempo(
     jamtaster::native::BeatThis analyzer(model, threadCount(request), &acceleration);
     const auto analysis = analyzer.analyze(audio);
     std::vector<double> beats(analysis.beats.begin(), analysis.beats.end());
-    const std::vector<double> downbeats(analysis.downbeats.begin(), analysis.downbeats.end());
-    jamtaster::native::refineCompoundPulse(beats, downbeats);
+    std::vector<double> downbeats(analysis.downbeats.begin(), analysis.downbeats.end());
+    jamtaster::native::refinePulseGrid(beats, downbeats);
     const double bpm = jamtaster::native::estimateBpm(beats);
 
     Json result = Json::object();
     result["format"] = "jamtaster-tempo-v1";
     result["revision"] = jamtaster::native::kTempoRevision;
     result["raw_beat_count"] = analysis.beats.size();
+    result["raw_downbeat_count"] = analysis.downbeats.size();
     result["action"] = "detect_bpm";
     result["input_path"] = absolutePath(input).generic_string();
     result["source_sha256"] = sourceHash;
@@ -233,6 +235,68 @@ Json detectTempo(
     writeText(resultPath, result.dump(2));
     updateIndex(projectRoot, sourceHash, input, {{"tempo", resultPath}});
     emitProgress(100, "tempo", "Tempo analysis complete");
+    return result;
+}
+
+Json detectChords(const std::filesystem::path& input, const std::filesystem::path& projectRoot,
+    const std::filesystem::path& models, const Json& request)
+{
+    using namespace jamtaster::native;
+    const auto started = Clock::now();
+    const auto hash = sha256File(input);
+    const auto path = sourceRoot(projectRoot, hash) / "quick-chords.json";
+    constexpr auto format = "jamtaster-quick-chords-v1";
+    const bool force = request.get("force").boolValue(request.get("options").get("force").boolValue());
+    if (!force && std::filesystem::is_regular_file(filesystemIoPath(path))) {
+        Json saved;
+        try { saved = readJson(path); }
+        catch (const std::runtime_error&) { /* Recompute a damaged cache. */ }
+        if (saved.get("format").stringValue() == format && saved.get("source_sha256").stringValue() == hash &&
+            saved.get("chords").isArray()) {
+            emitProgress(100, "chords", "Using saved guitar chords");
+            return saved;
+        }
+    }
+    emitProgress(5, "chords", "Finding chords in the original WAV");
+    const auto audio = readWav(input);
+    const auto model = models / "chordmini_btc.onnx";
+    requireFiles({model});
+    // A short preview is a fresh process. Session setup dominates its GPU
+    // time, so prefer CPU unless the caller has selected a device.
+    auto options = inferenceOptions(request);
+    const bool shortClip = audio.frames() <= 30.0 * audio.sampleRate;
+    if (shortClip && options.adapter < 0)
+        options.directML = request.get("options").get("directml").boolValue(false);
+    int threads = threadCount(request);
+    if (shortClip && request.get("options").get("threads").integerValue() <= 0 &&
+        request.get("threads").integerValue() <= 0) threads = std::min(4, threads);
+    Acceleration acceleration(models, Workload::Chords, 0, options);
+    ChordMini analyzer(model, threads, &acceleration);
+    const auto analysis = analyzer.analyze(audio);
+    Json chords = Json::array();
+    for (const auto& chord : analysis.chords) {
+        if (chord.label == "N" || chord.label == "X" || chord.end <= chord.start) continue;
+        Json item = Json::object();
+        item["start"] = chord.start;
+        item["end"] = chord.end;
+        item["label"] = chord.label;
+        item["margin"] = chord.confidenceMargin;
+        chords.push(item);
+    }
+    Json result = Json::object();
+    result["format"] = format;
+    result["action"] = "detect_chords";
+    result["source_sha256"] = hash;
+    result["chords"] = chords;
+    result["device"] = acceleration.device(Network::Chord);
+    result["inference"] = acceleration.diagnostics();
+    result["preprocessing_seconds"] = analysis.preprocessingSeconds;
+    result["inference_seconds"] = analysis.inferenceSeconds;
+    result["postprocessing_seconds"] = analysis.postprocessingSeconds;
+    result["elapsed_seconds"] = elapsed(started);
+    writeText(path, result.dump(2));
+    updateIndex(projectRoot, hash, input, {{"quick_chords", path}});
+    emitProgress(100, "chords", "Chord analysis complete");
     return result;
 }
 
@@ -386,6 +450,7 @@ Json runRequest(
     std::filesystem::create_directories(jamtaster::native::filesystemIoPath(projectRoot / "analysis"));
 
     if (action == "detect_bpm") return detectTempo(input, projectRoot, models, request);
+    if (action == "detect_chords") return detectChords(input, projectRoot, models, request);
     if (action == "split_stems") return splitStems(input, projectRoot, models, request);
     if (action == "analyze_all" || action == "convert_song") {
         return analyzeAll(action, input, projectRoot, models, request);

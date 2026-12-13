@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import wave
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -193,6 +194,38 @@ def reuse_stems(previous, output, run):
     run["stems_from"] = str(previous.resolve())
 
 
+def quick_chords(output, previous, settings):
+    """Produce a native scorer experiment using only the quick worker path."""
+    source = json.loads((previous / "references.json").read_bytes())
+    result = dict(original=True, cases=[], worker=digest(WORKER), options=settings)
+    for i, item in enumerate(source["cases"]):
+        if "chords" not in item:
+            continue
+        audio = Path(item["audio"])
+        if digest(audio) != item["sha256"]:
+            raise ValueError("Changed original WAV")
+        request = dict(protocol=1, action="detect_chords", input_path=str(audio),
+                       project_root=str(output), options=settings)
+        times = []
+        folder = output / "analysis/sources" / item["sha256"]
+        for tag in [str(i), f"{i}-cached"]:
+            start = time.perf_counter()
+            if analyse(output, tag, request):
+                raise RuntimeError(f"Quick worker failed on {item['id']}")
+            times.append(time.perf_counter() - start)
+        if (folder / "stems").exists() or (folder / "analysis.json").exists():
+            raise RuntimeError("Unexpected full analysis during quick preview")
+        quick = json.loads((folder / "quick-chords.json").read_bytes())
+        if quick["source_sha256"] != item["sha256"]:
+            raise ValueError("Mismatched quick result")
+        result["cases"].append(dict(id=item["id"], input_sha256=item["sha256"],
+            sha256=item["sha256"], cold=times[0], cached=times[1], predictions={"quick": quick}))
+        print(item["id"], quick["device"], *times, flush=True)
+    if not result["cases"]:
+        raise ValueError("No chord references")
+    (output / "predictions.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory for this run")
@@ -201,19 +234,25 @@ def main():
     group.add_argument("--holdout", action="store_true")
     group.add_argument("--short", action="store_true", help="Eight-bar solo guitar excerpts")
     group.add_argument("--private", type=Path, help="Local aligned reference JSON")
-    parser.add_argument("--cpu", action="store_true")
+    group.add_argument("--quick-from", type=Path, help="Measure quick chords against a scored run")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--cpu", action="store_true")
+    device.add_argument("--defaults", action="store_true", help="Use app defaults for device and threads")
     parser.add_argument("--reuse-stems-from", type=Path, help="Copy matching separation outputs for iteration")
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    settings = {} if args.defaults else dict(threads=4, directml=not args.cpu, seed=0)
+    if args.quick_from:
+        quick_chords(output, args.quick_from, settings)
+        return
     cases = list(references(args, output))
     if not cases or len({c["id"] for c in cases}) != len(cases):
         raise ValueError("Missing or duplicate cases")
     for case in cases:
         case["sha256"] = digest(case["audio"])
         case["audio"] = str(case["audio"].resolve())
-    settings = dict(threads=4, directml=not args.cpu, seed=0)
     run = dict(cases=cases, options=settings, worker=digest(WORKER),
                models={f.name: digest(f) for f in sorted((COMPONENT / "models").glob("*.onnx"))})
     if args.reuse_stems_from:

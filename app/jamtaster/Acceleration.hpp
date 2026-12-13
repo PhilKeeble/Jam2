@@ -13,7 +13,7 @@
 namespace jamtaster::native {
 
 enum class Network { Drums, Bass, Other, Vocals, Beat, Chord, Pitch, DrumFeatures };
-enum class Workload { Tempo, Separation, Analysis, AnalysisWithStems };
+enum class Workload { Tempo, Separation, Analysis, AnalysisWithStems, Chords };
 struct InferenceOptions {
     bool directML = true;
     int adapter = -1; // Automatic hardware selection

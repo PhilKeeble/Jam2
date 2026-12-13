@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QThread>
@@ -404,6 +405,20 @@ void testChooserAndWorkerActions(const BundleFixture& fixture)
     require(chooserSeen && source->text() == fixture.sourceOne,
         "WAV chooser adopts an absolute selected source and clears stale identity");
 
+    auto* quick = findTextWidget<QPushButton>(dialog, QStringLiteral("Find Chords"));
+    auto* preview = dialog.findChild<QPlainTextEdit*>(QStringLiteral("JamTasterQuickChords"));
+    require(preview && preview->isHidden(), "no preview for an unanalysed source");
+    quick->click();
+    waitUntil([&] { return !service.taskActive() && !service.isBusy(); },
+        "chord action completes through the isolated worker");
+    require(!preview->isHidden() && preview->isReadOnly() && preview->toPlainText().contains("Am7") &&
+        preview->toPlainText().contains("0.25") && state.quickCalls == 0 && state.convertedCalls == 0,
+        "timestamped chords are available without applying anything to the jam");
+    dialog.setSourceContext(fixture.project, missing, {}, QStringLiteral("Missing"));
+    require(preview->isHidden() && preview->toPlainText().isEmpty(), "changing source clears chord preview");
+    dialog.setSourceContext(fixture.project, fixture.sourceOne, QString::fromLatin1(kWorkerHash),
+        QStringLiteral("Restored"));
+    require(!preview->isHidden(), "returning to the source restores the chord preview");
     auto* bpm = findTextWidget<QPushButton>(dialog, QStringLiteral("Find BPM"));
     bpm->click();
     waitUntil([&] { return !service.taskActive() && !service.isBusy(); },
@@ -631,6 +646,7 @@ void testBusyCancellationAndFailure(const BundleFixture& fixture)
         "source context cannot change while analysis owns the worker");
     require(!findTextWidget<QPushButton>(dialog, QStringLiteral("Analyse Everything"))->isEnabled() &&
             !findTextWidget<QPushButton>(dialog, QStringLiteral("Find BPM"))->isEnabled() &&
+            !findTextWidget<QPushButton>(dialog, QStringLiteral("Find Chords"))->isEnabled() &&
             !findTextWidget<QPushButton>(dialog, QStringLiteral("Split Stems"))->isEnabled(),
         "all analysis actions lock while a task is active");
     auto* cancel = findTextWidget<QPushButton>(dialog, QStringLiteral("Cancel Task"));

@@ -237,12 +237,13 @@ Acceleration::Acceleration(const std::filesystem::path& root, Workload job,
         for (size_t i = 0; i < names.size(); ++i) {
             const Network n = static_cast<Network>(i);
             if (job == Workload::Tempo && n != Network::Beat) continue;
+            if (job == Workload::Chords && n != Network::Chord) continue;
             if (job == Workload::Separation && n > Network::Vocals) continue;
             if (job == Workload::AnalysisWithStems && n <= Network::Vocals) continue;
             auto load = [rt = state.runtime.get(), n, file = root / (std::string(names[i]) + ".onnx"), frames] {
                 return std::make_unique<Session>(*rt, n, file, frames);
             };
-            if (!state.runtime->parallel || job == Workload::Tempo) {
+            if (!state.runtime->parallel || job == Workload::Tempo || job == Workload::Chords) {
                 state.slots[i].pending = std::async(std::launch::deferred, load);
             } else {
                 state.tasks.emplace_back(load);

@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
@@ -127,17 +128,29 @@ JamTasterDialog::JamTasterDialog(
     auto* actionLayout = new QHBoxLayout(actions);
     analyzeButton_ = new QPushButton(QStringLiteral("Analyse Everything"), actions);
     bpmButton_ = new QPushButton(QStringLiteral("Find BPM"), actions);
+    quickChordsButton_ = new QPushButton(QStringLiteral("Find Chords"), actions);
+    quickChordsButton_->setToolTip(QStringLiteral(
+        "Read chords directly from the WAV without splitting stems or changing the jam."));
     stemsButton_ = new QPushButton(QStringLiteral("Split Stems"), actions);
     actionLayout->addWidget(analyzeButton_);
     actionLayout->addWidget(bpmButton_);
+    actionLayout->addWidget(quickChordsButton_);
     actionLayout->addWidget(stemsButton_);
     connect(analyzeButton_, &QPushButton::clicked, this,
             [this] { startAction(QStringLiteral("analyze_all")); });
     connect(bpmButton_, &QPushButton::clicked, this,
             [this] { startAction(QStringLiteral("detect_bpm")); });
+    connect(quickChordsButton_, &QPushButton::clicked, this,
+            [this] { startAction(QStringLiteral("detect_chords")); });
     connect(stemsButton_, &QPushButton::clicked, this,
             [this] { startAction(QStringLiteral("split_stems")); });
     layout->addWidget(actions);
+    quickChords_ = new QPlainTextEdit(content);
+    quickChords_->setObjectName(QStringLiteral("JamTasterQuickChords"));
+    quickChords_->setReadOnly(true);
+    quickChords_->setMaximumHeight(150);
+    quickChords_->hide();
+    layout->addWidget(quickChords_);
 
     auto* progressPanel = new QWidget(content);
     progressPanel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
@@ -388,6 +401,7 @@ void JamTasterDialog::chooseSource()
     sourceHash_.clear();
     displayName_ = QFileInfo(path).completeBaseName();
     sourceEdit_->setText(sourcePath_);
+    showQuickChords({});
     tempoResult_ = {};
     stemsResult_ = {};
     analysisResult_ = {};
@@ -475,9 +489,38 @@ bool JamTasterDialog::isCompleteConvertedSong(const QString& convertedSong)
         {QStringLiteral("*.jamjar")}, QDir::Files, QDir::Name).size() == 1;
 }
 
+void JamTasterDialog::showQuickChords(const QJsonObject& result)
+{
+    quickChords_->clear();
+    if (sourceHash_.isEmpty() || result.value(QStringLiteral("source_sha256")).toString() != sourceHash_ ||
+        result.value(QStringLiteral("format")).toString() != QStringLiteral("jamtaster-quick-chords-v1") ||
+        !result.value(QStringLiteral("chords")).isArray()) {
+        quickChords_->hide();
+        return;
+    }
+    QStringList lines;
+    lines.append(QStringLiteral("Original WAV chords (seconds)"));
+    for (const auto entry : result.value(QStringLiteral("chords")).toArray()) {
+        const auto chord = entry.toObject();
+        auto name = chord.value(QStringLiteral("label")).toString();
+        name.replace(QStringLiteral(":min"), QStringLiteral("m"));
+        name.replace(QStringLiteral(":maj6"), QStringLiteral("6"));
+        name.replace(QStringLiteral(":hdim7"), QStringLiteral("m7b5"));
+        name.remove(':');
+        lines.append(QStringLiteral("%1 – %2    %3")
+            .arg(chord.value(QStringLiteral("start")).toDouble(), 0, 'f', 2)
+            .arg(chord.value(QStringLiteral("end")).toDouble(), 0, 'f', 2).arg(name));
+    }
+    if (lines.size() == 1) lines.append(QStringLiteral("No chords detected"));
+    quickChords_->setPlainText(lines.join('\n'));
+    quickChords_->show();
+}
+
 void JamTasterDialog::refreshSavedResults()
 {
     const QString root = analysisSourceRoot();
+    showQuickChords(root.isEmpty() ? QJsonObject{} :
+        readJson(QDir(root).absoluteFilePath(QStringLiteral("quick-chords.json"))));
     if (root.isEmpty()) return;
     convertedSong_.clear();
     tempoResult_ = readJson(QDir(root).absoluteFilePath(QStringLiteral("tempo.json")));
@@ -497,6 +540,13 @@ void JamTasterDialog::refreshSavedResults()
 void JamTasterDialog::acceptJobResult(const QJsonObject& result)
 {
     const QString action = result.value(QStringLiteral("action")).toString();
+    if (action == QStringLiteral("detect_chords")) {
+        sourceHash_ = result.value(QStringLiteral("source_sha256")).toString();
+        refreshSavedResults();
+        showQuickChords(result);
+        refreshResultsUi();
+        return;
+    }
     if (action == QStringLiteral("detect_bpm")) {
         tempoResult_ = result;
         sourceHash_ = result.value(QStringLiteral("source_sha256")).toString();
@@ -554,6 +604,7 @@ void JamTasterDialog::refreshResultsUi()
     const bool canAnalyze = !running && modelsReady_ && !modelDownload_->busy();
     analyzeButton_->setEnabled(canAnalyze);
     bpmButton_->setEnabled(canAnalyze);
+    quickChordsButton_->setEnabled(canAnalyze);
     stemsButton_->setEnabled(canAnalyze);
 
     const bool hasTempo = !tempoResult_.isEmpty();

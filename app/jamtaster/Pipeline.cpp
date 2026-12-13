@@ -150,7 +150,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     started=Clock::now();BeatThis beatModel(options.modelsRoot/"beat_this.onnx",options.threads, &acceleration);const auto beatResult=beatModel.analyze(source);
     acceleration.release(Network::Beat);
     result.analysis.beats.assign(beatResult.beats.begin(),beatResult.beats.end());result.analysis.downbeats.assign(beatResult.downbeats.begin(),beatResult.downbeats.end());
-    refineCompoundPulse(result.analysis.beats, result.analysis.downbeats);
+    refinePulseGrid(result.analysis.beats, result.analysis.downbeats);
     result.analysis.detectedBpm=estimateBpm(result.analysis.beats);result.analysis.bpm=options.requestedBpm>0?std::round(options.requestedBpm):std::round(result.analysis.detectedBpm);
     result.analysis.beatsPerBar=options.requestedMeter>0?options.requestedMeter:inferMeter(result.analysis.beats,result.analysis.downbeats);
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
@@ -159,6 +159,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     tempo["format"] = "jamtaster-tempo-v1";
     tempo["revision"] = kTempoRevision;
     tempo["raw_beat_count"] = beatResult.beats.size();
+    tempo["raw_downbeat_count"] = beatResult.downbeats.size();
     tempo["action"] = "detect_bpm";
     tempo["input_path"] = std::filesystem::absolute(options.input).generic_string();
     tempo["source_sha256"] = sourceHash;

@@ -10,7 +10,8 @@
 
 namespace jamtaster::native {
 
-inline constexpr int kTempoRevision = 2;
+inline constexpr int kTempoRevision = 3;
+void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats);
 void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats);
 double estimateBpm(const std::vector<double>& beats);
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback = 4);
@@ -36,7 +37,7 @@ std::vector<DrumHit> classifyCymbals(const std::vector<DrumHit>& drums,
     const std::vector<double>& beats, const std::vector<double>& downbeats,
     const std::vector<TimedLabel>& structures);
 std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double duration,
-    const std::map<std::string, AudioBuffer>& stems, int minimumInternalBars = 4,
+    const std::map<std::string, AudioBuffer>& stems, int minimumInternalBars = 8,
     int maximumSections = 11);
 std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration);
 

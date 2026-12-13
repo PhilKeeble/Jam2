@@ -14,6 +14,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -91,7 +92,8 @@ QJsonObject events(const Times& reference, const Times& prediction, double toler
 struct Harmony {
     int root;
     QString quality;
-    bool operator==(const Harmony&) const = default;
+    int bass = -1;
+    bool operator==(const Harmony& other) const { return root == other.root && quality == other.quality; }
 };
 
 // Keep the reference vocabulary independent of JamTaster's own normalizer.
@@ -99,6 +101,7 @@ struct Harmony {
 Harmony chord(QString label)
 {
     if (label == "N" || label == "X" || label == "-") return {-1, {}};
+    const QString inversion = label.section('/', 1, 1);
     label = label.section('/', 0, 0);
     static const QMap<QChar, int> roots{{'C', 0}, {'D', 2}, {'E', 4}, {'F', 5},
                                         {'G', 7}, {'A', 9}, {'B', 11}};
@@ -112,7 +115,14 @@ Harmony chord(QString label)
         {"maj", ""}, {"min", "m"}, {"maj6", "6"}, {"min6", "m6"}, {"min7", "m7"},
         {"hdim7", "m7b5"}, {"minmaj7", "mMaj7"}, {"min9", "m9"}, {"7(#9)", "7#9"},
         {"7(b9)", "7b9"}, {"maj(9)", "add9"}, {"min(9)", "madd9"}};
-    return {(letter + accidental + 12) % 12, aliases.value(label, label)};
+    const int root = (letter + accidental + 12) % 12;
+    static const QMap<QString, int> degrees{{"", 0}, {"1", 0}, {"b2", 1}, {"2", 2}, {"b3", 3},
+        {"3", 4}, {"4", 5}, {"#4", 6}, {"b5", 6}, {"5", 7}, {"#5", 8}, {"b6", 8},
+        {"6", 9}, {"bb7", 9}, {"b7", 10}, {"7", 11}};
+    int bass = -1;
+    if (degrees.contains(inversion)) bass = (root + degrees[inversion]) % 12;
+    else if (roots.contains(inversion.front())) bass = chord(inversion).root;
+    return {root, aliases.value(label, label), bass};
 }
 
 struct Span {
@@ -154,10 +164,15 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
     static const QStringList btc{"m", "", "dim", "aug", "m6", "6", "m7", "mMaj7",
                                  "maj7", "7", "dim7", "m7b5", "sus2", "sus4"};
     double duration = 0, root = 0, quality = 0, supported = 0, supportedCorrect = 0;
+    double inverted = 0, correctInversion = 0, extendedCorrect = 0;
+    QMap<QString, double> seconds, correct;
     for (const auto& ref : reference) {
         if (ref.harmony.root < 0) continue;
         duration += ref.end - ref.start;
         const bool inVocabulary = btc.contains(ref.harmony.quality);
+        const bool inversion = ref.harmony.bass >= 0 && ref.harmony.bass != ref.harmony.root;
+        if (inversion) inverted += ref.end - ref.start;
+        seconds[ref.harmony.quality] += ref.end - ref.start;
         if (inVocabulary) supported += ref.end - ref.start;
         for (const auto& p : predicted) {
             const double dt = std::min(p.end, ref.end) - std::max(p.start, ref.start);
@@ -165,7 +180,10 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
             root += dt;
             if (p.harmony == ref.harmony) {
                 quality += dt;
+                correct[ref.harmony.quality] += dt;
+                if (inversion && ref.harmony.bass == p.harmony.bass) correctInversion += dt;
                 if (inVocabulary) supportedCorrect += dt;
+                else extendedCorrect += dt;
             }
         }
     }
@@ -175,6 +193,15 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
                        {"btc_vocabulary_fraction", supported / duration},
                        {"changes", events(changes(reference), changes(predicted), .200)}};
     if (supported > 0) result["btc_vocabulary_accuracy"] = supportedCorrect / supported;
+    if (duration > supported + 1e-6)
+        result["outside_btc_accuracy"] = extendedCorrect / (duration - supported);
+    result["inverted_seconds"] = inverted;
+    if (inverted > 0) result["inversion_accuracy"] = correctInversion / inverted;
+    QJsonObject families;
+    for (auto i = seconds.cbegin(); i != seconds.cend(); ++i)
+        families[i.key().isEmpty() ? "maj" : i.key()] =
+            QJsonObject{{"seconds", i.value()}, {"accuracy", correct.value(i.key()) / i.value()}};
+    result["by_quality"] = families;
     return result;
 }
 
@@ -209,6 +236,17 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
         result["pulse_count_correct"] = ref["pulses"] == a["beats_per_bar"];
         result["written_signature"] = ref["signature"];
     }
+    double gaps = 0, overlaps = 0, previous = 0;
+    for (const auto item : report["selected_sections"].toArray()) {
+        const auto choice = item.toObject();
+        const double start = choice["start"].toDouble(-1), end = choice["end"].toDouble(-1);
+        check(start >= 0 && end > start && end <= duration + 1e-5, "Invalid section extent");
+        gaps += std::max(0., start - previous);
+        overlaps += std::max(0., previous - start);
+        previous = end;
+    }
+    result["source_gap_seconds"] = gaps + std::max(0., duration - previous);
+    result["source_overlap_seconds"] = overlaps;
     if (ref.contains("sections")) {
         const auto expected = times(ref["sections"], duration);
         for (const QString key : {"structures", "selected_sections"}) {
@@ -254,6 +292,43 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
     return result;
 }
 
+QJsonObject compareModels(const QJsonObject& ref, double duration, const QString& folder,
+                          const QString& models, const QJsonObject& alternate)
+{
+    const bool original = alternate["original"].toBool();
+    const QString file = original ? ref["audio"].toString() : folder + "/chord-source.wav";
+    const auto path = QFileInfo(file).filesystemFilePath();
+    const auto digest = QString::fromStdString(sha256File(path));
+    const auto reference = spans(ref["chords"], duration);
+    QJsonObject scores;
+    for (auto item : alternate["cases"].toArray()) {
+        const auto sample = item.toObject();
+        if (sample["id"] != ref["id"]) continue;
+        check(sample["sha256"] == ref["sha256"] && sample["input_sha256"] == digest,
+              "Experiment used a different recording");
+        const auto predictions = sample["predictions"].toObject();
+        for (auto it = predictions.begin(); it != predictions.end(); ++it)
+            scores[it.key()] = harmonyScore(reference, spans(it.value().toObject()["chords"], duration));
+    }
+    check(!scores.isEmpty(), "Missing alternate predictions");
+    const auto root = QFileInfo(models).filesystemFilePath();
+    const auto audio = readWav(path);
+    const auto start = std::chrono::steady_clock::now();
+    ChordMini model(root / "chordmini_btc.onnx", 4);
+    const auto loaded = std::chrono::steady_clock::now();
+    const auto output = model.analyze(audio);
+    const auto end = std::chrono::steady_clock::now();
+    Spans raw;
+    for (const auto& c : output.chords) raw.push_back({c.start, c.end, chord(QString::fromStdString(c.label))});
+    auto baseline = harmonyScore(reference, raw);
+    baseline["load_seconds"] = std::chrono::duration<double>(loaded - start).count();
+    baseline["analyze_seconds"] = std::chrono::duration<double>(end - loaded).count();
+    baseline["inference_seconds"] = output.inferenceSeconds;
+    baseline["preprocessing_seconds"] = output.preprocessingSeconds;
+    scores["btc_cpu"] = baseline;
+    return scores;
+}
+
 void benchmark(const QString& directory, const QString& models)
 {
     const QDir root(directory);
@@ -264,6 +339,9 @@ void benchmark(const QString& directory, const QString& models)
     check(QString::fromStdString(sha256File(model)) == run["models"].toObject()["chordmini_btc.onnx"].toString(),
           "ChordMini weights differ from analysis");
     QJsonArray rows;
+    const auto experiment = qEnvironmentVariable("JAM2_TASTE_EXPERIMENT");
+    const auto alternate = experiment.isEmpty() ? QJsonObject{} :
+        readObject(QDir(experiment).filePath("predictions.json"));
     for (qsizetype i = 0; i < cases.size(); ++i) {
         const auto ref = cases.at(i).toObject();
         std::cout << "Scoring " << ref["id"].toString().toStdString() << std::endl;
@@ -272,10 +350,12 @@ void benchmark(const QString& directory, const QString& models)
             sha256File(QFileInfo(ref["audio"].toString()).filesystemFilePath())), "Changed reference audio");
         const auto folder = root.filePath("analysis/sources/" + hash);
         auto row = score(ref, readObject(folder + "/analysis.json"), folder, models);
+        if (!experiment.isEmpty() && ref.contains("chords"))
+            row["comparison"] = compareModels(ref, row["seconds"].toDouble(), folder, models, alternate);
         row["retried_without_stretch"] = root.exists(QString("request-%1-unstretched.json").arg(i));
         rows.append(row);
     }
-    QSaveFile output(root.filePath("scores.json"));
+    QSaveFile output((experiment.isEmpty() ? root : QDir(experiment)).filePath("scores.json"));
     const auto bytes = QJsonDocument(QJsonObject{{"cases", rows}, {"worker", run["worker"]},
         {"models", run["models"]}, {"options", run["options"]}}).toJson();
     check(output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit(),
@@ -298,6 +378,10 @@ void metricTests()
           "Duration weighting and missing predictions");
     check(changes({{0, 1, chord("C")}, {1, 2, chord("C/E")}, {2, 3, chord("C7")}}) == Times{2},
           "A repeated chord or changed inversion alone is not a quality change");
+    const auto inv = harmonyScore({{0, 3, chord("C:maj/3")}},
+        {{0, 1, chord("C/E")}, {1, 3, chord("C")}});
+    check(inv["root_and_quality"].toDouble() == 1 && inv["inverted_seconds"].toDouble() == 3 &&
+          inv["inversion_accuracy"].toDouble() == 1./3, "Separate inversion agreement");
     const auto limited = harmonyScore({{0, 1, chord("C:maj6")}, {1, 4, chord("C9")}},
                                       {{0, 1, chord("C6")}, {1, 4, chord("C7")}});
     check(limited["btc_vocabulary_fraction"].toDouble() == .25 &&
@@ -320,12 +404,14 @@ void metricTests()
     const QJsonObject analysis{{"beats", QJsonArray{0, .52}}, {"downbeats", QJsonArray{0}},
         {"beats_per_bar", 4}, {"bpm", 121}, {"structures", boundaries}};
     const QJsonObject report{{"input", QJsonObject{{"sha256", "fixture"}, {"duration_seconds", 2}}},
-        {"detected_bpm", 120.75}, {"analysis", analysis}, {"selected_sections", QJsonArray{boundaries.first()}}};
+        {"detected_bpm", 120.75}, {"analysis", analysis}, {"selected_sections", QJsonArray{
+            QJsonObject{{"start", .25}, {"end", 1.5}}, QJsonObject{{"start", 1.25}, {"end", 1.75}}}}};
     const auto row = score(reference, report, {}, {});
     check(row["bpm_absolute_error"].toDouble() == .75 && !row["pulse_count_correct"].toBool(true) &&
           row["beats"].toObject()["matched"].toInt() == 2 && !row.contains("final_chords") &&
           row["structures"].toObject()["matched"].toInt() == 1 &&
-          row["selected_sections"].toObject()["matched"].toInt(-1) == 0, "Worker report scoring");
+          row["source_gap_seconds"].toDouble() == .5 && row["source_overlap_seconds"].toDouble() == .25 &&
+          row["selected_sections"].toObject()["matched"].toInt(-1) == 1, "Worker report scoring");
     rejects([&] { score(reference, {}, {}, {}); });
 }
 } // namespace

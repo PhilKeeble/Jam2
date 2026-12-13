@@ -251,6 +251,22 @@ void testOfflinePulseTiming()
     const auto unmodified = straight;
     refineCompoundPulse(straight, {0, 1.5, 3., 4.5, 6.});
     require(straight == unmodified, "steady six-pulse bars retain their original pulse");
+
+    std::vector<double> noisy, crowded, target, targetBars;
+    for (int i = 0; i <= 64; ++i) {
+        if (i != 7) noisy.push_back(.5 * i);
+        target.push_back(.5 * i);
+        if (i % 4 == 0) targetBars.push_back(.5 * i);
+        if (i % 4 == 0 || (i >= 22 && i <= 29)) crowded.push_back(.5 * i);
+        if (i >= 25 && i <= 32) noisy.push_back(.5 * i + .25);
+    }
+    refinePulseGrid(noisy, crowded);
+    require(noisy == target && crowded == targetBars,
+        "a dominant pulse and bar phase repair an isolated gap and noisy subdivisions");
+    std::vector<double> changing{0,2,4,6,8,9.5,11,12.5,14,15.5,17,19,21,23,25,27,29,31};
+    const auto intact = changing;
+    refinePulseGrid(noisy, changing);
+    require(changing == intact, "a clean three-beat passage retains its meter changes");
 }
 
 void testPostprocessBoundaries()
@@ -361,6 +377,21 @@ void testPostprocessBoundaries()
     require(choices.size() == 2 && choices.front().beats == 4 &&
             choices.back().firstBeat == 4,
         "section choice snaps measured structures to complete bars");
+    sectioned.beats.pop_back();
+    sectioned.downbeats = {0, 1.5, 3.5};
+    sectioned.detectedBpm = 120;
+    sectioned.bpm = 90;
+    const auto tail = chooseSections(sectioned, 4);
+    require(tail.size() == 2 && tail[0].end == tail[1].start &&
+        tail[1].end == 4 && tail[1].beats == 4, "no overlap or lost final beat with incomplete downbeats");
+    Analysis longLoop;
+    longLoop.bpm = 120;
+    for (int i = 0; i <= 600; ++i) longLoop.beats.push_back(.5 * i);
+    longLoop.structures = {{0, 300, "Loop", 1}};
+    auto banks = chooseSections(longLoop, 300);
+    require(banks.size() == 2 && banks[0].beats + banks[1].beats == 600 &&
+        banks[0].end == banks[1].start && banks[1].end == 300, "split only for bank capacity");
+    requireThrows([&] { (void)chooseSections(longLoop, 4000); }, "never truncate oversize arrangements");
     sectioned.structures.clear();
     const auto fallback = chooseSections(sectioned, 4.0);
     require(fallback.size() == 1 && fallback.front().role == "full" &&
@@ -600,6 +631,28 @@ void testSectionSplittingRequiresLongRecording()
     require(std::abs(longSections.front().end - transitionBar * barSeconds) < 1.0e-9 &&
         std::abs(longSections.back().start - transitionBar * barSeconds) < 1.0e-9,
         "long recording section split must follow measured musical change");
+    require(inferSongSections(longAnalysis, longBars * barSeconds, stems, 8, 1).size() == 1,
+        "a single requested section has no internal cuts");
+
+    const auto withPattern = [&](auto pattern) {
+        auto song = analysisWithChange(48, 48);
+        for (int bar = 0; bar < 48; ++bar) {
+            if (!pattern(bar)) continue;
+            song.chords[bar].label = "C";
+            song.bass[bar].midi = 48;
+            for (int beat = 0; beat < 4; ++beat)
+                song.drums[4 * bar + beat].lane = "Ride";
+        }
+        return inferSongSections(song, 48 * barSeconds + .25, {});
+    };
+    require(withPattern([](int bar) { return bar == 18 || bar == 19; }).size() == 1,
+        "a two-bar fill in a steady groove does not split the song");
+    require(withPattern([](int bar) { return bar % 8 >= 4; }).size() == 1,
+        "an eight-bar cycle is not a sequence of sections");
+    const auto reprise = withPattern([](int bar) { return bar >= 16 && bar < 24; });
+    require(reprise.size() == 3 && reprise[0].end == 16 * barSeconds &&
+        reprise[1].end == 24 * barSeconds && reprise[2].end == 48 * barSeconds + .25,
+        "a sustained contrasting passage and return preserve the full annotated tail");
 }
 
 #if JAMTASTER_NATIVE_HAS_DEMUCS
