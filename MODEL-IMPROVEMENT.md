@@ -1,8 +1,208 @@
 # JamTaster improvement plan and evidence log
 
-Branch `jamtasting` · Evaluation complete · Initial benchmark commit `f0a007c`
+Branch `jamtasting` · Second evaluation complete · Initial benchmark commit `f0a007c`
 
-## Decisions
+## Round two
+
+Phil wants cuts at significant changes of musical material. A recording need
+not have any conventional song form. Treat the first evaluation as historical
+and use its old holdouts for development in this round.
+
+- [x] Freeze comparison inputs on the previous worker at `89cbe93`. Check
+  tempo and grouping separately from musical contrast. Compare sustained
+  changes at the same pulse and repeated performances with no change.
+- [x] Run three-model voting, local confidence weighting and sequence
+  decoding on the same audio. Keep the preview and native path unchanged.
+- [x] Test local odd groupings, relative contrast and false cuts. Preserve
+  the shared grid and epoch behaviour.
+- [x] Validate on new recordings, report negative results and check the
+  relevant Release CTests and rendered arrangement lengths.
+
+### Experiment design
+
+* The `--changes` fixtures use complete Jam2 renders. Compare rock and
+  fusion at 136 BPM with different groupings, rock and compound metal at
+  different tempos, techno and blues at 140 BPM in four and repeated soul.
+  The baseline got all six joins within 500 ms and left repeated soul
+  intact. It missed both middle meter changes. The benchmark must retain
+  these good cuts and avoid unnecessary ones elsewhere.
+* Reserve `--unseen-changes` for validation with four different splice
+  tests and three performances by guitarist 04. Also reserve three more
+  purchased Abbey Road recordings against the local Isophonics annotations.
+  Independently aligned 10 ms onset strength and checked chord root and
+  fifth energy in thirds of the recording against adjacent shifts. Offsets
+  and rates were −0.25 s and 1.0011 for Octopus's Garden, −0.33 s and
+  1.0011 for Oh! Darling and −0.34 s and 1.0012 for Maxwell's Silver
+  Hammer. Oh! Darling has less decisive onset alignment. Exclude form
+  labels from this test. Never fit the models to the expected song order.
+* `ensemble.py` takes the current native analysis and the local research
+  decoder streams. It checks source and chord-mix hashes and never reads
+  annotated labels. Each family has one vote, irrespective of folds. Join
+  the observed time intervals, treat enharmonic equivalents consistently
+  and compare plain voting with confidence, measured pitch and bass
+  evidence. The sequence experiment uses a less aggressive native weight,
+  backtracks over the proposed chords and penalizes very short changes
+  away from a beat. It cannot invent an unproposed chord. The two research
+  families share a decoder and can make correlated errors.
+* On 27 development cases, strict agreement across labelled seconds was
+  53.83% for the native result. Five-fold voting gave 59.72%. Strong native
+  confidence weighting dropped that to 58.28%. In particular it retained
+  misread sevenths on Come Together. Sequence decoding gave 60.15%, with
+  root agreement of 72.25% and change F1 of 68.7% against 69.09% and
+  65.1% native. One fold per research family scored 59.87% strict with
+  69.6% change F1. Freeze the five-fold sequence method as the main
+  comparison and the one-fold variant as the lower-cost alternative.
+  Compare each cohort separately because duration weighting favours long
+  songs. See the `ens-b-*` score files.
+
+### Three-model results on new material
+
+The comparison uses the frozen baseline worker, the same chord-source WAV
+for each family and native CTest scoring. Each number below is a percentage
+of annotated time with the correct root and quality, excluding inversion.
+Five folds per research family. The native column includes JamTaster's own
+context, so the comparison measures the improvement over what a user gets
+today. None of these results require changes to the native model loader.
+
+| Cases | Native | Jiang | ChordFormer | Vote | Sequence |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 27 development | 53.83 | 57.85 | 57.95 | 59.72 | 60.15 |
+| 4 new Jam2 arrangements | 52.87 | 64.26 | 62.73 | 63.62 | 64.54 |
+| 3 new GuitarSet performances | 48.98 | 66.08 | 68.10 | 64.68 | 65.00 |
+| 3 new Abbey Road songs | 71.83 | 80.54 | 73.16 | 76.66 | 76.85 |
+| 10 new cases together | 61.16 | 71.73 | 67.81 | 69.58 | 70.13 |
+
+* On 1,277.94 new labelled seconds, the sequence method beat native in
+  eight of ten cases. It beat all three individual paths on just one,
+  GuitarSet Jazz3 at 137 BPM. Giving each recording equal weight instead
+  of each second yielded 57.89% native, 69.73% Jiang and 68.34% sequence.
+  Native and sequence root agreement was 76.85% and 82.19% respectively.
+  Chord change F1 improved from 63.37% to 70.52%, versus 72.37% for Jiang.
+  Inversion agreement remained below 1% for all five paths on these cases.
+* With a single fold from each research family, sequence decoding reached
+  66.40% and change F1 was 69.9%. Three-fold Jiang reached 71.91% strict
+  agreement, close to five. Across all 37 development and validation cases
+  together, sequence scored 64.07% versus 63.30% Jiang. That pooled figure
+  includes tuning material. Prefer the independent comparison above.
+* The median additional CPU work on the three new full songs was about
+  15.1 s for five folds or 4.7 s for one. This sums shared feature extraction,
+  both families' inference, the selected decoders and chord combination.
+  Combining already decoded streams took under 3 ms at the median. These
+  are local Python research measurements excluding model loading, with
+  overlapping benchmark jobs. They do not predict native GPU performance.
+* Keep this an experiment. The cost, inconsistency across cohorts and
+  ChordFormer deployment issues make a default three-model path difficult
+  to justify. Jiang remains the best next candidate for a native comparison.
+  No weights, private recordings or annotations were added to Git.
+
+### Local meter and section iterations
+
+* Look for recurring bass accents and low versus high frequency contrast
+  over overlapping six-bar windows. For local changes require at least
+  seven bars on a stable pulse, consistent accent phase at both ends and
+  support from existing bar boundaries in the interior of a recording.
+  Preserve the original detected pulses. A first attempt bled into adjacent
+  four-beat bars. Requiring actual accent support at the ends fixed both the
+  five and seven pulse native regressions. Incremented tempo revision to
+  7 and full analysis format to v8.
+* Section scores must exceed the usual contrast of the recording using its
+  median and median absolute deviation. Count a chord change and a bass
+  following it as one source of evidence. Allow an exchange of instruments
+  when one audible part enters and another leaves with sustained opposing
+  changes of at least 12 dB. An overall volume change alone is insufficient.
+  Irregular music, fills, repeated cycles, short recordings, an instrument
+  exchange, changing chord roots and an actual contrasting return have
+  targeted native tests. No labels for verses, choruses or soloists.
+* `changes-r2` lost the exact blues-to-techno return, cutting a bar early.
+  `blessed-r2` missed a strong bass return at 61.46 s. The final version
+  accepts combined modest drum and energy evidence and uses a smaller
+  relative margin for an independently corroborated instrument entry.
+  `changes-r2f` recovered all six joins and left the soul repeat intact.
+  `blessed-r2f` restored the five cuts including that return.
+* A separate `meter-crops-r2` check ran BPM analysis on detected sections
+  alone. In the compound metal passage it recovered 85.99 BPM against 86
+  and about 99% beat F1, but called two pulses instead of three. In Genesis
+  the opening still read 90 BPM and the closing group was still four.
+  Electric Cross crops alternated among 65, 87, 126, 130 and 173 BPM.
+  A blanket second pass on clips can discard useful surrounding context.
+  Keep one pulse interpretation shared by BPM-only and full analysis.
+
+### Round two meter and section results
+
+| Test | Original | Revised |
+| --- | ---: | ---: |
+| 4/4 → 5/4 → 4/4 at 136 BPM, downbeat F1 | 73.24% | 98.55% |
+| Same case, time with correct pulse grouping and tempo | 65.75% | 99.99% |
+| Jam2 fusion 7/8, downbeat F1 | 33.33% | 86.67% |
+| Reggae → odd boom bap → reggae, downbeat F1 | 63.24% | 70.87% |
+| Same case, time with correct grouping and tempo | 31.25% | 61.74% |
+| New techno → odd techno → techno, downbeat F1 | 83.13% | 83.13% |
+| Rock → compound metal → rock, downbeat F1 | 66.67% | 66.67% |
+
+* The 136 BPM transitions were within 4.11 ms on average. Fusion now
+  reports seven pulses at 125.99 BPM instead of four. Two missing early
+  beat detections still disrupt phase. The other 5/4 passages are harder.
+  A five-pulse region emerged late on the reggae change and ended early.
+  In techno, the five-beat pattern repeated but its strongest bass phase
+  was only about 1.39 times the mean, below the 1.5 local requirement.
+  The compound metal case still missed both grouping changes. These
+  results do not establish reliable detection of written time signatures.
+* On the four reserved Jam2 arrangements the six actual changes produced
+  eleven proposals with five matches before and five proposals with four
+  matches after. With a 500 ms tolerance, precision rose from 45.5% to
+  80.0%, recall fell from 83.3% to 66.7%, F1 rose from 58.8% to 72.7%.
+  Both techno and reggae changes and returns matched. The repeated blues
+  still had one false cut instead of two. The two switches between boom
+  bap and R&B did not stand out enough against this recording's variation.
+  The written 4/4 and 12/8 both use four pulses at 74 BPM. Count those
+  splices as musical changes only. Updated the native metric to exclude
+  notation-only changes from pulse-region events.
+* Giant Steps dropped from ten inferred cuts to four. Two additional bank
+  boundaries were required by the 512-beat limit. The cuts still do not
+  coincide with the four annotated solo changes. Playing God went from
+  five musical cuts to four and Reverie from six to four. Electric Cross
+  went from eight to five, including two of eleven formal markers versus
+  four previously. Those markers and the preserved audio are useful for
+  review. Matching every score label is not the target of this detector.
+* Keep the conservative setting. For a later comparison, test phase
+  support from other instruments when the loudest bass note falls off
+  the downbeat, and examine local subdivision changes at a fixed pulse.
+  Use new recordings before choosing thresholds. The three-model
+  combination remains in the benchmark only.
+
+### Round two verification
+
+* Benchmark changes are in `f986b8f`, native implementation in `388bda9`.
+  Release worker SHA-256 prefix `a9cfbbe47`. The final runs use suffix
+  `-r2f` on changes, odd, transitions, dev, short, blessed, study, gp,
+  real, mixed and rush, plus `unseen-r2` and `songs-r2`. Reused the
+  previously separated stems after matching hashes. All thirteen native
+  scoring runs and ten targeted Release CTests passed. These include
+  exactly four peers for both jam sync and JamTaster sharing.
+* On all 50 cases the measured beat timestamps, detected BPM and project
+  BPM were unchanged. The downbeat lists changed on three cases, all
+  improving against the references. The fusion example changed its
+  inferred grid from four pulses to seven. The two other cases changed
+  local groupings. The live clock, scheduling, epoch and sync code are
+  unchanged. Genesis still has the half-time error and the Rush phase
+  references remain provisional. Check the grid before applying a song.
+* Musical cuts fell from 103 to 67. With the two required capacity cuts
+  there were 119 banks. All 476 exported WAVs had matching frame counts
+  within each bank. Maximum duration error was below half a sample.
+  Zero source gaps, overlaps or unstretched retries. In 87 banks without
+  complete beat anchors stretching used the endpoints. This audit does
+  not establish internal bar alignment on those passages.
+* Tom Sawyer dropped from nine cuts to four, retaining two marker matches.
+  Come Together dropped from five to two with one match instead of four.
+  Limelight went from seven to two with zero instead of four. This setting
+  favours fewer, stronger breaks at the expense of some real transitions.
+  Review the proposed cuts against the performance.
+* Replayed all 333 combined predictions (37 tracks, three methods, three
+  fold counts) and verified interval continuity and repeatability. The
+  chord input hashes, contextual chord labels, bass and chroma evidence
+  were unchanged on the final worker. No additional model downloads.
+
+## First evaluation decisions
 
 * Use **Find Chords** on a WAV for a timestamped, read-only preview.
   Twelve eight-bar clips took about 0.4 s each at the median, including
