@@ -677,6 +677,13 @@ int main(int argc, char* argv[])
         expect(project.sectionPlaybackBeats(0, 8, 48000) == 28, "mapped endpoint padding");
         project.banks()[0].lanes.back().sourceFrames++;
         expect(project.sectionPlaybackBeats(0, 8, 48000) == 32, "extend to the next mapped bar");
+        expect(map->barsForBeats(28) == 5 && map->framesForBars(5,48000) == 448000 &&
+            map->framesForBars(0,48000) == 0, "fixed recording uses the length of each written bar");
+        restored.trimTiming(0,28);
+        expect(restored.banks()[0].meterMap && restored.banks()[0].meterMap->changes().size() == 2 &&
+            restored.sectionPlaybackFrames(0,28,48000) == 448000, "remove only changes at or beyond the cut");
+        restored.trimTiming(0,8);
+        expect(!restored.banks()[0].meterMap, "trimming to the opening bars restores simple timing");
         base.bpm = 60;
         expect(project.setTiming(0, base) && project.banks()[0].meterMap->frameAtBeat(22, 48000) == 576000 &&
             map->frameAtBeat(22, 48000) == 384000, "base edits retain changes and release no live snapshot");

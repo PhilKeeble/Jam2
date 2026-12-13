@@ -100,6 +100,8 @@ const std::vector<Schema>& schemas()
             // the existing 64-bit wire slot, but expose its owner's field name.
             schema.fields.push_back({schema.operation == BankSwitch ? "arrangement_revision" : "revision",I64});
             schema.fields.push_back({"authority_token",Hex16});
+            // Append after the authority fields to preserve every legacy presence bit.
+            if (schema.operation == BankSwitch) schema.fields.push_back({"epoch_source_offset",FrameText});
             schema.allowed.insert(QStringLiteral("type"));
             for (const auto& field : schema.fields) schema.allowed.insert(QLatin1String(field.name));
         }

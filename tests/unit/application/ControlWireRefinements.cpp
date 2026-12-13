@@ -72,6 +72,11 @@ void controlWireRefinementFixtures()
         roundTrip(a,b,{{"type","looper.recording.group.stop.request"},{"group_id",group}},encoded);
         roundTrip(a,b,{{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","128"}},encoded);
         QString error;
+        QJsonObject mapped{{"type","bank.switch"},{"switch_id",group},{"bank",2},
+            {"target_abs_beat","36"},{"epoch_source_offset","752000"}};
+        roundTrip(a,b,mapped,encoded);
+        mapped["epoch_source_offset"] = "-1";
+        check(!jam2::application::validateControlMessage(mapped,error),"negative mapped offset rejected");
         check(!jam2::application::validateControlMessage({{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","-1"}},error),"negative group stop rejected");
         const QJsonObject stop{{"type","looper.recording.group.stop"},{"group_id",group},{"target_abs_beat","128"}};
         check(!jam2::application::evaluateControlMessage(stop,jam2::application::ControlMessageSource::AuthenticatedPeer).accepted &&

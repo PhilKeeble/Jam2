@@ -131,6 +131,7 @@ public:
     bool setTiming(int bankIndex, LooperBankTiming timing);
     bool setTimingMap(int bankIndex, LooperBankTiming timing,
         std::span<const jam2::metronome::MeterChange> changes);
+    void trimTiming(int bankIndex, int sectionBeats);
     bool hasSerializedTiming() const;
     int sectionPlaybackBeats(int bankIndex, int minimumBeats, int sampleRate) const noexcept;
     qint64 sectionPlaybackFrames(int bankIndex, int minimumBeats, int sampleRate) const noexcept;

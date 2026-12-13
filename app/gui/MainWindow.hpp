@@ -313,9 +313,11 @@ private:
         const QString& sourcePeerToken);
     void maybeCommitSharedBankLaunch();
     void cancelSharedBankLaunch(bool broadcast, const QString& reason = {});
+    quint64 arrangementEndOffset(const PlaybackGrid::Position& position, int nextBank) const;
     void schedulePreparedBankLaunch(
         int bankIndex,
-        std::optional<quint64> targetAbsoluteBeat = std::nullopt);
+        std::optional<quint64> targetAbsoluteBeat = std::nullopt,
+        quint64 epochSourceOffset = 0);
     void applyScheduledBankLaunch();
     void showArrangementDialog();
     void startArrangement();
@@ -387,7 +389,7 @@ private:
     void loadPreparedMixIntoEngine(
         std::uint64_t targetFrame = 0,
         std::uint64_t sourceFrame = 0,
-        bool alignToRunningTransport = false);
+        bool alignToRunningTransport = false, int scheduledBank = -1);
     void sendPreparedTrackLevel();
     void syncLooperArrangement();
     void flushAutomaticTrackShare();
@@ -872,6 +874,9 @@ private:
     int viewedBankIndex_ = 0;
     int pendingBankIndex_ = -1;
     quint64 pendingBankAbsoluteBeat_ = 0;
+    quint64 pendingBankRawFrame_ = 0;
+    quint64 pendingBankSourceOffset_ = 0;
+    bool arrangementLocalTiming_ = false;
     jam2::gui::SharedBankLaunchCoordinator sharedBankLaunch_;
     std::optional<quint64> pendingBankRequestedTargetBeat_;
     bool arrangementRunning_ = false;

@@ -1881,6 +1881,14 @@ void testPerformanceWidget()
     widget.setBeatPreviewVisible(false);
     widget.setBeatPreviewVisible(true);
     widget.setTiming(9, -1, 0, -1.0, true);
+    const jam2::metronome::MeterChange changes[]{{1, 180, 7, 8, 1, 21}, {2, 120, 4, 4}};
+    widget.setMeterMap(std::make_shared<const jam2::metronome::MeterMap>(
+        jam2::metronome::PatternSnapshot{}, changes));
+    widget.setTiming(10, 0, 7, 0.75, true);
+    processPaint(widget);
+    widget.setTiming(11, 0, 4, 0.1, true);
+    processPaint(widget);
+    widget.setMeterMap({});
     widget.setTiming(10, 2, 4, 0.75, true);
     jam2::EngineGuiPeakSnapshot peaks;
     peaks.input_peak_ppm = 400000;

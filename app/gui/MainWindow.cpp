@@ -997,7 +997,8 @@ MainWindow::MainWindow(
                 const int bankIndex = message.value(QStringLiteral("bank")).toInt();
                 if (targetOk && sharedBankLaunch_.matches(switchId, bankIndex)) {
                     sharedBankLaunch_.clear();
-                    schedulePreparedBankLaunch(bankIndex, targetBeat);
+                    schedulePreparedBankLaunch(bankIndex, targetBeat,
+                        message.value("epoch_source_offset").toString().toULongLong());
                 }
             }
             return;
@@ -3888,6 +3889,12 @@ void MainWindow::handleEngineSnapshot(const jam2::EngineSnapshot& snapshot)
     const bool transportWasPlaying =
         trackRecordingWorkflow_.globalTransportPlaying();
     trackRecordingWorkflow_.consumeSnapshot(snapshot, transportUpdate);
+    if (transportWasPlaying && !trackRecordingWorkflow_.globalTransportPlaying() &&
+        (arrangementLocalTiming_ || pendingBankSourceOffset_)) {
+        arrangementLocalTiming_ = false;
+        pendingBankSourceOffset_ = 0;
+        publishSectionTiming();
+    }
     const bool transportRequestChanged = transportWasRequested !=
         trackRecordingWorkflow_.globalTransportRequestedPlaying();
     if (transportRequestChanged) {
@@ -6785,7 +6792,9 @@ void MainWindow::launchBank(
         return;
     }
     if (!jamSyncPolicy_.globalPlayback || !jam2_.isNetworkRunning()) {
-        schedulePreparedBankLaunch(bankIndex, targetAbsoluteBeat);
+        const auto offset = targetAbsoluteBeat.value_or(0) > 0 ?
+            arrangementEndOffset(metronomeTransport_.grid().position(), bankIndex) : 0;
+        schedulePreparedBankLaunch(bankIndex, targetAbsoluteBeat, offset);
         return;
     }
     if (sessionController_.isServer()) {
@@ -6915,8 +6924,9 @@ void MainWindow::maybeCommitSharedBankLaunch()
     const int bankIndex = launch.bankIndex;
     const QString switchId = launch.switchId;
     const PlaybackGrid::Position position = metronomeTransport_.grid().position();
+    const quint64 offset = launch.requestedTargetBeat > 0 ? arrangementEndOffset(position, bankIndex) : 0;
     const quint64 targetBeat = jam2::gui::sharedBankCommitTargetBeat(
-        bankGridTimingDiffers(bankIndex),
+        !offset && bankGridTimingDiffers(bankIndex),
         trackRecordingWorkflow_.globalTransportPlaying(),
         position.engineAnchored,
         position.sampleRate,
@@ -6924,13 +6934,15 @@ void MainWindow::maybeCommitSharedBankLaunch()
         position.absoluteBeat,
         launch.requestedTargetBeat,
         currentMetronomePattern().beats_per_bar);
-    sendControl(QJsonObject{
+    QJsonObject message{
         {QStringLiteral("type"), QStringLiteral("bank.switch")},
         {QStringLiteral("switch_id"), switchId},
         {QStringLiteral("bank"), bankIndex},
         {QStringLiteral("target_abs_beat"), QString::number(targetBeat)},
-    });
-    schedulePreparedBankLaunch(bankIndex, targetBeat);
+    };
+    if (offset) message["epoch_source_offset"] = QString::number(offset);
+    sendControl(message);
+    schedulePreparedBankLaunch(bankIndex, targetBeat, offset);
     appendLog(QStringLiteral(
         "shared bank prepared: bank=%1 peers=%2 target_abs_beat=%3 switch=%4")
         .arg(QChar(QLatin1Char('A').unicode() + bankIndex))
@@ -6966,9 +6978,22 @@ void MainWindow::cancelSharedBankLaunch(bool broadcast, const QString& reason)
     refreshBankPresentation();
 }
 
+quint64 MainWindow::arrangementEndOffset(const PlaybackGrid::Position& position, int nextBank) const
+{
+    if (!position.engineAnchored || position.sampleRate <= 0 ||
+        !trackRecordingWorkflow_.globalTransportPlaying()) return 0;
+    const int live = looperProject_.activeBankIndex();
+    const auto& banks = looperProject_.banks();
+    if (!arrangementLocalTiming_ && !banks.at(live).meterMap && !banks.at(nextBank).meterMap &&
+        !bankGridTimingDiffers(nextBank)) return 0;
+    const double offset = trackRecordingWorkflow_.globalTransportSourceOrigin() -
+        position.epochSourcePosition + bankExactOutputFrames(live, position.sampleRate);
+    return offset > 0 && offset < (1ULL << 52) ? static_cast<quint64>(std::llround(offset)) : 0;
+}
+
 void MainWindow::schedulePreparedBankLaunch(
     int bankIndex,
-    std::optional<quint64> targetAbsoluteBeat)
+    std::optional<quint64> targetAbsoluteBeat, quint64 epochSourceOffset)
 {
     bankIndex = qBound(0, bankIndex, looperProject_.banks().size() - 1);
     const bool hasSources = PreparedMixRenderer::hasRenderableSources(looperProject_, bankIndex);
@@ -6976,12 +7001,13 @@ void MainWindow::schedulePreparedBankLaunch(
     if (hasSources && (cached.path.isEmpty() || !QFileInfo::exists(cached.path))) {
         pendingBankIndex_ = bankIndex;
         pendingBankRequestedTargetBeat_ = targetAbsoluteBeat;
+        pendingBankSourceOffset_ = epochSourceOffset;
         regeneratePreparedMix(bankIndex);
         refreshBankPresentation();
         return;
     }
 
-    const bool timingReset = bankGridTimingDiffers(bankIndex);
+    const bool timingReset = !epochSourceOffset && bankGridTimingDiffers(bankIndex);
     if (timingReset) {
         if (trackRecordingWorkflow_.globalTransportRequestedPlaying() ||
             trackRecordingWorkflow_.globalTransportPlaying()) {
@@ -6994,6 +7020,8 @@ void MainWindow::schedulePreparedBankLaunch(
     if ((targetAbsoluteBeat.has_value() && *targetAbsoluteBeat == 0) ||
         !trackRecordingWorkflow_.globalTransportPlaying() || !position.engineAnchored ||
         position.sampleRate <= 0 || position.secondsPerBeat <= 0.0) {
+        arrangementLocalTiming_ = false;
+        pendingBankSourceOffset_ = 0;
         looperProject_.setActiveBankIndex(bankIndex);
         applyMetronomePatternForBank(bankIndex);
         pendingBankIndex_ = -1;
@@ -7026,7 +7054,7 @@ void MainWindow::schedulePreparedBankLaunch(
             position.renderOffsetFrames,
             targetAbsoluteBeat,
             currentMetronomePattern().beats_per_bar,
-            position.tempo, position.epochSourcePosition);
+            position.tempo, position.epochSourcePosition, epochSourceOffset);
     if (!launchSchedule.has_value()) {
         appendLog(QStringLiteral("bank launch rejected invalid transport clock"));
         pendingBankIndex_ = -1;
@@ -7052,7 +7080,7 @@ void MainWindow::schedulePreparedBankLaunch(
         track.durationMs = static_cast<int>(std::llround(bankExactOutputFrames(bankIndex, activeTrackSampleRate()) *
         1000.0 / activeTrackSampleRate() / cached.listeningSpeed));
         track.sha256 = cached.sha256;
-        loadPreparedMixIntoEngine(targetFrame, 0, true);
+        loadPreparedMixIntoEngine(targetFrame, 0, true, bankIndex);
     }
     if (!trackRecordingWorkflow_.scheduleBankRestart(
             targetFrame, musicalFrame, hasSources)) {
@@ -7060,6 +7088,8 @@ void MainWindow::schedulePreparedBankLaunch(
         return;
     }
     pendingBankIndex_ = bankIndex;
+    pendingBankRawFrame_ = targetFrame;
+    pendingBankSourceOffset_ = epochSourceOffset;
     publishSectionTiming(bankIndex, targetFrame);
     pendingBankAbsoluteBeat_ = targetBeat;
     pendingBankRequestedTargetBeat_.reset();
@@ -7077,7 +7107,9 @@ void MainWindow::applyScheduledBankLaunch()
     if (pendingBankIndex_ < 0) return;
     const int bank = pendingBankIndex_;
     looperProject_.setActiveBankIndex(bank);
-    applyMetronomePatternForBank(bank);
+    arrangementLocalTiming_ = pendingBankSourceOffset_ != 0;
+    pendingBankSourceOffset_ = 0;
+    applyMetronomePatternForBank(bank, !arrangementLocalTiming_);
     adoptPreparedBankCache(bank);
     pendingBankIndex_ = -1;
     arrangementSectionStartBeat_ = pendingBankAbsoluteBeat_;
@@ -7133,7 +7165,8 @@ void MainWindow::updateArrangementPlayback(const PlaybackGrid::Position& positio
     }
     if (pendingBankIndex_ >= 0 && pendingBankAbsoluteBeat_ > 0 &&
         trackRecordingWorkflow_.globalTransportRequestedPlaying() &&
-        position.absoluteBeat >= pendingBankAbsoluteBeat_) {
+        (pendingBankSourceOffset_ ? position.rawCurrentFrame >= pendingBankRawFrame_ :
+            position.absoluteBeat >= pendingBankAbsoluteBeat_)) {
         applyScheduledBankLaunch();
     }
     if (arrangementArmed_ &&
@@ -7173,7 +7206,13 @@ void MainWindow::updateArrangementPlayback(const PlaybackGrid::Position& positio
                 hasNextSection = true;
             }
         }
-        if (hasNextSection && position.absoluteBeat >= queueBeat) {
+        const quint64 mappedEnd = arrangementEndOffset(position,
+            hasNextSection ? arrangement.steps.at(nextStepIndex).bankIndex : liveBank);
+        const double remaining = mappedEnd ? position.epochSourcePosition + mappedEnd -
+            position.tempo.position(position.currentFrame) : 0;
+        const bool queueNow = mappedEnd ? remaining <= leadBeats * position.secondsPerBeat *
+            position.sampleRate * position.tempo.rate() : position.absoluteBeat >= queueBeat;
+        if (hasNextSection && queueNow) {
             arrangementStepIndex_ = nextStepIndex;
             arrangementStepRepeat_ = nextRepeat;
             appendLog(QStringLiteral(
@@ -7187,7 +7226,7 @@ void MainWindow::updateArrangementPlayback(const PlaybackGrid::Position& positio
                 arrangement.steps[arrangementStepIndex_].bankIndex,
                 false,
                 sectionEndBeat);
-        } else if (!hasNextSection && position.absoluteBeat >= sectionEndBeat) {
+        } else if (!hasNextSection && (mappedEnd ? remaining <= 0 : position.absoluteBeat >= sectionEndBeat)) {
             arrangementRunning_ = false;
             refreshBankPresentation();
         }
@@ -7776,6 +7815,8 @@ int MainWindow::requiredSectionBeatsForTracks(int bankIndex) const
         endFrame = qMax(endFrame, looperLaneTimelineEndFrame(lane, sampleRate));
     }
     const auto timing = bankMetronomePattern(bankIndex);
+    if (const auto& map = looperProject_.banks().at(bankIndex).meterMap)
+        return map->beatsForEnd(endFrame, sampleRate);
     return jam2::gui::sectionBeatCountForTimelineEnd(
         endFrame,
         sampleRate,
@@ -7820,7 +7861,8 @@ int MainWindow::safeTrimSectionBeats(int bankIndex) const
     if (bankIndex < 0 || bankIndex >= chordModel_.sections().size()) return 0;
     const int beatsPerBar = qMax(1, sectionBeatsPerBar(bankIndex));
     const int musicalBeats = chordModel_.occupiedBeatCount(bankIndex);
-    const int roundedMusicalBeats = qMax(
+    const auto& map = looperProject_.banks().at(bankIndex).meterMap;
+    const int roundedMusicalBeats = map ? map->beatAtBar(map->barsForBeats(musicalBeats)) : qMax(
         beatsPerBar,
         ((musicalBeats + beatsPerBar - 1) / beatsPerBar) * beatsPerBar);
     return qMax(roundedMusicalBeats, requiredSectionBeatsForTracks(bankIndex));
@@ -7886,12 +7928,15 @@ void MainWindow::shrinkSectionOneBar(int bankIndex)
     }
     const int beatsPerBar = qMax(1, sectionBeatsPerBar(bankIndex));
     const int currentBeats = chordModel_.section(bankIndex).beats;
-    const int targetBeats = qMax(beatsPerBar, currentBeats - beatsPerBar);
+    const auto map = looperProject_.banks().at(bankIndex).meterMap;
+    const int targetBeats = map ? map->beatAtBar(qMax(1, map->barsForBeats(currentBeats)-1)) :
+        qMax(beatsPerBar, currentBeats - beatsPerBar);
     if (targetBeats >= currentBeats) return;
 
     const int sampleRate = qMax(1, activeTrackSampleRate());
     const auto timing = bankMetronomePattern(bankIndex);
-    const qint64 targetFrames = qMax<qint64>(1, static_cast<qint64>(std::llround(
+    const qint64 targetFrames = map ? map->frameAtBeat(targetBeats, sampleRate) :
+        qMax<qint64>(1, static_cast<qint64>(std::llround(
         static_cast<double>(targetBeats) * 60.0 * sampleRate /
         (qMax(1, timing.bpm) * qMax(1, timing.tempo_pulse_units)))));
     const bool musicalConflict = chordModel_.occupiedBeatCount(bankIndex) > targetBeats;
@@ -7929,7 +7974,7 @@ void MainWindow::shrinkSectionOneBar(int bankIndex)
             QMessageBox::Warning,
             QStringLiteral("Remove One Bar"),
             QStringLiteral("Removing bar %1 from Section %2 will delete content.")
-                .arg((currentBeats + beatsPerBar - 1) / beatsPerBar)
+                .arg(map ? map->barsForBeats(currentBeats) : (currentBeats + beatsPerBar - 1) / beatsPerBar)
                 .arg(QChar(QLatin1Char('A').unicode() + bankIndex)),
             QMessageBox::Cancel,
             this);
@@ -7991,6 +8036,8 @@ void MainWindow::shrinkSectionOneBar(int bankIndex)
     }
     looperProject_ = std::move(croppedProject);
     chordModel_.resizeSection(bankIndex, targetBeats);
+    looperProject_.trimTiming(bankIndex, targetBeats);
+    if (map && bankIndex == looperProject_.activeBankIndex()) publishSectionTiming();
     for (const QString& hash : std::as_const(removedHashes)) {
         cancelUnreferencedLooperAssetTransfer(hash);
     }
@@ -8054,8 +8101,9 @@ void MainWindow::trimViewedSection()
         return;
     }
     const int beatsPerBar = qMax(1, sectionBeatsPerBar(bankIndex));
-    const int currentBars = (currentBeats + beatsPerBar - 1) / beatsPerBar;
-    const int targetBars = (targetBeats + beatsPerBar - 1) / beatsPerBar;
+    const auto map = looperProject_.banks().at(bankIndex).meterMap;
+    const int currentBars = map ? map->barsForBeats(currentBeats) : (currentBeats + beatsPerBar - 1) / beatsPerBar;
+    const int targetBars = map ? map->barsForBeats(targetBeats) : (targetBeats + beatsPerBar - 1) / beatsPerBar;
     QMessageBox dialog(
             QMessageBox::Question,
             QStringLiteral("Trim Section"),
@@ -8085,6 +8133,8 @@ void MainWindow::trimViewedSection()
         return;
     }
     chordModel_.resizeSection(bankIndex, targetBeats);
+    looperProject_.trimTiming(bankIndex, targetBeats);
+    if (map && bankIndex == looperProject_.activeBankIndex()) publishSectionTiming();
     if (chordGrid_) chordGrid_->refresh();
     if (beatGrid_) beatGrid_->refresh();
     if (lyricGrid_) lyricGrid_->refresh();
@@ -9405,7 +9455,9 @@ bool MainWindow::showLaneRecordingDialog(
         return false;
     }
     selectedLooperLane_ = resolved.lane;
-    const int sectionBars = jam2::gui::recording_bars_for_section(
+    const auto& sectionMap = looperProject_.banks().at(resolved.bank).meterMap;
+    const int sectionBars = sectionMap ? sectionMap->barsForBeats(chordModel_.section(resolved.bank).beats) :
+        jam2::gui::recording_bars_for_section(
         chordModel_.section(resolved.bank).beats, sectionBeatsPerBar(resolved.bank));
     captureDurationSpin_->setMaximum(qMax(captureDurationSpin_->maximum(), sectionBars));
     captureDurationSpin_->setValue(sectionBars);
@@ -11020,7 +11072,7 @@ void MainWindow::applyPreparedMixResult(PreparedMixResult result)
     if (!preparedForSharedBank && pendingBankIndex_ == resultBank) {
         const std::optional<quint64> targetBeat = pendingBankRequestedTargetBeat_;
         pendingBankRequestedTargetBeat_.reset();
-        schedulePreparedBankLaunch(resultBank, targetBeat);
+        schedulePreparedBankLaunch(resultBank, targetBeat, pendingBankSourceOffset_);
         return;
     }
     if (resultBank != looperProject_.activeBankIndex()) {
@@ -11162,9 +11214,10 @@ void MainWindow::adoptPreparedBankCache(int bankIndex)
 void MainWindow::loadPreparedMixIntoEngine(
     std::uint64_t targetFrame,
     std::uint64_t sourceFrame,
-    bool alignToRunningTransport)
+    bool alignToRunningTransport, int scheduledBank)
 {
-    if (trackWorkspace_.listeningTools.pendingForBank(looperProject_.activeBankIndex())) return;
+    const int bank = scheduledBank >= 0 ? scheduledBank : looperProject_.activeBankIndex();
+    if (trackWorkspace_.listeningTools.pendingForBank(bank)) return;
     if (!jam2_.isRunning() || preparedMixLifecycle_.active().path.isEmpty() ||
         !preparedMixLifecycle_.active().error.isEmpty()) {
         return;
@@ -11172,7 +11225,7 @@ void MainWindow::loadPreparedMixIntoEngine(
     const SharedTrackController::EffectiveLoop loop =
         trackController_.effectiveLoop(
             preparedMixLifecycle_.active().sampleRate,
-            static_cast<qint64>(std::llround(bankExactOutputFrames(looperProject_.activeBankIndex(),
+            static_cast<qint64>(std::llround(bankExactOutputFrames(bank,
                 activeTrackSampleRate()) / preparedMixLifecycle_.active().listeningSpeed)));
     jam2::EngineCommand load;
     load.type = jam2::EngineCommandType::LoadPreparedTrack;
@@ -11183,7 +11236,7 @@ void MainWindow::loadPreparedMixIntoEngine(
     load.prepared_loop_start_frame = static_cast<std::uint64_t>(loop.startFrame);
     load.prepared_loop_end_frame = static_cast<std::uint64_t>(loop.endFrame);
     load.prepared_timeline_end_frame = static_cast<std::uint64_t>(std::llround(
-        bankExactOutputFrames(looperProject_.activeBankIndex(), activeTrackSampleRate()) /
+        bankExactOutputFrames(bank, activeTrackSampleRate()) /
         qBound(0.1, preparedMixLifecycle_.active().listeningSpeed, 2.0)));
     if (!jam2::engine_command_set_text(
             load,
@@ -11409,7 +11462,9 @@ void MainWindow::startInputCapture(std::uint64_t targetFrame, int countInBars)
         ? captureDurationSpin_->value()
         : 0;
     const auto pattern = currentMetronomePattern();
-    const std::uint64_t durationFrames = jam2::gui::recording_frames_for_bars(
+    const auto& map = looperProject_.banks().at(looperProject_.activeBankIndex()).meterMap;
+    const std::uint64_t durationFrames = map ? map->framesForBars(durationBars, recordingSampleRate) :
+        jam2::gui::recording_frames_for_bars(
         durationBars,
         pattern.beats_per_bar,
         pattern.bpm,
@@ -11505,7 +11560,9 @@ void MainWindow::startInputCaptureAtGroupSchedule(
             !captureManualStopCheck_->isChecked())
         ? captureDurationSpin_->value() : 0;
     const auto pattern = currentMetronomePattern();
-    const std::uint64_t durationFrames = jam2::gui::recording_frames_for_bars(
+    const auto& map = looperProject_.banks().at(looperProject_.activeBankIndex()).meterMap;
+    const std::uint64_t durationFrames = map ? map->framesForBars(durationBars, recordingSampleRate) :
+        jam2::gui::recording_frames_for_bars(
         durationBars,
         pattern.beats_per_bar,
         pattern.bpm,
@@ -11591,6 +11648,8 @@ void MainWindow::startLoopbackCapture()
     options.bpm = pattern.bpm;
     options.beatsPerBar = pattern.beats_per_bar;
     options.tempoPulseUnits = pattern.tempo_pulse_units;
+    if (const auto& map = looperProject_.banks().at(looperProject_.activeBankIndex()).meterMap)
+        options.durationFrames = map->framesForBars(options.durationBars, recordingSampleRate);
     if (trackWorkspace_.punchRecordingRange && !trackRecordingWorkflow_.recordingPlan().looping()) {
         options.durationFrames = trackWorkspace_.punchRecordingRange->end;
     }
@@ -12543,12 +12602,18 @@ void MainWindow::publishSectionTiming(int nextBank, quint64 frame)
     jam2::EngineCommand command;
     command.type = jam2::EngineCommandType::SetSectionTiming;
     command.section_timing.current = live;
+    if (!live && arrangementLocalTiming_)
+        command.section_timing.current = std::make_shared<const jam2::metronome::MeterMap>(
+            bankMetronomePattern(looperProject_.activeBankIndex()), std::span<const jam2::metronome::MeterChange>{});
     if (nextBank >= 0 && nextBank < banks.size() && frame) {
         command.section_timing.next = banks.at(nextBank).meterMap;
+        if (!command.section_timing.next && pendingBankSourceOffset_)
+            command.section_timing.next = std::make_shared<const jam2::metronome::MeterMap>(
+                bankMetronomePattern(nextBank), std::span<const jam2::metronome::MeterChange>{});
         command.section_timing.switchFrame = frame;
     }
-    if (live || command.section_timing.next || sectionTimingPublished_) {
-        const bool active = live || command.section_timing.next;
+    if (command.section_timing.current || command.section_timing.next || sectionTimingPublished_) {
+        const bool active = command.section_timing.current || command.section_timing.next;
         if (submitEngineCommand(std::move(command), QStringLiteral("section timing")))
             sectionTimingPublished_ = active;
     }
@@ -12598,8 +12663,9 @@ void MainWindow::sendMetronomePatternToJam()
 void MainWindow::updateMetronomePresentationFromEngine(
     const jam2::EngineSnapshot& snapshot)
 {
-    const jam2::metronome::PatternSnapshot pattern =
-        jam2::metronome::sanitize(snapshot.metronome_pattern);
+    const jam2::metronome::PatternSnapshot pattern = arrangementLocalTiming_
+        ? bankMetronomePattern(looperProject_.activeBankIndex())
+        : jam2::metronome::sanitize(snapshot.metronome_pattern);
     const QString mode = snapshot.metronome_mode == jam2::EngineMetronomeMode::LeaderAudio
         ? QStringLiteral("leader-audio")
         : snapshot.metronome_mode == jam2::EngineMetronomeMode::ListenerCompensated
@@ -15813,6 +15879,7 @@ void MainWindow::updatePlaybackGrid()
             !jamSyncPolicy_.globalPlayback,
             bankStatus);
         performanceHome_->setArrangementState(arrangementRunning_, arrangementArmed_);
+        performanceHome_->setMeterMap(map);
         performanceHome_->setTiming(
             performanceSectionBeat,
             visualSubdivision,

@@ -90,6 +90,7 @@ std::optional<BankLaunchFrameSchedule> bankLaunchFrameSchedule(
     std::optional<std::uint64_t> requestedTargetBeat,
     int beatsPerBar,
     jam2::PlaybackTempo tempo = {},
-    double epochSourcePosition = -1.0) noexcept;
+    double epochSourcePosition = -1.0,
+    std::uint64_t epochSourceOffset = 0) noexcept;
 
 } // namespace jam2::gui

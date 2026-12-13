@@ -166,6 +166,14 @@ void testBoundaryBeatAndFrameSchedule()
             nextBar->targetMusicalFrame == 193000 &&
             nextBar->targetRawFrame == 192500,
         "ordinary bank scheduling must map the next bar through the stable epoch exactly");
+    for (int peer = 0; peer < 4; ++peer) {
+        const int renderOffset = peer * 97 - 183;
+        const auto mapped = bankLaunchFrameSchedule(5, 1000, 48000, .5, renderOffset,
+            36, 4, {}, 1000., 752000);
+        require(mapped && mapped->targetMusicalFrame == 753000 &&
+            mapped->targetRawFrame + renderOffset == 753000,
+            "four render offsets resolve to the same non-integral beat without moving the epoch");
+    }
     const auto requested = bankLaunchFrameSchedule(
         5, 1000, 48000, 0.5, -500, std::uint64_t{12}, 4);
     require(requested.has_value() && requested->targetAbsoluteBeat == 12 &&

@@ -320,6 +320,18 @@ qint64 LooperProject::sectionPlaybackFrames(int bankIndex, int minimumBeats, int
         ? (std::numeric_limits<qint64>::max)() : qMax<qint64>(1, static_cast<qint64>(std::llround(frames)));
 }
 
+void LooperProject::trimTiming(int bankIndex, int sectionBeats)
+{
+    if (bankIndex < 0 || bankIndex >= banks_.size() || sectionBeats <= 0) return;
+    const auto& bank = banks_.at(bankIndex);
+    if (!bank.meterMap) return;
+    auto changes = bank.meterMap->changes();
+    if (bank.meterMap->beatAtBar(changes.back().bar) < sectionBeats) return;
+    while (!changes.empty() && bank.meterMap->beatAtBar(changes.back().bar) >= sectionBeats)
+        changes = changes.first(changes.size() - 1);
+    setTimingMap(bankIndex, bank.timing, changes);
+}
+
 bool LooperProject::hasSerializedTiming() const { return hasSerializedTiming_; }
 const ArrangementDefinition& LooperProject::arrangement() const { return arrangement_; }
 bool LooperProject::setArrangement(ArrangementDefinition arrangement)

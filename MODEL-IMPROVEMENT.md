@@ -1236,3 +1236,21 @@ frames at 8 kHz. A duplicate onset/downbeat repair protects the subsequent
 grid. Four-peer jam sync and the extended four-peer JamTaster sharing
 integration passed. The latter applies a grouped 7/8 map, reads the song
 back from all four programs and checks retention through partial updates.
+
+### Arrangement and recording
+
+When a prepared arrangement crosses a timing change, bank.switch can
+carry a source offset relative to the existing epoch. Project it through
+the current speed and render offset. Schedule the click pattern and audio
+against the same frame. Ordinary launches keep the original message.
+Trim changes past the new endpoint after shortening a section. Use local
+bars in fixed-length capture and performance previews.
+
+All 11 targeted four-peer integrations passed, including transport recovery,
+jam sync, seeking under impairment, track edits, listening tools, empty
+loops, loopback capture, automatic and manual sharing, and JamTaster import.
+The four-peer import check verifies metadata. Separate native scheduling
+and callback tests verify projected frames and rendered clicks. The 20
+targeted Release unit checks passed after the preview update. An independent
+WAV header and JamJar timing check of 124 development lanes matched to the
+frame, with contiguous selected source intervals.

@@ -135,6 +135,7 @@ public:
     void setSongModel(const BeatGridModel* model);
     void setChordPreviewVisible(bool visible);
     void setBeatPreviewVisible(bool visible);
+    void setMeterMap(std::shared_ptr<const jam2::metronome::MeterMap> map);
     void setTiming(
         quint64 absoluteBeat,
         int subdivision,
@@ -289,6 +290,9 @@ private:
     bool arrangementRunning_ = false;
     bool arrangementArmed_ = false;
     QString bankTransitionStatus_;
+    std::shared_ptr<const jam2::metronome::MeterMap> meterMap_;
+    quint64 barIndex(quint64 beat) const;
+    quint64 beatInBar(quint64 beat) const;
     quint64 absoluteBeat_ = 0;
     int subdivision_ = 0;
     int beatsPerBar_ = 4;

@@ -137,6 +137,14 @@ public:
         return {&p, boundary(local), boundary(local + 1), index, int(local % p.step_count)};
     }
 
+    int barsForBeats(int beats) const noexcept {
+        return barAtBeat(beats > 0 ? beats - 1 : 0) + 1;
+    }
+
+    std::int64_t framesForBars(int count, int rate) const noexcept {
+        return count > 0 ? frameAtBeat(beatAtBar(count), rate) : 0;
+    }
+
     int beatsForEnd(std::int64_t end, int rate) const noexcept {
         // Allow one frame of padding after a rounded endpoint.
         const int last = beatAtFrame(end > 1 ? end - 2 : 0, rate);

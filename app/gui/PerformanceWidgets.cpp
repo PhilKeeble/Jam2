@@ -926,6 +926,25 @@ void PerformanceHomeWidget::setBeatPreviewVisible(bool visible)
     update();
 }
 
+void PerformanceHomeWidget::setMeterMap(std::shared_ptr<const jam2::metronome::MeterMap> map)
+{
+    if (map == meterMap_) return;
+    meterMap_ = std::move(map);
+    for (auto& cache : foregroundCaches_) cache.image = {};
+    update();
+}
+
+quint64 PerformanceHomeWidget::barIndex(quint64 beat) const
+{
+    return meterMap_ ? meterMap_->barAtBeat(static_cast<int>(beat)) : beat / qMax(1, beatsPerBar_);
+}
+
+quint64 PerformanceHomeWidget::beatInBar(quint64 beat) const
+{
+    return meterMap_ ? beat - meterMap_->beatAtBar(static_cast<int>(barIndex(beat))) :
+        beat % qMax(1, beatsPerBar_);
+}
+
 void PerformanceHomeWidget::setTiming(
     quint64 absoluteBeat,
     int subdivision,
@@ -1388,8 +1407,9 @@ QVector<QPair<QString, QString>> PerformanceHomeWidget::upcomingChords(
             value = authoredChord;
         }
         const bool chordChanged = value != previous;
-        const bool startsBar =
-            candidate.songBeat % static_cast<quint64>(locationBeatsPerBar) == 0;
+        const auto within = afterSwitch ? candidate.songBeat % static_cast<quint64>(locationBeatsPerBar) :
+            beatInBar(candidate.songBeat);
+        const bool startsBar = within == 0;
         const bool entersDifferentBankChord = afterSwitch && !wasAfterSwitch && chordChanged;
         if (!startsBar && !entersDifferentBankChord &&
             (authoredChord.isEmpty() || !chordChanged)) {
@@ -1398,8 +1418,9 @@ QVector<QPair<QString, QString>> PerformanceHomeWidget::upcomingChords(
             continue;
         }
         const QString location = QStringLiteral("%1.%2")
-            .arg(candidate.songBeat / static_cast<quint64>(locationBeatsPerBar) + 1)
-            .arg(candidate.songBeat % static_cast<quint64>(locationBeatsPerBar) + 1);
+            .arg((afterSwitch ? candidate.songBeat / static_cast<quint64>(locationBeatsPerBar) :
+                barIndex(candidate.songBeat)) + 1)
+            .arg(within + 1);
         result.push_back({value, location});
         previous = value;
         wasAfterSwitch = afterSwitch;
@@ -1972,11 +1993,10 @@ void PerformanceHomeWidget::paintHtmlStage()
     painter.drawPath(chordPath);
 
     const quint64 totalBars = position.totalBeats > 0
-        ? (position.totalBeats + static_cast<quint64>(beatsPerBar_) - 1) /
-            static_cast<quint64>(beatsPerBar_)
+        ? barIndex(position.totalBeats - 1) + 1
         : 1;
     const quint64 currentBar = position.totalBeats > 0
-        ? position.songBeat / static_cast<quint64>(beatsPerBar_) + 1
+        ? barIndex(position.songBeat) + 1
         : 1;
     QFont positionFont(QStringLiteral("Bahnschrift"));
     positionFont.setPointSizeF(9.0);
@@ -1989,7 +2009,7 @@ void PerformanceHomeWidget::paintHtmlStage()
         QStringLiteral("BAR %1 / %2").arg(currentBar).arg(totalBars));
 
     const int activeBeat = position.totalBeats > 0
-        ? position.sectionBeat % qMax(1, beatsPerBar_)
+        ? static_cast<int>(beatInBar(position.sectionBeat))
         : 0;
     const int dotGap = 13;
     const int dotStart =
@@ -2030,8 +2050,8 @@ void PerformanceHomeWidget::paintHtmlStage()
     chordCells.push_back({
         currentChord,
         QStringLiteral("%1.%2")
-            .arg(position.songBeat / static_cast<quint64>(qMax(1, beatsPerBar_)) + 1)
-            .arg(position.songBeat % static_cast<quint64>(qMax(1, beatsPerBar_)) + 1)});
+            .arg(barIndex(position.songBeat) + 1)
+            .arg(beatInBar(position.songBeat) + 1)});
     for (int index = 0; index < 3; ++index) {
         chordCells.push_back(
             index < upcoming.size()
@@ -2131,11 +2151,11 @@ void PerformanceHomeWidget::paintHtmlStage()
     const quint64 currentBarStart =
         position.totalBeats > 0
         ? position.songBeat -
-            position.songBeat % static_cast<quint64>(beatsPerBar_)
+            beatInBar(position.songBeat)
         : 0;
     const quint64 beatsToNextBar = position.totalBeats > 0
         ? static_cast<quint64>(beatsPerBar_) -
-            position.songBeat % static_cast<quint64>(beatsPerBar_)
+            beatInBar(position.songBeat)
         : static_cast<quint64>(beatsPerBar_);
     const bool nextBarUsesPendingBank = pendingBank_ >= 0 &&
         pendingBankBeatsRemaining_ > 0 &&
@@ -2147,7 +2167,9 @@ void PerformanceHomeWidget::paintHtmlStage()
             painter,
             nextBeatHitRect_,
             nextBarUsesPendingBank ? pendingBank_ : liveBank_,
-            nextBarUsesPendingBank ? pendingBankBeatsPerBar_ : beatsPerBar_,
+            nextBarUsesPendingBank ? pendingBankBeatsPerBar_ :
+                meterMap_ && position.totalBeats ? meterMap_->atBeat(static_cast<int>(
+                    (currentBarStart + beatsPerBar_) % position.totalBeats)).pattern.beats_per_bar : beatsPerBar_,
             nextBarUsesPendingBank ? 0 : position.totalBeats > 0
                 ? (currentBarStart + static_cast<quint64>(beatsPerBar_)) %
                     position.totalBeats
@@ -2408,8 +2430,8 @@ void PerformanceHomeWidget::paintEvent(QPaintEvent*)
         Qt::AlignHCenter | Qt::AlignBottom,
         position.totalBeats > 0
             ? QStringLiteral("%1.%2")
-                .arg(position.songBeat / static_cast<quint64>(beatsPerBar_) + 1)
-                .arg(position.songBeat % static_cast<quint64>(beatsPerBar_) + 1)
+                .arg(barIndex(position.songBeat) + 1)
+                .arg(beatInBar(position.songBeat) + 1)
             : QStringLiteral("1.1"));
 
     });
@@ -2486,11 +2508,11 @@ void PerformanceHomeWidget::paintEvent(QPaintEvent*)
     const quint64 currentBarStart =
         position.totalBeats > 0
         ? position.songBeat -
-            position.songBeat % static_cast<quint64>(beatsPerBar_)
+            beatInBar(position.songBeat)
         : 0;
     const quint64 beatsToNextBar = position.totalBeats > 0
         ? static_cast<quint64>(beatsPerBar_) -
-            position.songBeat % static_cast<quint64>(beatsPerBar_)
+            beatInBar(position.songBeat)
         : static_cast<quint64>(beatsPerBar_);
     const bool nextBarUsesPendingBank = pendingBank_ >= 0 &&
         pendingBankBeatsRemaining_ > 0 &&
@@ -2502,7 +2524,9 @@ void PerformanceHomeWidget::paintEvent(QPaintEvent*)
             painter,
             nextBeatHitRect_,
             nextBarUsesPendingBank ? pendingBank_ : liveBank_,
-            nextBarUsesPendingBank ? pendingBankBeatsPerBar_ : beatsPerBar_,
+            nextBarUsesPendingBank ? pendingBankBeatsPerBar_ :
+                meterMap_ && position.totalBeats ? meterMap_->atBeat(static_cast<int>(
+                    (currentBarStart + beatsPerBar_) % position.totalBeats)).pattern.beats_per_bar : beatsPerBar_,
             nextBarUsesPendingBank ? 0 : position.totalBeats > 0
                 ? (currentBarStart + static_cast<quint64>(beatsPerBar_)) %
                     position.totalBeats
@@ -2562,7 +2586,7 @@ void PerformanceHomeWidget::paintBeatPreview(
         : bounds).adjusted(-2, -2, 2, 2);
     paintForeground(painter, current ? ForegroundPart::CurrentBar : ForegroundPart::NextBar,
         foregroundKey(layerBounds, bankIndex, meter, barStart,
-            current && running_ ? static_cast<int>(absoluteBeat_ % static_cast<quint64>(meter)) : -1),
+            current && running_ ? static_cast<int>(beatInBar(absoluteBeat_)) : -1),
         [&](QPainter& layer) { drawBeatPreview(layer, bounds, bankIndex, meter, barStart, current); });
 }
 
@@ -2674,7 +2698,7 @@ void PerformanceHomeWidget::drawBeatPreview(QPainter& painter, const QRect& boun
         }
         const bool activeBeat = current && running_ &&
             beat == static_cast<int>(
-                absoluteBeat_ % static_cast<quint64>(previewBeatsPerBar));
+                beatInBar(absoluteBeat_));
         const QRect beatNumberRect(left, bounds.top() + 6, right - left, 24);
         QFont beatNumberFont = laneFont;
         beatNumberFont.setWeight(activeBeat ? QFont::DemiBold : QFont::Normal);
@@ -2689,9 +2713,8 @@ void PerformanceHomeWidget::drawBeatPreview(QPainter& painter, const QRect& boun
             beatNumberRect,
             Qt::AlignCenter,
             QStringLiteral("%1.%2")
-                .arg((barStart + static_cast<quint64>(beat)) /
-                        static_cast<quint64>(previewBeatsPerBar) +
-                    1)
+                .arg(bankIndex == liveBank_ ? barIndex(barStart) + 1 :
+                    barStart / static_cast<quint64>(previewBeatsPerBar) + 1)
                 .arg(beat + 1));
         if (activeBeat) {
             const int underlineWidth = qMin(34, qMax(12, beatNumberRect.width() - 18));

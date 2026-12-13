@@ -198,7 +198,8 @@ std::optional<BankLaunchFrameSchedule> bankLaunchFrameSchedule(
     std::optional<std::uint64_t> requestedTargetBeat,
     int beatsPerBar,
     jam2::PlaybackTempo tempo,
-    double epochSourcePosition) noexcept
+    double epochSourcePosition,
+    std::uint64_t epochSourceOffset) noexcept
 {
     if (!jam2::limits::valid_sample_rate(sampleRate) ||
         !std::isfinite(secondsPerBeat) || secondsPerBeat <= 0.0) {
@@ -206,6 +207,15 @@ std::optional<BankLaunchFrameSchedule> bankLaunchFrameSchedule(
     }
     const std::uint64_t targetBeat = requestedTargetBeat.value_or(
         nextBankBoundaryBeat(currentAbsoluteBeat, beatsPerBar, true));
+    // A mapped section can end between ticks of the session clock. Its
+    // precise end is an offset in the same tempo-adjusted epoch as seeks.
+    if (epochSourceOffset) {
+        if (!std::isfinite(epochSourcePosition) || epochSourceOffset >= (1ULL << 52)) return std::nullopt;
+        const auto origin = epochSourcePosition >= 0 ? epochSourcePosition : static_cast<double>(epochMusicalFrame);
+        const auto musical = tempo.frame(origin + static_cast<double>(epochSourceOffset));
+        return BankLaunchFrameSchedule{targetBeat, musical,
+            jam2::transport_raw_frame_from_musical(musical, renderOffsetFrames)};
+    }
     const long double exactFrames =
         static_cast<long double>(targetBeat) *
         static_cast<long double>(secondsPerBeat) *

@@ -760,6 +760,14 @@ bool jam2::application::validateControlMessage(
             ? true : (reason=QStringLiteral("track seek is invalid"),false);
     }
     if (type == QStringLiteral("bank.switch")) {
+        if (message.contains("epoch_source_offset")) {
+            qint64 offset = 0;
+            if (!readJsonFrame(message.value("epoch_source_offset"), 0, offset) ||
+                offset <= 0 || offset >= (1LL << 52)) {
+                reason = QStringLiteral("bank source offset is invalid");
+                return false;
+            }
+        }
         bool targetOk = false;
         const quint64 targetBeat = message.value(QStringLiteral("target_abs_beat"))
             .toString().toULongLong(&targetOk);
