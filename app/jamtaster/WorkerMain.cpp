@@ -214,6 +214,7 @@ Json detectTempo(
     std::vector<double> beats(analysis.beats.begin(), analysis.beats.end());
     std::vector<double> downbeats(analysis.downbeats.begin(), analysis.downbeats.end());
     jamtaster::native::refinePulseGrid(beats, downbeats);
+    jamtaster::native::refineBarAccents(audio, beats, downbeats);
     const double bpm = jamtaster::native::estimateBpm(beats);
 
     Json result = Json::object();
@@ -245,7 +246,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     const auto started = Clock::now();
     const auto hash = sha256File(input);
     const auto path = sourceRoot(projectRoot, hash) / "quick-chords.json";
-    constexpr auto format = "jamtaster-quick-chords-v1";
+    constexpr auto format = "jamtaster-quick-chords-v2";
     const bool force = request.get("force").boolValue(request.get("options").get("force").boolValue());
     if (!force && std::filesystem::is_regular_file(filesystemIoPath(path))) {
         Json saved;
@@ -281,6 +282,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
         item["end"] = chord.end;
         item["label"] = chord.label;
         item["margin"] = chord.confidenceMargin;
+        item["alternative"] = chord.alternative;
         chords.push(item);
     }
     Json result = Json::object();

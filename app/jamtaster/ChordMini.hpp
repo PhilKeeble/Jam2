@@ -10,12 +10,14 @@
 namespace jamtaster::native {
 
 class Acceleration;
+struct Matrix;
 
 struct ChordSegment {
     double start = 0.0;
     double end = 0.0;
     std::string label;
     float confidenceMargin = 0.0F;
+    std::string alternative;
 };
 
 struct ChordAnalysis {
@@ -30,7 +32,7 @@ class ChordMini {
 public:
     ChordMini(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration = nullptr);
     ~ChordMini();
-    [[nodiscard]] ChordAnalysis analyze(const AudioBuffer& audio);
+    [[nodiscard]] ChordAnalysis analyze(const AudioBuffer& audio, Matrix* features = nullptr);
 
 private:
     class Impl;

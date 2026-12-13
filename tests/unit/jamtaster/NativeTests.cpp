@@ -148,6 +148,14 @@ void testChordFeatures()
         maximum = std::max(maximum, value);
     }
     require(maximum > -3.0F, "non-silent ChordMini feature");
+    std::vector<float> note(44100);
+    for (int i = 0; i < 22050; ++i) note[i] = static_cast<float>(std::sin(2 * 3.14159265359 * 440 * i / 22050));
+    const auto tone = jamtaster::native::chordMiniLogCqt(note);
+    require(std::abs(std::exp(tone.at(6, 90)) - 20.84) < .25 &&
+            tone.at(6,90) > tone.at(6,88) && tone.at(6,90) > tone.at(6,92),
+        "A4 occupies the expected constant-Q bin with a square-root-length gain");
+    require(tone.at(12,90) < -10, "A4 decays within one hop after the release");
+    requireThrows([] { (void)jamtaster::native::chordMiniLogCqt({}); }, "empty harmonic input");
 }
 
 void testWavRoundTrip()
@@ -201,6 +209,12 @@ void testPipelineUtilities()
         "portable song slug");
     require(jamtaster::native::normalizeChord("A:min7") == "Am7",
         "ChordMini to Jam2 chord normalization");
+    require(jamtaster::native::normalizeChord("Bb:maj6") == "Bb6" &&
+            jamtaster::native::normalizeChord("F:7(#9)") == "F7#9" &&
+            jamtaster::native::normalizeChord("C:maj7/E") == "Cmaj7/E" &&
+            jamtaster::native::normalizeChord(":maj") == "-" &&
+            jamtaster::native::normalizeChord("Am/X") == "-",
+        "major sixth, altered and slash labels survive normalization and invalid roots are rejected");
     const std::vector<double> beats{0.0, 0.5, 1.0, 1.5, 2.0};
     require(std::abs(jamtaster::native::estimateBpm(beats) - 120.0) < 1.0e-9,
         "native BPM wrapper");
@@ -213,6 +227,9 @@ void testPipelineUtilities()
     const auto fused = jamtaster::native::fuseChordsWithBass(upper, bass);
     require(fused.size() == 1 && fused.front().label == "Am7",
         "bass-root chord fusion");
+    require(jamtaster::native::fuseChordsWithBass(upper, {{0, .1, 45}}).front().label == "C" &&
+        jamtaster::native::fuseChordsWithBass(upper, {{0, 2, 40}}).front().label == "C/E",
+        "a short passing bass note cannot rewrite a chord, sustained thirds support inversions");
 }
 
 void testOfflinePulseTiming()
@@ -267,6 +284,24 @@ void testOfflinePulseTiming()
     const auto intact = changing;
     refinePulseGrid(noisy, changing);
     require(changing == intact, "a clean three-beat passage retains its meter changes");
+
+    for (int group : {2, 5, 7}) {
+        AudioBuffer groove{16000, 1, std::vector<float>(16000 * 28)};
+        std::vector<double> pulse, detected, expected;
+        for (int i = 0; i <= 56; ++i) {
+            pulse.push_back(i * .5);
+            if (i % 2 == 0) detected.push_back(i * .5);
+            const int phase = (i + group - 1) % group;
+            if (group == 2 ? i % 2 == 0 : phase == 0) expected.push_back(i * .5);
+            if (i == 56) break;
+            const double frequency = phase % 2 ? 4200 : 80;
+            for (int j = 0; j < 1200; ++j)
+                groove.samples[i*8000 + j] = static_cast<float>(
+                    (phase == 0 ? .75 : .25) * std::sin(6.283185307 * frequency * j / 16000));
+        }
+        refineBarAccents(groove, pulse, detected);
+        require(detected == expected, "periodic bass accents identify odd bars with a pickup and protect duple meter");
+    }
 }
 
 void testPostprocessBoundaries()
@@ -287,8 +322,8 @@ void testPostprocessBoundaries()
     const auto stable = stabilizeChords(std::move(unstable), 1.4);
     require(stable.size() == 2 && stable.front().start == 0.0 &&
             stable.front().end == stable.back().start &&
-            stable.front().label == "C" && stable.back().end == 1.4,
-        "chord stabilization removes empty events and closes short same-root gaps");
+            stable.front().label == "Cm" && stable.back().label == "C" && stable.back().end == 1.4,
+        "close short gaps while retaining a confident change between minor and major");
 
     const std::vector<TimedLabel> cMajor{{0.0, 1.0, "C", 1.0}};
     const auto bass = contextualizeBass({
@@ -300,6 +335,13 @@ void testPostprocessBoundaries()
     require(bass.size() == 2 && bass.front().midi == 48 &&
             bass.front().end == bass.back().start,
         "bass context prefers the chord root, removes tiny notes, and resolves overlap");
+    auto pluck = sine(16000, 1, 1.);
+    std::fill_n(pluck.samples.begin(), 8000, 0.F);
+    std::vector<NoteEvent> late{{.1,.58,40}, {.62,.9,43}};
+    alignBassAttacks(late, pluck);
+    require(late[0].start == .1 && std::abs(late[1].start - .5) < .01 &&
+        late[0].end == late[1].start && late[1].midi == 43,
+        "an audible bass attack corrects late pitch evidence and preserves ordering");
 
     ChordEvidence evidence;
     evidence.start = 0.0;
@@ -316,6 +358,13 @@ void testPostprocessBoundaries()
     require(!contextual.empty() && contextual.front().start == 0.0 &&
             contextual.back().end == 2.0,
         "chord context spans all beat bounds using chroma, key, and bass evidence");
+    const auto passing = contextualizeChords({{0,.5,"C",2},{.5,1,"G",2,"C"},{1,2,"C",2}},
+        {evidence}, {}, {0,.5,1,1.5}, 2);
+    require(passing.size() == 3 && passing[1].label == "G", "preserve confident one-beat departures");
+    const auto weak = contextualizeChords({{0,.5,"C",2},{.5,1,"G",.05,"C"},{1,2,"C",2}},
+        {evidence}, {}, {0,.5,1,1.5}, 2);
+    require(weak.size() == 1 && weak.front().label == "C",
+        "chroma and surrounding harmony can support the runner-up in a close decision");
 
     const std::vector<double> beats{
         0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0};
@@ -323,6 +372,13 @@ void testPostprocessBoundaries()
         {0.5, "Snare", 90, 0.9, 0.8, "detected"},
         {2.5, "Snare", 90, 0.9, 0.8, "detected"},
     };
+    auto bleed = detected;
+    bleed.push_back({.51, "Mid Tom", 38, .30, .4, "detected"});
+    bleed.push_back({1.5, "Mid Tom", 38, .30, .4, "detected"});
+    bleed.push_back({2.5, "Mid Tom", 100, .75, .8, "detected"});
+    const auto independent = repairDrums(bleed, {}, beats, 120., 4, 4);
+    require(independent.size() == 4 && independent[1].time == 1.5 && independent.back().time == 2.5,
+        "retain independent and strongly supported simultaneous tom hits");
     const auto repaired = repairDrums(detected,
         {{4.5, "Snare", 70, 0.4, 0.5, "candidate"},
          {4.0, "Kick", 100, 0.9, 0.8, "candidate"}},
@@ -346,13 +402,15 @@ void testPostprocessBoundaries()
         "rim mode retains and accents only the stable kick pattern");
 
     const auto shaped = shapeDrumDynamics({
-        {0.0, "Snare", 90, 1.0, 1.0, "detected"},
-        {0.5, "Snare", 90, 1.0, 1.0, "detected"},
+        {0.0, "Snare", 90, 1.0, .48, "detected"},
+        {0.5, "Snare", 90, 1.0, .78, "detected"},
         {1.0, "Kick", 90, 1.0, 1.0, "detected"},
+        {1.25, "Snare", 90, 1.0, 1.0, "detected"},
+        {1.5, "Snare", 90, 1.0, .2, "detected"},
     }, beats, {0.0, 2.0, 4.0}, 120.0, 4, 4);
     require(shaped[0].velocity == 38 && shaped[1].velocity == 122 &&
-            shaped[2].velocity == 90,
-        "snare dynamics distinguish backbeats from ghost positions");
+            shaped[2].velocity == 90 && shaped[3].velocity == 122 && shaped[4].velocity == 38,
+        "use backbeats for uncertain dynamics and retain strong fills and quiet backbeats");
 
     std::vector<DrumHit> cymbals;
     for (int index = 0; index < 5; ++index) {

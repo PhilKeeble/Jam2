@@ -71,6 +71,27 @@ scipy 1.15.3, soundfile 0.13.1, onnx 1.17.0 and onnxruntime-directml
 1.22.0. Keep code, weights, recordings and exports in the private experiment
 area. See [the tracking document](../../MODEL-IMPROVEMENT.md) for limitations.
 
+## Instrument studies
+
+Use the research environment above with mido 1.3.3 to prepare the following
+fixtures. The recorded track is the known bass or drum stem. The runner
+supplies silence in the three unused lanes and bypasses separation. These
+fixtures isolate pitch, onset, lane and post-processing errors. Full mixes
+remain separate. The optional `--holdout` selects a different preparation set.
+
+```powershell
+artifacts\jamtasting\venv\Scripts\python.exe tools/jamtaster/instruments.py artifacts/jamtasting/studies
+python tools/jamtaster/benchmark.py artifacts/jamtasting/instruments --private artifacts/jamtasting/studies/instruments.json --cpu
+```
+
+Run the normal corpus CTest on the second folder. Use 50 ms one-to-one
+onset matching within exact MIDI pitch or drum family. The scorer replays
+the CPU adapter and separately measures final events. Groove drum families
+follow the [dataset's kit mapping](https://magenta.tensorflow.org/datasets/groove)
+with grouped hats, cymbals and toms. Snare velocity error uses the nearest
+unused MIDI snare within 50 ms. FiloBass supplies fully aligned MIDI notes
+and bar syncpoints. No quarter-note timestamps are inferred from those bars.
+
 The runner reports any worker failure as a nonzero exit. On the specific
 missing beat boundary error during phrase stretching it also retries once
 without stretching. If that succeeds, score the run as usual and inspect

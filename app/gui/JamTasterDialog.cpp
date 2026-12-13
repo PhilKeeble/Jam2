@@ -493,7 +493,7 @@ void JamTasterDialog::showQuickChords(const QJsonObject& result)
 {
     quickChords_->clear();
     if (sourceHash_.isEmpty() || result.value(QStringLiteral("source_sha256")).toString() != sourceHash_ ||
-        result.value(QStringLiteral("format")).toString() != QStringLiteral("jamtaster-quick-chords-v1") ||
+        result.value(QStringLiteral("format")).toString() != QStringLiteral("jamtaster-quick-chords-v2") ||
         !result.value(QStringLiteral("chords")).isArray()) {
         quickChords_->hide();
         return;

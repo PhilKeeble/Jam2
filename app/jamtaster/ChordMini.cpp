@@ -43,7 +43,7 @@ std::string chordLabel(std::size_t index)
     return std::string(roots[root]) + ":" + qualities[quality];
 }
 
-void gaussianSmooth(std::vector<float>& logits)
+void gaussianSmooth(std::vector<float>& logits, std::size_t valid)
 {
     static const std::array<float, 9> weights = [] {
         std::array<float, 9> values{};
@@ -58,13 +58,13 @@ void gaussianSmooth(std::vector<float>& logits)
         return values;
     }();
     std::vector<float> smoothed(logits.size(), 0.0F);
-    for (std::size_t frame = 0; frame < kSequence; ++frame) {
+    for (std::size_t frame = 0; frame < valid; ++frame) {
         for (std::size_t chord = 0; chord < kClasses; ++chord) {
             double value = 0.0;
             for (int offset = -4; offset <= 4; ++offset) {
                 const auto source = static_cast<std::size_t>(std::clamp<std::int64_t>(
                     static_cast<std::int64_t>(frame) + offset, 0,
-                    static_cast<std::int64_t>(kSequence) - 1));
+                    static_cast<std::int64_t>(valid) - 1));
                 value += logits[source * kClasses + chord] *
                     weights[static_cast<std::size_t>(offset + 4)];
             }
@@ -90,15 +90,19 @@ ChordMini::ChordMini(const std::filesystem::path& modelPath, int threads, Accele
 
 ChordMini::~ChordMini() = default;
 
-ChordAnalysis ChordMini::analyze(const AudioBuffer& audio)
+ChordAnalysis ChordMini::analyze(const AudioBuffer& audio, Matrix* features)
 {
     ChordAnalysis result;
+    if (features) *features = {};
     auto stage = Clock::now();
     auto mono = audio.mono();
     if (std::all_of(mono.begin(), mono.end(), [](float x) { return x == 0; }))
         return result;
     mono = resampleSinc(mono, audio.sampleRate, 22050);
-    const auto cqt = chordMiniLogCqt(mono);
+    float peak = 0;
+    for (float sample : mono) peak = std::max(peak, std::abs(sample));
+    const float logGain = std::log(.5F / std::max(.0625F, peak));
+    auto cqt = chordMiniLogCqt(mono);
     result.featureFrames = cqt.rows;
     result.preprocessingSeconds = elapsed(stage);
 
@@ -113,7 +117,7 @@ ChordAnalysis ChordMini::analyze(const AudioBuffer& audio)
         for (std::size_t frame = 0; frame < valid; ++frame) {
             for (std::size_t feature = 0; feature < kFeatures; ++feature) {
                 input[frame * kFeatures + feature] =
-                    (cqt.at(start + frame, feature) - kMean) / (kStd + 1.0e-8F);
+                    (cqt.at(start + frame, feature) + logGain - kMean) / (kStd + 1.0e-8F);
             }
         }
         // Padding is applied before normalization in ChordMini, so its zeros
@@ -127,7 +131,7 @@ ChordAnalysis ChordMini::analyze(const AudioBuffer& audio)
         if (outputs.size() != 1 || outputs.front().values.size() != kSequence * kClasses) {
             throw std::runtime_error("ChordMini output shape changed");
         }
-        gaussianSmooth(outputs.front().values);
+        gaussianSmooth(outputs.front().values, valid);
         for (std::size_t frame = 0; frame < valid; ++frame) {
             const std::size_t destination = start + frame;
             for (std::size_t chord = 0; chord < kClasses; ++chord) {
@@ -141,31 +145,16 @@ ChordAnalysis ChordMini::analyze(const AudioBuffer& audio)
 
     stage = Clock::now();
     std::vector<std::size_t> predictions(cqt.rows, 169);
-    std::vector<float> margins(cqt.rows, 0.0F);
     for (std::size_t frame = 0; frame < cqt.rows; ++frame) {
         if (counts[frame] == 0) continue;
         std::size_t best = 0;
-        std::size_t second = 1;
-        if (accumulated[second + frame * kClasses] > accumulated[best + frame * kClasses]) {
-            std::swap(best, second);
-        }
-        for (std::size_t chord = 2; chord < kClasses; ++chord) {
-            const float score = accumulated[frame * kClasses + chord];
-            if (score > accumulated[frame * kClasses + best]) {
-                second = best;
-                best = chord;
-            } else if (score > accumulated[frame * kClasses + second]) {
-                second = chord;
-            }
-        }
+        for (std::size_t chord = 1; chord < kClasses; ++chord)
+            if (accumulated[frame * kClasses + chord] > accumulated[frame * kClasses + best]) best = chord;
         predictions[frame] = best;
-        margins[frame] = (accumulated[frame * kClasses + best] -
-            accumulated[frame * kClasses + second]) / static_cast<float>(counts[frame]);
     }
     const std::size_t maximumFrames = mono.size() / 2048;
     if (maximumFrames > 0 && maximumFrames < predictions.size()) {
         predictions.resize(maximumFrames);
-        margins.resize(maximumFrames);
     }
 
     // Nine-frame categorical majority filter with edge replication and the
@@ -198,15 +187,25 @@ ChordAnalysis ChordMini::analyze(const AudioBuffer& audio)
             const double segmentStart = start * kFrameDuration;
             const double segmentEnd = frame * kFrameDuration;
             if (segmentEnd - segmentStart >= 0.25) {
-                double margin = 0.0;
-                for (std::size_t index = start; index < frame; ++index) margin += margins[index];
+                // Compare against the strongest consistent alternative over
+                // the event. Frame winners can differ after temporal voting.
+                std::array<double, kClasses> scores{};
+                for (std::size_t index = start; index < frame; ++index)
+                    for (std::size_t k = 0; k < kClasses; ++k)
+                        scores[k] += accumulated[index * kClasses + k] / std::max(1u, counts[index]);
+                const auto winner = filtered[start];
+                std::size_t other = winner == 0 ? 1 : 0;
+                for (std::size_t k = 0; k < kClasses; ++k)
+                    if (k != winner && scores[k] > scores[other]) other = k;
+                const double margin = scores[winner] - scores[other];
                 result.chords.push_back(ChordSegment{segmentStart, segmentEnd,
-                    chordLabel(filtered[start]), static_cast<float>(margin / (frame - start))});
+                    chordLabel(winner), static_cast<float>(margin / (frame - start)), chordLabel(other)});
             }
             start = frame;
         }
     }
     result.postprocessingSeconds = elapsed(stage);
+    if (features) *features = std::move(cqt);
     return result;
 }
 

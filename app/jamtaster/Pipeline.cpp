@@ -4,6 +4,7 @@
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
 #include "ChordMini.hpp"
+#include "Dsp.hpp"
 #include "DemucsAdapter.hpp"
 #include "Export.hpp"
 #include "FileSystem.hpp"
@@ -108,7 +109,10 @@ std::vector<NoteEvent> convert(const PitchAnalysis& analysis)
 
 std::vector<TimedLabel> convert(const ChordAnalysis& analysis)
 {
-    std::vector<TimedLabel> result;for(const auto& chord:analysis.chords)result.push_back({chord.start,chord.end,chord.label,chord.confidenceMargin});return result;
+    std::vector<TimedLabel> result;
+    for (const auto& chord : analysis.chords)
+        result.push_back({chord.start, chord.end, chord.label, chord.confidenceMargin, chord.alternative});
+    return result;
 }
 
 std::vector<DrumHit> convert(const std::vector<DrumEvent>& hits,const std::string& provenance)
@@ -151,6 +155,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     acceleration.release(Network::Beat);
     result.analysis.beats.assign(beatResult.beats.begin(),beatResult.beats.end());result.analysis.downbeats.assign(beatResult.downbeats.begin(),beatResult.downbeats.end());
     refinePulseGrid(result.analysis.beats, result.analysis.downbeats);
+    refineBarAccents(source, result.analysis.beats, result.analysis.downbeats);
     result.analysis.detectedBpm=estimateBpm(result.analysis.beats);result.analysis.bpm=options.requestedBpm>0?std::round(options.requestedBpm):std::round(result.analysis.detectedBpm);
     result.analysis.beatsPerBar=options.requestedMeter>0?options.requestedMeter:inferMeter(result.analysis.beats,result.analysis.downbeats);
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
@@ -174,11 +179,13 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     checkpoint("beat_tracking", 27);
 
     started=Clock::now();const auto chordSource=mixMono(stems.at("other"),stems.at("bass"));const auto chordPath=sourceRoot/"chord-source.wav";writeWavPcm16(chordPath,chordSource);timings["chord_source_preparation_seconds"]=elapsed(started);checkpoint("chord_source_preparation",36);
-    started=Clock::now();ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads, &acceleration);result.analysis.chords=convert(chordModel.analyze(chordSource));
+    started=Clock::now();
+    ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads, &acceleration);
+    Matrix features;
+    result.analysis.chords = convert(chordModel.analyze(chordSource, &features));
     acceleration.release(Network::Chord);
-    auto [chromaChords,chromaEvidence]=analyzeChromaChords(chordSource,result.analysis.beats);result.analysis.chordEvidence=std::move(chromaEvidence);
-    double chordCoverage=0;for(const auto& chord:result.analysis.chords)if(normalizeChord(chord.label)!="-")chordCoverage+=std::max(0.0,chord.end-chord.start);
-    if(chordCoverage/std::max(1e-9,duration)<.50)result.analysis.chords=std::move(chromaChords);
+    result.analysis.chordEvidence = analyzeChromaChords(features, result.analysis.beats, duration).second;
+    features = {};
     timings["chord_seconds"]=elapsed(started);checkpoint("chords",51);
 
     started=Clock::now();Adtof drumModel(options.modelsRoot/"adtof.onnx",options.threads, &acceleration);const std::array<float,5> thresholds{.12F,.16F,.12F,.05F,.20F};
@@ -199,9 +206,22 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     acceleration.release(Network::Pitch);
     timings["bass_seconds"]=elapsed(started);checkpoint("bass",82);
 
-    started=Clock::now();result.analysis.bass=contextualizeBass(std::move(result.analysis.bass),result.analysis.chords);result.analysis.chords=fuseChordsWithBass(result.analysis.chords,result.analysis.bass);result.analysis.chords=stabilizeChords(std::move(result.analysis.chords),duration);result.analysis.chords=contextualizeChords(result.analysis.chords,result.analysis.chordEvidence,result.analysis.bass,result.analysis.beats,duration);timings["preliminary_context_seconds"]=elapsed(started);
-    started=Clock::now();result.analysis.structures=inferSongSections(result.analysis,duration,stems);timings["structure_seconds"]=elapsed(started);checkpoint("structure",87);
-    started=Clock::now();result.analysis.chords=contextualizeChords(result.analysis.chords,result.analysis.chordEvidence,result.analysis.bass,result.analysis.beats,duration);result.analysis.drums=classifyCymbals(result.analysis.drums,result.analysis.beats,result.analysis.downbeats,result.analysis.structures);timings["context_postprocessing_seconds"]=timings["preliminary_context_seconds"]+elapsed(started);checkpoint("context_postprocessing",90);
+    started = Clock::now();
+    auto& analysis = result.analysis;
+    analysis.bass = contextualizeBass(std::move(analysis.bass), analysis.chords);
+    alignBassAttacks(analysis.bass, stems.at("bass"));
+    analysis.chords = stabilizeChords(std::move(analysis.chords), duration);
+    analysis.chords = contextualizeChords(analysis.chords, analysis.chordEvidence, analysis.bass, analysis.beats, duration);
+    analysis.chords = fuseChordsWithBass(analysis.chords, analysis.bass);
+    timings["preliminary_context_seconds"] = elapsed(started);
+    started = Clock::now();
+    analysis.structures = inferSongSections(analysis, duration, stems);
+    timings["structure_seconds"] = elapsed(started);
+    checkpoint("structure", 87);
+    started = Clock::now();
+    analysis.drums = classifyCymbals(analysis.drums, analysis.beats, analysis.downbeats, analysis.structures);
+    timings["context_postprocessing_seconds"] = timings["preliminary_context_seconds"] + elapsed(started);
+    checkpoint("context_postprocessing", 90);
     started=Clock::now();result.sections=chooseSections(result.analysis,duration);timings["section_selection_seconds"]=elapsed(started);checkpoint("section_selection",92);
 
     JamJarExport exported;

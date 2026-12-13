@@ -6,7 +6,6 @@
 #include <cmath>
 #include <map>
 #include <numeric>
-#include <regex>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -55,17 +54,34 @@ int rootPc(const std::string& raw)
     return found == roots.end() ? -1 : found->second;
 }
 
+const std::map<std::string, std::vector<int>>& chordTones()
+{
+    // Match the Jam2 music theory vocabulary, modulo an octave.
+    static const std::map<std::string, std::vector<int>> tones{
+        {"", {0,4,7}}, {"m", {0,3,7}}, {"5", {0,7}}, {"sus2", {0,2,7}},
+        {"sus4", {0,5,7}}, {"dim", {0,3,6}}, {"aug", {0,4,8}},
+        {"6", {0,4,7,9}}, {"m6", {0,3,7,9}}, {"7", {0,4,7,10}},
+        {"maj7", {0,4,7,11}}, {"m7", {0,3,7,10}}, {"dim7", {0,3,6,9}},
+        {"m7b5", {0,3,6,10}}, {"add9", {0,4,7,2}}, {"madd9", {0,3,7,2}},
+        {"9", {0,4,7,10,2}}, {"maj9", {0,4,7,11,2}}, {"m9", {0,3,7,10,2}},
+        {"13", {0,4,7,10,2,9}}, {"7b9", {0,4,7,10,1}}, {"7#9", {0,4,7,10,3}},
+        {"alt", {0,4,10,1,6,8}}, {"#11", {0,4,7,6}}, {"maj7#11", {0,4,7,11,6}},
+        {"maj9#11", {0,4,7,11,2,6}}};
+    return tones;
+}
+
 std::array<int, 12> chordIntervals(const std::string& raw)
 {
     std::array<int, 12> result{};
-    const std::string chord=normalizeChord(raw);const int root=rootPc(chord);if(root<0)return result;
-    const std::size_t offset=chord.size()>1&&(chord[1]=='#'||chord[1]=='b')?2:1;
-    const std::string quality=chord.substr(offset);
-    std::vector<int> intervals;
-    if(quality=="m")intervals={0,3,7};else if(quality=="7")intervals={0,4,7,10};
-    else if(quality=="maj7")intervals={0,4,7,11};else if(quality=="m7")intervals={0,3,7,10};
-    else if(quality=="dim")intervals={0,3,6};else if(quality=="m7b5")intervals={0,3,6,10};
-    else intervals={0,4,7};for(int interval:intervals)result[(root+interval)%12]=1;return result;
+    const auto chord = normalizeChord(raw);
+    const int root = rootPc(chord);
+    if (root < 0) return result;
+    const auto offset = chord.size() > 1 && (chord[1] == '#' || chord[1] == 'b') ? 2 : 1;
+    const auto quality = chord.substr(0, chord.find('/')).substr(offset);
+    const auto found = chordTones().find(quality);
+    if (found != chordTones().end())
+        for (int interval : found->second) result[(root + interval) % 12] = 1;
+    return result;
 }
 
 double correlation(const std::array<double,12>& values,const std::array<double,12>& profile,int root)
@@ -281,6 +297,74 @@ int inferMeter(const std::vector<double>& beats, const std::vector<double>& down
     })->first;
 }
 
+void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats,
+    std::vector<double>& downbeats)
+{
+    // A run of alternating accents can fool the tracker into restarting
+    // every two beats. Require an independently repeating timbre pattern
+    // and a clear bass accent before overriding that interpretation.
+    if (beats.size() < 31 || audio.sampleRate < 8000 || !audio.frames() ||
+        inferMeter(beats, downbeats) != 2) return;
+    const double period = 60.0 / estimateBpm(beats);
+    std::vector<double> contrast, lows;
+    const double lowCut = 1 - std::exp(-6.283185307 * 160 / audio.sampleRate);
+    const double highCut = 1 - std::exp(-6.283185307 * 3300 / audio.sampleRate);
+    for (std::size_t i = 1; i < beats.size(); ++i) {
+        if (std::abs((beats[i] - beats[i-1]) / period - 1.) > .15) return;
+        const auto frame = [&](double offset) {
+            return std::min(audio.frames(), static_cast<std::size_t>(
+                std::max(0., (beats[i-1] + offset) * audio.sampleRate)));
+        };
+        const auto first = frame(-.025), last = frame(.090);
+        if (first >= last) return;
+        double low = 0, high = 0, low2 = 0, high2 = 0, bottom = 0, top = 0;
+        for (auto j = first; j < last; ++j) {
+            double sample = 0;
+            for (int c = 0; c < audio.channels; ++c) sample += audio.samples[j * audio.channels + c];
+            sample /= audio.channels;
+            low += lowCut * (sample - low);
+            low2 += lowCut * (low - low2);
+            high += highCut * (sample - high);
+            high2 += highCut * (sample - high - high2);
+            bottom += low2 * low2;
+            const double treble = sample - high - high2;
+            top += treble * treble;
+        }
+        lows.push_back(std::sqrt(bottom / (last - first)));
+        contrast.push_back(std::log((.001 + lows.back()) / (.001 + std::sqrt(top / (last-first)))));
+    }
+    const int n = static_cast<int>(contrast.size());
+    const double average = std::accumulate(contrast.begin(), contrast.end(), 0.) / n;
+    double variance = 0;
+    for (double value : contrast) variance += (value - average) * (value - average);
+    if (variance < .04 * n) return;
+    // Adjust explained variance for the number of phase means. Reject
+    // double or triple groupings with similarly strong repetition.
+    const auto periodicity = [&](int meter) {
+        double residual = 0;
+        for (int phase = 0; phase < meter; ++phase) {
+            double mean = 0;
+            int count = 0;
+            for (int i = phase; i < n; i += meter) { mean += contrast[i]; ++count; }
+            mean /= count;
+            for (int i = phase; i < n; i += meter) residual += (contrast[i] - mean) * (contrast[i] - mean);
+        }
+        return 1 - residual / variance * (n - 1) / (n - meter);
+    };
+    const double even = std::max({periodicity(2), periodicity(3), periodicity(4)});
+    for (int meter : {5, 7}) {
+        if (n < 6 * meter || periodicity(meter) < std::max(.45, even + .30)) continue;
+        std::vector<double> accents(meter);
+        for (int i = 0; i < n / meter * meter; ++i) accents[i % meter] += lows[i];
+        const auto strongest = std::max_element(accents.begin(), accents.end());
+        if (*strongest < 1.2 * std::accumulate(accents.begin(), accents.end(), 0.) / meter) continue;
+        const auto phase = static_cast<std::size_t>(strongest - accents.begin());
+        downbeats.clear();
+        for (std::size_t j = phase; j < beats.size(); j += meter) downbeats.push_back(beats[j]);
+        return;
+    }
+}
+
 std::string normalizeChord(const std::string& raw)
 {
     std::string value = raw;
@@ -288,43 +372,52 @@ std::string normalizeChord(const std::string& raw)
         return std::isspace(c) != 0;
     }), value.end());
     if (value.empty() || value == "N" || value == "X" || value == "NO_CHORD") return "-";
-    const auto colon = value.find(':');
-    std::string root = colon == std::string::npos ? value : value.substr(0, colon);
-    std::string quality = colon == std::string::npos ? "" : value.substr(colon + 1);
-    if (colon == std::string::npos) {
-        const std::regex expression(R"(^([A-Ga-g](?:#|b)?)(.*)$)");
-        std::smatch match;
-        if (!std::regex_match(value, match, expression)) return "-";
-        root = match[1].str(); quality = match[2].str();
+    if (value[0] >= 'a' && value[0] <= 'g') value[0] -= 'a' - 'A';
+    if (value[0] < 'A' || value[0] > 'G') return "-";
+    const auto slash = value.find('/');
+    std::string inversion;
+    if (slash != std::string::npos) {
+        inversion = value.substr(slash + 1);
+        value.resize(slash);
+        if (inversion.empty() || inversion.size() > 2 || inversion[0] < 'A' || inversion[0] > 'G' ||
+            (inversion.size() == 2 && inversion[1] != '#' && inversion[1] != 'b')) return "-";
     }
-    root[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(root[0])));
+    const auto size = value.size() > 1 && (value[1] == '#' || value[1] == 'b') ? 2u : 1u;
+    const auto root = value.substr(0, size);
+    auto quality = value.substr(size);
+    if (quality.starts_with(':')) quality.erase(0, 1);
     std::transform(quality.begin(), quality.end(), quality.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
     static const std::map<std::string, std::string> aliases{{"maj",""},{"major",""},
         {"min","m"},{"minor","m"},{"-","m"},{"+","aug"},{"sus","sus4"},
         {"dom7","7"},{"ma7","maj7"},{"min7","m7"},{"hdim7","m7b5"},
-        {"min7b5","m7b5"},{"min6","m6"},{"min9","m9"},{"minadd9","madd9"}};
+        {"min7b5","m7b5"},{"min6","m6"},{"maj6","6"},{"min9","m9"},{"minadd9","madd9"},
+        {"maj(9)","add9"},{"min(9)","madd9"},{"7(#9)","7#9"},{"7(b9)","7b9"},{"(1,5)","5"}};
     if (const auto found = aliases.find(quality); found != aliases.end()) quality = found->second;
-    static const std::set<std::string> supported{"","m","5","sus2","sus4","dim","aug",
-        "6","m6","7","maj7","m7","m7b5","dim7","add9","madd9","9","maj9",
-        "m9","13","7b9","7#9","#11","maj7#11","maj9#11"};
-    if (!supported.contains(quality)) {
+    if (!chordTones().contains(quality)) {
         if (quality == "(1,b3,5,b7)") quality = "m7";
         else if (quality == "(1,3,5,b7)") quality = "7";
         else if (quality == "(1,b3,b5,b7)") quality = "m7b5";
-        else quality = quality.starts_with('m') ? "m" : "";
+        else quality = quality.starts_with('m') && !quality.starts_with("maj") ? "m" : "";
     }
-    return root + quality;
+    return root + quality + (inversion.empty() ? "" : "/" + inversion);
 }
 
 std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
     const AudioBuffer& audio,const std::vector<double>& beats)
 {
     if(beats.empty())return {};
-    auto mono=resampleSinc(audio.mono(),audio.sampleRate,22050);const auto cqt=chordMiniLogCqt(mono);
+    const auto mono = resampleSinc(audio.mono(), audio.sampleRate, 22050);
+    return analyzeChromaChords(chordMiniLogCqt(mono), beats, mono.size() / 22050.);
+}
+
+std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
+    const Matrix& cqt, const std::vector<double>& beats, double duration)
+{
+    if (beats.empty() || cqt.rows == 0) return {};
     std::vector<double> bounds=beats;const double final=beats.size()>1?beats.back()-beats[beats.size()-2]:.5;
-    bounds.push_back(std::min(audio.frames()/static_cast<double>(audio.sampleRate),beats.back()+final));
+    bounds.push_back(std::min(duration, beats.back()+final));
     static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
     static const std::array<std::pair<const char*,std::vector<int>>,7> qualities{{
         {"",{0,4,7}},{"m",{0,3,7}},{"7",{0,4,7,10}},{"maj7",{0,4,7,11}},
@@ -334,7 +427,21 @@ std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChor
         const int first=std::max(0,static_cast<int>(std::ceil(start*22050.0/2048.0)));
         const int last=std::min(static_cast<int>(cqt.rows),static_cast<int>(std::ceil(end*22050.0/2048.0)));
         if(last<=first)continue;ChordEvidence row;row.start=start;row.end=end;
-        for(int pc=0;pc<12;++pc){std::vector<double> frames;for(int frame=first;frame<last;++frame){double sum=0;for(std::size_t bin=0;bin<cqt.columns;++bin)if(static_cast<int>(bin/2%12)==pc)sum+=std::max(0.0,std::exp(cqt.at(frame,bin))-1.0);frames.push_back(sum);}row.profile[pc]=median(std::move(frames));}
+        // Recover linear magnitudes from log(magnitude + epsilon).
+        // Split the quarter-tone bins between adjacent pitch classes.
+        std::array<std::vector<double>, 12> profiles;
+        for (int frame = first; frame < last; ++frame) {
+            std::array<double, 12> energy{};
+            for (std::size_t bin = 0; bin < cqt.columns; ++bin) {
+                const double amplitude = std::max(0., std::exp(double(cqt.at(frame, bin))) - 1.e-6);
+                const double split = bin % 2 ? .5 : 0;
+                const auto pc = bin / 2 % 12;
+                energy[pc] += (1 - split) * amplitude;
+                energy[(pc + 1) % 12] += split * amplitude;
+            }
+            for (int pc = 0; pc < 12; ++pc) profiles[pc].push_back(energy[pc]);
+        }
+        for (int pc = 0; pc < 12; ++pc) row.profile[pc] = median(std::move(profiles[pc]));
         const double total=std::accumulate(row.profile.begin(),row.profile.end(),0.0);if(total<=1e-8){row.label="N";}
         else{for(auto& value:row.profile)value/=total;for(int root=0;root<12;++root)for(const auto&[quality,intervals]:qualities){double inside=0;for(int interval:intervals)inside+=row.profile[(root+interval)%12];const double score=inside-.45*(1.0-inside)-.012*(intervals.size()-3);row.candidates.emplace_back(std::string(names[root])+quality,score);}std::sort(row.candidates.begin(),row.candidates.end(),[](const auto&a,const auto&b){return a.second>b.second;});row.label=row.candidates.front().first;row.confidence=row.candidates.front().second-row.candidates[1].second;}
         evidence.push_back(row);if(!labels.empty()&&labels.back().label==row.label)labels.back().end=end;else labels.push_back({start,end,row.label,row.confidence});}
@@ -344,13 +451,37 @@ std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChor
 std::vector<TimedLabel> fuseChordsWithBass(const std::vector<TimedLabel>& chords,
     const std::vector<NoteEvent>& bass)
 {
-    static const std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-    static const std::array<const char*,7> qualities{"","m","7","maj7","m7","dim","m7b5"};
-    std::vector<TimedLabel> result;for(const auto& chord:chords){const double anchor=std::min(chord.end,chord.start+.15);const NoteEvent* bassNote=nullptr;
-        for(const auto& note:bass)if(note.start<=anchor&&anchor-note.start<=4.0&&(!bassNote||note.start>bassNote->start))bassNote=&note;
-        if(!bassNote){result.push_back(chord);continue;}const auto observedArray=chordIntervals(chord.label);std::set<int> observed;for(int pc=0;pc<12;++pc)if(observedArray[pc])observed.insert(pc);const int root=bassNote->midi%12;if(observed.contains(root)){result.push_back(chord);continue;}observed.insert(root);
-        std::string best;int bestDistance=99,bestSize=99;for(const auto* quality:qualities){const auto candidate=chordIntervals(std::string(names[root])+quality);std::set<int> pcs;for(int pc=0;pc<12;++pc)if(candidate[pc])pcs.insert(pc);int distance=0;for(int pc=0;pc<12;++pc)if(observed.contains(pc)!=pcs.contains(pc))++distance;const int size=static_cast<int>(pcs.size());if(std::pair{distance,size}<std::pair{bestDistance,bestSize}){best=std::string(names[root])+quality;bestDistance=distance;bestSize=size;}}
-        result.push_back(bestDistance<=1?TimedLabel{chord.start,chord.end,best,chord.confidence}:chord);}return result;
+    static constexpr std::array<const char*,12> names{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+    auto result = chords;
+    for (auto& chord : result) {
+        const int root = rootPc(chord.label);
+        if (root < 0 || chord.end <= chord.start || chord.label.find('/') != std::string::npos) continue;
+        const double window = std::min(1.5, chord.end - chord.start);
+        std::array<double,12> support{};
+        for (const auto& note : bass) {
+            if (note.midi < 0 || note.end <= chord.start || note.start >= chord.start + window) continue;
+            support[note.midi % 12] += std::min(note.end, chord.start + window) - std::max(note.start, chord.start);
+        }
+        const int low = static_cast<int>(std::max_element(support.begin(), support.end()) - support.begin());
+        if (root == low || support[low] < .55 * window || support[root] > .15 * window) continue;
+        auto tones = chordIntervals(chord.label);
+        if (tones[low]) {
+            if (support[low] >= .75 * window) chord.label = normalizeChord(chord.label) + "/" + names[low];
+            continue;
+        }
+        // Only reinterpret a triad when the sustained bass supplies the
+        // exact missing tone of a seventh chord. Never discard a played tone.
+        if (std::count(tones.begin(), tones.end(), 1) != 3) continue;
+        tones[low] = 1;
+        for (const auto* suffix : {"7", "maj7", "m7", "m7b5", "dim7"}) {
+            const std::string candidate = std::string(names[low]) + suffix;
+            if (chordIntervals(candidate) == tones) {
+                chord.label = candidate;
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 std::vector<TimedLabel> stabilizeChords(std::vector<TimedLabel> chords, double duration)
@@ -361,7 +492,7 @@ std::vector<TimedLabel> stabilizeChords(std::vector<TimedLabel> chords, double d
     std::sort(chords.begin(), chords.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
     for (auto& chord : chords) chord.label = normalizeChord(chord.label);
     for (std::size_t index = 0; index < chords.size(); ++index) {
-        if (chords[index].end - chords[index].start > 0.75) continue;
+        if (chords[index].end - chords[index].start > 0.45 || chords[index].confidence >= .5) continue;
         const int root = rootPc(chords[index].label);
         if (index && root == rootPc(chords[index - 1].label)) chords[index].label = chords[index - 1].label;
         else if (index + 1 < chords.size() && root == rootPc(chords[index + 1].label))
@@ -401,69 +532,118 @@ std::vector<NoteEvent> contextualizeBass(std::vector<NoteEvent> notes,
     return result;
 }
 
-std::vector<TimedLabel> contextualizeChords(const std::vector<TimedLabel>& primary,
-    const std::vector<ChordEvidence>& chroma,const std::vector<NoteEvent>& bass,
-    const std::vector<double>& beats,double duration)
+void alignBassAttacks(std::vector<NoteEvent>& notes, const AudioBuffer& bass)
 {
-    if (beats.empty() || primary.empty()) return primary;
-    std::vector<double> bounds = beats;
-    std::vector<double> beatIntervals;
-    for (std::size_t index = 1; index < beats.size(); ++index)
-        beatIntervals.push_back(beats[index] - beats[index - 1]);
-    const double interval = beatIntervals.empty() ? .5 : median(std::move(beatIntervals));
-    if (bounds.back() < duration) bounds.push_back(std::min(duration, bounds.back() + interval));
-    std::array<double,12> aggregate{};for(const auto& row:chroma)for(int pc=0;pc<12;++pc)aggregate[pc]+=row.profile[pc];
-    static const std::array<double,12> major{6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88};
-    static const std::array<double,12> minor{6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17};
-    int keyRoot=-1;bool keyMinor=false;double keyScore=-2;for(int root=0;root<12;++root)for(bool isMinor:{false,true}){const double score=correlation(aggregate,isMinor?minor:major,root);if(score>keyScore){keyScore=score;keyRoot=root;keyMinor=isMinor;}}
-    std::vector<std::string> observations;
-    std::set<std::string> stateSet;
-    for (std::size_t index = 1; index < bounds.size(); ++index) {
-        const auto* event = labelAt(primary, .5 * (bounds[index - 1] + bounds[index]));
-        const std::string label = event ? normalizeChord(event->label) : "-";
-        observations.push_back(label); stateSet.insert(label);
-        const double midpoint=.5*(bounds[index-1]+bounds[index]);const auto evidence=std::find_if(chroma.begin(),chroma.end(),[&](const auto& row){return row.start<=midpoint&&midpoint<row.end;});
-        if(evidence!=chroma.end())for(std::size_t rank=0;rank<std::min<std::size_t>(3,evidence->candidates.size());++rank)stateSet.insert(normalizeChord(evidence->candidates[rank].first));
-    }
-    std::vector<std::string> states(stateSet.begin(), stateSet.end());
-    std::vector<std::map<std::string, double>> scores;
-    std::vector<std::map<std::string, std::string>> back;
-    for (std::size_t index = 0; index < observations.size(); ++index) {
-        std::map<std::string, double> row;
-        std::map<std::string, std::string> links;
-        for (const auto& state : states) {
-            double emission = state == observations[index] ? 1.8 : -.85;
-            const double midpoint=.5*(bounds[index]+bounds[index+1]);const auto evidence=std::find_if(chroma.begin(),chroma.end(),[&](const auto& row){return row.start<=midpoint&&midpoint<row.end;});
-            if(evidence!=chroma.end()){static const std::array<double,3> weights{.72,.288,.1296};for(std::size_t rank=0;rank<std::min<std::size_t>(3,evidence->candidates.size());++rank)if(normalizeChord(evidence->candidates[rank].first)==state)emission+=weights[rank];}
-            const int root = rootPc(state);
-            if(root>=0&&keyRoot>=0){const int relative=(root-keyRoot+12)%12;const std::set<int> scale=keyMinor?std::set<int>{0,2,3,5,7,8,10}:std::set<int>{0,2,4,5,7,9,11};emission+=scale.contains(relative)?.16:-.10;}
-            if (root >= 0 && std::any_of(bass.begin(), bass.end(), [&](const auto& note) {
-                return note.start < bounds[index + 1] && note.end > bounds[index] && note.midi % 12 == root;
-            })) emission += .28;
-            if (index == 0) { row[state] = emission; continue; }
-            std::string best;
-            double bestScore = -1.0e30;
-            for (const auto& [previous, value] : scores.back()) {
-                const double candidate = value + (previous == state ? .22 : -.20);
-                if (candidate > bestScore) { bestScore = candidate; best = previous; }
-            }
-            row[state] = bestScore + emission; links[state] = best;
+    if (notes.empty() || bass.sampleRate <= 0 || bass.frames() == 0) return;
+    // Basic Pitch can identify a sustained pitch after its pluck. Look for
+    // an independently audible attack, retaining the original timing when
+    // the envelope is flat. Cumulative powers permit constant-time windows.
+    const std::size_t hop = std::max(1, (bass.sampleRate + 100) / 200);
+    const auto size = bass.frames() / hop;
+    if (size < 12) return;
+    struct Power { double signal = 0, difference = 0; };
+    std::vector<Power> levels(size + 1);
+    for (std::size_t i = 0; i < size; ++i) {
+        Power frame;
+        double previous = 0;
+        for (std::size_t j = 0; j < hop; ++j) {
+            double x = 0;
+            for (int c = 0; c < bass.channels; ++c) x += bass.samples[(i*hop+j)*bass.channels+c];
+            x /= bass.channels;
+            frame.signal += x*x;
+            if (j) frame.difference += (x - previous) * (x - previous);
+            previous = x;
         }
-        scores.push_back(std::move(row)); back.push_back(std::move(links));
+        levels[i+1] = {levels[i].signal + frame.signal, levels[i].difference + frame.difference};
     }
-    std::vector<std::string> selected(observations.size());
-    selected.back() = std::max_element(scores.back().begin(), scores.back().end(),
-        [](const auto& a, const auto& b) { return a.second < b.second; })->first;
-    for (std::size_t index = selected.size() - 1; index > 0; --index)
-        selected[index - 1] = back[index][selected[index]];
-    for (std::size_t index = 1; index + 1 < selected.size(); ++index)
-        if (selected[index - 1] == selected[index + 1] && selected[index] != selected[index - 1])
-            selected[index] = selected[index - 1];
+    const double step = double(hop) / bass.sampleRate;
+    const double floor = 1.e-7 * hop * 6;
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        auto& note = notes[i];
+        const double earliest = std::max(note.start - .15, i ? notes[i-1].start + .07 : 0.);
+        const auto first = std::max<std::size_t>(6, static_cast<std::size_t>(std::ceil(earliest / step)));
+        const auto last = std::min(size - 6, static_cast<std::size_t>((note.start + .015) / step));
+        double best = 1.5;
+        double onset = note.start;
+        for (auto j = first; j <= last; ++j) {
+            const auto rise = [&](double Power::*field) {
+                return std::log((floor + (levels[j+6].*field - levels[j].*field)) /
+                                (floor + (levels[j].*field - levels[j-6].*field)));
+            };
+            const double score = rise(&Power::signal) + .4 * rise(&Power::difference);
+            if (score > best) { best = score; onset = j * step; }
+        }
+        if (onset < note.end - .04) note.start = onset;
+        if (i) notes[i-1].end = std::min(notes[i-1].end, note.start);
+    }
+}
+
+std::vector<TimedLabel> contextualizeChords(const std::vector<TimedLabel>& primary,
+    const std::vector<ChordEvidence>& chroma, const std::vector<NoteEvent>& bass,
+    const std::vector<double>& beats, double duration)
+{
+    if (primary.empty() || beats.size() < 2) return primary;
+    std::vector<double> intervals;
+    for (std::size_t i = 1; i < beats.size(); ++i) intervals.push_back(beats[i] - beats[i-1]);
+    const double pulse = median(std::move(intervals));
+    const double tolerance = std::min(.17, .32 * pulse);
+    const auto snap = [&](double time) {
+        const double beat = beats[nearestBeat(beats, time)];
+        return std::abs(time - beat) <= tolerance ? std::clamp(beat, 0., duration) : time;
+    };
     std::vector<TimedLabel> result;
-    for (std::size_t index = 0; index < selected.size(); ++index) {
-        if (!result.empty() && result.back().label == selected[index]) result.back().end = bounds[index + 1];
-        else result.push_back({bounds[index], bounds[index + 1], selected[index], 0.0});
+    for (std::size_t i = 0; i < primary.size(); ++i) {
+        auto current = primary[i];
+        current.label = normalizeChord(current.label);
+        const auto other = normalizeChord(current.alternative);
+        // A low-margin alternative must have independent support from
+        // nearby voicings or the bass. Strong and syncopated attacks stay.
+        if (current.confidence < 1 && other != "-" && other != current.label && current.label != "-") {
+            const auto fit = [&](const std::string& name) {
+                const auto tones = chordIntervals(name);
+                const int root = rootPc(name);
+                double score = 0, weight = 0;
+                std::array<double, 12> nearby{};
+                for (const auto& frame : chroma) {
+                    const double dt = std::min(current.end,frame.end) - std::max(current.start,frame.start);
+                    if (dt > 0) {
+                        score += dt * std::inner_product(tones.begin(), tones.end(), frame.profile.begin(), 0.);
+                        weight += dt;
+                    }
+                    if (frame.start < current.end + 8*pulse && frame.end > current.start - 8*pulse)
+                        for (int pc = 0; pc < 12; ++pc) nearby[pc] += frame.profile[pc];
+                }
+                // Penalize the additional coverage obtained just by adding tones.
+                score = weight > 0 ? 4 * (score / weight - .08 * std::count(tones.begin(), tones.end(), 1)) : 0;
+                static constexpr std::array<double,12> major{6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88};
+                static constexpr std::array<double,12> minor{6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17};
+                score += .15 * correlation(nearby, tones[(root+3)%12] ? minor : major, root);
+                for (const auto& note : bass)
+                    if (note.midi % 12 == root && note.start <= current.start + .12 && note.end > current.start + .18)
+                        return score + .45;
+                return score;
+            };
+            double advantage = fit(other) - fit(current.label);
+            if (i > 0 && i+1 < primary.size() && current.end - current.start <= pulse &&
+                normalizeChord(primary[i-1].label) == other && normalizeChord(primary[i+1].label) == other)
+                advantage += .25;
+            if (advantage > .15 + std::max(0., current.confidence))
+                std::swap(current.label, current.alternative);
+        }
+        const double start = snap(current.start), end = snap(current.end);
+        if (end > start && (result.empty() || start >= result.back().end)) {
+            current.start = start;
+            current.end = end;
+        }
+        if (!result.empty() && current.start < result.back().end) current.start = result.back().end;
+        if (current.end <= current.start) continue;
+        current.label = normalizeChord(current.label);
+        if (!result.empty() && current.label == result.back().label && current.start <= result.back().end + .05)
+            result.back().end = current.end;
+        else result.push_back(std::move(current));
     }
+    if (!result.empty() && result.back().end < duration)
+        result.push_back({result.back().end, duration, "-", 0});
     return result;
 }
 
@@ -471,24 +651,41 @@ std::vector<DrumHit> repairDrums(const std::vector<DrumHit>& detected,
     const std::vector<DrumHit>& candidates, const std::vector<double>& beats,
     double bpm,int beatsPerBar,int division,int minimumRepeats,int neighborhoodBars,bool rimMode)
 {
-    if (beats.empty() || candidates.empty()) return detected;
+    if (beats.empty() || bpm <= 0 || beatsPerBar < 1 || division < 1) return detected;
     const double beatDuration = 60.0 / bpm;
-    const double anchor = beats.front();
     const int cellsPerBar = beatsPerBar * division;
-    auto cell = [&](const DrumHit& hit) { return static_cast<int>(std::lround(
-        (hit.time - anchor) / beatDuration * division)); };
+    auto cell = [&](const DrumHit& hit) {
+        const auto upper = std::upper_bound(beats.begin(), beats.end(), hit.time);
+        const auto i = upper == beats.begin() ? 0 : static_cast<std::size_t>(upper - beats.begin() - 1);
+        const double local = i + 1 < beats.size() ? beats[i+1] - beats[i] : beatDuration;
+        return static_cast<int>(std::lround((i + (hit.time - beats[i]) / std::max(1.e-6, local)) * division));
+    };
     if(rimMode){std::map<int,std::set<int>> kickPositions;for(const auto& hit:detected)if(hit.lane=="Kick"){const int position=cell(hit);kickPositions[position%cellsPerBar].insert(position/cellsPerBar);}int peak=0;for(const auto&[position,bars]:kickPositions)peak=std::max(peak,static_cast<int>(bars.size()));std::set<int> stable;for(const auto&[position,bars]:kickPositions)if(static_cast<int>(bars.size())>=std::max(3,static_cast<int>(std::ceil(peak*.9))))stable.insert(position);
         std::vector<DrumHit> retained;for(auto hit:detected){const bool keptKick=hit.lane=="Kick"&&stable.contains(cell(hit)%cellsPerBar);if(keptKick){hit.velocity=122;retained.push_back(hit);continue;}if(hit.lane=="Kick")continue;const bool nearKick=std::any_of(detected.begin(),detected.end(),[&](const auto& other){return other.lane=="Kick"&&stable.contains(cell(other)%cellsPerBar)&&std::abs(other.time-hit.time)<=.06;});const bool nearRim=std::any_of(detected.begin(),detected.end(),[&](const auto& other){return other.lane=="Cross-stick / Rim"&&std::abs(other.time-hit.time)<=.06;});if(hit.lane=="Cross-stick / Rim"&&nearKick)continue;if((hit.lane=="Closed HH"||hit.lane=="Crash")&&(nearKick||nearRim))continue;if(hit.lane=="Snare"&&nearRim)continue;retained.push_back(hit);}std::sort(retained.begin(),retained.end(),[](const auto&a,const auto&b){return std::tie(a.time,a.lane)<std::tie(b.time,b.lane);});return retained;}
+    // ADTOF sometimes assigns two classes to a single snare transient.
+    // Keep independent attacks and strong simultaneous tom evidence.
+    const auto duplicate = [&](const DrumHit& hit) {
+        if (hit.lane != "Mid Tom" || hit.confidence >= .50 || hit.energyRatio >= .85) return false;
+        return std::any_of(detected.begin(), detected.end(), [&](const DrumHit& other) {
+            return other.lane == "Snare" && other.confidence > hit.confidence &&
+                std::abs(other.time - hit.time) < .04;
+        });
+    };
     std::map<std::pair<std::string,int>, DrumHit> occupied;
-    for (const auto& hit : detected) occupied[{hit.lane, cell(hit)}] = hit;
-    std::vector<DrumHit> result = detected;
+    std::vector<DrumHit> result;
+    for (const auto& hit : detected) {
+        if (duplicate(hit)) continue;
+        occupied[{hit.lane, cell(hit)}] = hit;
+        result.push_back(hit);
+    }
     for (auto hit : candidates) {
         const int position = cell(hit);
         if (position < 0 || occupied.contains({hit.lane, position})) continue;
-        if (hit.lane != "Snare" && hit.lane != "Mid Tom") continue;
+        if ((hit.lane != "Snare" && hit.lane != "Mid Tom") || duplicate(hit)) continue;
         int support = 0;
         for (const auto& [key, other] : occupied) {
-            if (key.first == hit.lane && key.second % cellsPerBar == position % cellsPerBar &&
+            if (other.provenance != "repaired_repetition" && key.first == hit.lane &&
+                key.second % cellsPerBar == position % cellsPerBar &&
                 std::abs(key.second / cellsPerBar - position / cellsPerBar) > 0 &&
                 std::abs(key.second / cellsPerBar - position / cellsPerBar) <= neighborhoodBars) ++support;
         }
@@ -519,7 +716,14 @@ std::vector<DrumHit> shapeDrumDynamics(const std::vector<DrumHit>& hits,
         const double local = beats.size() > 1 ? std::max(1.0e-6, beats[beatIndex + 1] - beats[beatIndex]) : 60.0 / bpm;
         const int step = static_cast<int>(std::lround((hit.time - beats[beatIndex]) / local * division));
         const int position = ((beatIndex - anchorBeat) * division + step) % (beatsPerBar * division);
-        hit.velocity = position == division || position == 3 * division ? 122 : 38;
+        // The grid is a weak prior only. Preserve accented fills and quiet
+        // backbeats when the audio contradicts the usual 4/4 pattern.
+        const bool backbeat = position == division || position == 3 * division;
+        if (hit.energyRatio <= .45) hit.velocity = 38;
+        else if (hit.energyRatio >= .85) hit.velocity = 122;
+        else if (backbeat && hit.energyRatio >= .75) hit.velocity = 122;
+        else if (!backbeat && hit.energyRatio <= .5) hit.velocity = 38;
+        else hit.velocity = 91;
     }
     return result;
 }

@@ -194,6 +194,26 @@ def reuse_stems(previous, output, run):
     run["stems_from"] = str(previous.resolve())
 
 
+def isolated_stems(output, run):
+    for case in run["cases"]:
+        instrument = case.get("isolated")
+        if instrument not in ("bass", "drums"):
+            raise ValueError("Only isolated study recordings can bypass separation")
+        dest = output / "analysis/sources" / case["sha256"] / "stems"
+        dest.mkdir(parents=True)
+        with wave.open(case["audio"]) as source:
+            for lane in ["bass", "drums", "other", "vocals"]:
+                path = dest / (lane + ".wav")
+                if lane == instrument:
+                    shutil.copyfile(case["audio"], path)
+                else:
+                    with wave.open(str(path), "wb") as silence:
+                        silence.setparams(source.getparams())
+                        silence.writeframes(bytes(source.getnframes() * source.getsampwidth() * source.getnchannels()))
+    run["options"]["reuse_stems"] = True
+    run["isolated"] = True
+
+
 def quick_chords(output, previous, settings):
     """Produce a native scorer experiment using only the quick worker path."""
     source = json.loads((previous / "references.json").read_bytes())
@@ -255,7 +275,9 @@ def main():
         case["audio"] = str(case["audio"].resolve())
     run = dict(cases=cases, options=settings, worker=digest(WORKER),
                models={f.name: digest(f) for f in sorted((COMPONENT / "models").glob("*.onnx"))})
-    if args.reuse_stems_from:
+    if any(case.get("isolated") for case in cases):
+        isolated_stems(output, run)
+    elif args.reuse_stems_from:
         reuse_stems(args.reuse_stems_from, output, run)
     (output / "references.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     if args.prepare_only:

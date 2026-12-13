@@ -10,7 +10,11 @@
 
 namespace jamtaster::native {
 
-inline constexpr int kTempoRevision = 3;
+struct Matrix;
+
+inline constexpr int kTempoRevision = 4;
+void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats,
+    std::vector<double>& downbeats);
 void refinePulseGrid(std::vector<double>& beats, std::vector<double>& downbeats);
 void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats);
 double estimateBpm(const std::vector<double>& beats);
@@ -18,6 +22,8 @@ int inferMeter(const std::vector<double>& beats, const std::vector<double>& down
 std::string normalizeChord(const std::string& raw);
 std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
     const AudioBuffer& audio, const std::vector<double>& beats);
+std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
+    const Matrix& cqt, const std::vector<double>& beats, double duration);
 std::vector<TimedLabel> fuseChordsWithBass(const std::vector<TimedLabel>& chords,
     const std::vector<NoteEvent>& bass);
 std::vector<TimedLabel> stabilizeChords(std::vector<TimedLabel> chords, double duration);
@@ -26,6 +32,7 @@ std::vector<TimedLabel> contextualizeChords(const std::vector<TimedLabel>& prima
     const std::vector<double>& beats, double duration);
 std::vector<NoteEvent> contextualizeBass(std::vector<NoteEvent> notes,
     const std::vector<TimedLabel>& chords);
+void alignBassAttacks(std::vector<NoteEvent>& notes, const AudioBuffer& bass);
 std::vector<DrumHit> repairDrums(const std::vector<DrumHit>& detected,
     const std::vector<DrumHit>& candidates, const std::vector<double>& beats,
     double bpm, int beatsPerBar, int division, int minimumRepeats = 3,

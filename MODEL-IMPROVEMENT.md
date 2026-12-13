@@ -239,3 +239,59 @@ averaged before the original HMM with the extended dictionary.
   service, dialog, model download fixtures and four-peer sharing. The
   protocol test also passed after changing the short default. A separate
   `quick-auto-01` run confirmed CPU selection and a 404 ms median.
+
+### Chord frontend and context
+
+* The former fixed-length FFT used a 1.49 s window for all frequencies.
+  A native constant-Q filter bank now scales the window with pitch. A4
+  sine response is checked against the expected gain and release time.
+  The context pass reuses these features. Corrected a log inversion
+  that was discarding magnitudes below one.
+* Identical CPU replay, root and strict quality on the nine WAVs and six
+  short originals respectively. `wave01` gave 64.62/51.19%. A shorter vote
+  window in `wave02` fell to 64.21/50.73%. Restoring the nine-frame vote
+  with a fixed gain of two in `wave03` gave 65.31/50.20%. Normalizing by
+  bounded recording peak in `wave04` gave 65.40/51.35%. House recovered
+  from 70 to 89%. Waltz dropped from the original 77 to 59%. The fast
+  guitar jazz example also regressed. Additional context trials needed.
+* `dev-ctx01` improved final agreement from 58.47% to 65.92% and root
+  from 75.61% to 78.94%. `short-ctx01` improved 49.76 to 50.35%.
+  Preserve the strongest alternative label, compare it with local harmonic
+  and bass evidence, retain confident changes and apply context only once.
+  Explicit slash notes and major sixths now survive normalization. Measure
+  harmonic identity ignoring omitted roots/fifths separately from strict
+  quality. Keep evaluating confidently misread sevenths and extensions.
+
+### Meter and private reference checks
+
+* `accents-01` tested the two duple readings. With a stable pulse, test
+  whether the relative low/high attack levels repeat more consistently at
+  five or seven beats, with a clearly accented bass phase. The 5/4 riff
+  now reads five and downbeat F1 went from 32.4 to 95.2%. Bebop unchanged.
+* `mixed-01` includes the 128 verified opening bars of Genesis. The score
+  changes from 180 in 4/4 to 135 in 3/4 after 96 bars. Recording onset
+  at 0.16846 s and 10 ms spectral flux checks confirmed alignment through
+  the change. Exclude the mismatched final eight bars and recording tail.
+  The detector starts at half tempo. Beat/downbeat F1 is 72.4/58.1%.
+* Rush Limelight and Tom Sawyer required master offset and rate corrections.
+  Independent onset checks on Limelight support a pulse grid, but adjacent
+  whole-beat offsets have similar support. Its provisional 96.8/1.2%
+  beat/downbeat scores must be interpreted separately. The bar phase
+  is ambiguous and excluded from tuning. Keep the original annotation,
+  record the ambiguity and do not shift it to fit model predictions.
+  Tom Sawyer held back with a provisional alignment.
+
+### Bass and percussion
+
+* `instr-01` uses three 16-bar FiloBass excerpts and four Groove WAVs
+  with their independent MIDI. Raw exact pitch plus onset F1 was 57.8%,
+  final 59.2%. In `instr-02` local bass attack evidence brought that to
+  74.0%, improving all three. In C-Jam-Blues matches rose from 38 to 60
+  out of 70. Beat position previously overrode every 4/4 snare velocity.
+  Using measured energy first lowered snare mean absolute velocity error
+  from 43.9 to 33.5 on the MIDI scale.
+* `instr-03` uses local beat positions for repair and guards against
+  counting a weak second class on the same snare transient. Repaired
+  hits cannot corroborate each other. Grouped drum F1 rose from 81.89%
+  to 86.29%. Matches increased from 685 to 686 despite 83 fewer predicted
+  hits. Matched tom count held on each clip. Foot hi-hats remain weak.

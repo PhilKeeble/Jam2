@@ -3,6 +3,7 @@
 #include "fft.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -288,57 +289,80 @@ Matrix adtofLogFilterbank(const std::vector<float>& audio)
 
 Matrix chordMiniLogCqt(const std::vector<float>& audio)
 {
+    if (audio.empty()) throw std::runtime_error("audio is empty");
     constexpr int sampleRate = 22050;
     constexpr std::size_t hop = 2048;
-    constexpr std::size_t fftSize = 32768;
-    constexpr std::size_t bins = 144;
-    constexpr double fmin = 32.70319566257483; // C1
-    const double relativeBandwidth =
-        (std::pow(2.0, 2.0 / 24.0) - 1.0) /
-        (std::pow(2.0, 2.0 / 24.0) + 1.0);
-    const double quality = 1.0 / relativeBandwidth;
-    if (audio.empty()) throw std::runtime_error("audio is empty");
+    constexpr int octaveBins = 24;
+    constexpr int octaves = 6;
+    constexpr int bins = octaveBins * octaves;
+    constexpr double c1 = 32.70319566257483;
+    const auto frames = 1 + audio.size() / hop;
+    Matrix result{frames, bins, std::vector<float>(frames * bins)};
 
-    // ChordMini was trained on librosa CQT magnitudes. A fixed, sufficiently
-    // long spectral window preserves the same 24-bin-per-octave frequency grid
-    // without carrying librosa's recursive Python implementation into JamTaster.
-    const std::size_t frames = 1 + audio.size() / hop;
-    Matrix result{frames, bins, std::vector<float>(frames * bins, 0.0F)};
-    std::vector<float> window(fftSize);
-    double windowSum = 0.0;
-    for (std::size_t index = 0; index < fftSize; ++index) {
-        window[index] = static_cast<float>(0.5 *
-            (1.0 - std::cos(2.0 * kPi * index / fftSize)));
-        windowSum += window[index];
-    }
-    signalsmith::linear::SimpleFFT<float> fft(fftSize);
-    std::vector<std::complex<float>> time(fftSize);
-    std::vector<std::complex<float>> frequency(fftSize);
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        const std::int64_t start = static_cast<std::int64_t>(frame * hop) -
-            static_cast<std::int64_t>(fftSize / 2);
-        for (std::size_t index = 0; index < fftSize; ++index) {
-            const auto source = start + static_cast<std::int64_t>(index);
-            const float sample = source >= 0 && source < static_cast<std::int64_t>(audio.size())
-                ? audio[static_cast<std::size_t>(source)] : 0.0F;
-            time[index] = {sample * window[index], 0.0F};
+    // A constant-Q wavelet spans a fixed number of cycles, so higher notes
+    // have shorter windows. Reuse the top octave's kernels after each
+    // factor-of-two decimation. Every frame stays centred on the same time.
+    struct Wavelet {
+        std::vector<std::complex<float>> taps;
+        double length;
+    };
+    static const auto kernels = [] {
+        std::array<Wavelet, octaveBins> filters;
+        const double ratio = std::pow(2., 2. / octaveBins);
+        const double quality = (ratio + 1) / (ratio - 1);
+        for (int bin = 0; bin < octaveBins; ++bin) {
+            const double frequency = c1 * std::pow(2., octaves - 1 + double(bin) / octaveBins);
+            auto& filter = filters[bin];
+            filter.length = quality * sampleRate / frequency;
+            const int half = static_cast<int>(std::ceil(filter.length / 2));
+            for (int i = -half; i <= half; ++i) {
+                const double hann = .5 + .5 * std::cos(2 * kPi * i / filter.length);
+                const double phase = 2 * kPi * frequency * i / sampleRate;
+                filter.taps.emplace_back(static_cast<float>(hann * std::cos(phase)),
+                                         static_cast<float>(hann * std::sin(phase)));
+            }
         }
-        fft.fft(time.data(), frequency.data());
-        for (std::size_t bin = 0; bin < bins; ++bin) {
-            const double target = fmin * std::pow(2.0, static_cast<double>(bin) / 24.0);
-            const double position = target * fftSize / sampleRate;
-            const auto lower = static_cast<std::size_t>(std::floor(position));
-            const auto upper = std::min(lower + 1, fftSize / 2);
-            const float fraction = static_cast<float>(position - lower);
-            // librosa's L1-normalized wavelets are multiplied by their length
-            // at the FFT projection boundary and scale=True subsequently
-            // divides by sqrt(length). The net magnitude scale is sqrt(length).
-            const double waveletLength = quality * sampleRate / target;
-            const float magnitude = std::lerp(
-                std::abs(frequency[lower]), std::abs(frequency[upper]), fraction) *
-                static_cast<float>(2.0 * std::sqrt(waveletLength) / windowSum);
-            result.at(frame, bin) = std::log(magnitude + 1.0e-6F);
+        return filters;
+    }();
+
+    std::vector<float> reduced;
+    for (int octave = 0; octave < octaves; ++octave) {
+        const auto& samples = octave ? reduced : audio;
+        for (int bin = 0; bin < octaveBins; ++bin) {
+            const auto& filter = kernels[bin];
+            const int column = (octaves - 1 - octave) * octaveBins + bin;
+            const double gain = 2 * std::sqrt((1 << octave) / filter.length);
+            for (std::size_t frame = 0; frame < frames; ++frame) {
+                const auto centre = frame * (hop >> octave);
+                const auto half = filter.taps.size() / 2;
+                const std::size_t skip = centre < half ? half - centre : 0;
+                const auto first = centre + skip - half;
+                const auto limit = std::min(samples.size() - first, filter.taps.size() - skip);
+                double real = 0, imag = 0;
+                for (std::size_t i = 0; i < limit; ++i) {
+                    const auto tap = filter.taps[skip + i];
+                    real += samples[first + i] * tap.real();
+                    imag += samples[first + i] * tap.imag();
+                }
+                const double magnitude = std::sqrt(real * real + imag * imag) * gain;
+                result.at(frame, column) = static_cast<float>(std::log(magnitude + 1.e-6));
+            }
         }
+        if (octave + 1 == octaves) break;
+        // Symmetric 17-tap Blackman half-band FIR. Even taps other than
+        // the centre vanish. Zero padding keeps the downsampled phase fixed.
+        constexpr double taps[] = {.298638775, -.0588440114, .0109519903, -.000664994465};
+        std::vector<float> next((samples.size() + 1) / 2);
+        for (std::size_t i = 0; i < samples.size(); i += 2) {
+            double sum = .499836481 * samples[i];
+            for (std::size_t k = 0; k < 4; ++k) {
+                const auto offset = 2*k + 1;
+                if (i >= offset) sum += taps[k] * samples[i-offset];
+                if (i+offset < samples.size()) sum += taps[k] * samples[i+offset];
+            }
+            next[i/2] = static_cast<float>(sum);
+        }
+        reduced = std::move(next);
     }
     return result;
 }

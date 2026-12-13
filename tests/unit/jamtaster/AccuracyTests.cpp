@@ -1,4 +1,6 @@
 #include "Acceleration.hpp"
+#include "Adtof.hpp"
+#include "BasicPitch.hpp"
 #include "ChordMini.hpp"
 #include "Hash.hpp"
 #include "Wav.hpp"
@@ -130,6 +132,22 @@ struct Span {
     double end;
     Harmony harmony;
 };
+
+// GuitarSet annotates played voicings. Keep the exact score above, but
+// also compare harmonic identities when a player omits the root or fifth.
+QString identity(const Harmony& h)
+{
+    QString quality = h.quality;
+    if (quality == "(1,5)") return "5";
+    const auto start = quality.indexOf('(');
+    if (start <= 0 || !quality.endsWith(')')) return quality;
+    QStringList alterations = quality.mid(start + 1, quality.size() - start - 2).split(',');
+    alterations.removeAll("*1");
+    alterations.removeAll("*5");
+    quality.truncate(start);
+    if (!alterations.isEmpty()) quality += "(" + alterations.join(',') + ")";
+    return chord("C:" + quality).quality;
+}
 using Spans = std::vector<Span>;
 
 Spans spans(const QJsonValue& value, double duration)
@@ -164,7 +182,7 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
     static const QStringList btc{"m", "", "dim", "aug", "m6", "6", "m7", "mMaj7",
                                  "maj7", "7", "dim7", "m7b5", "sus2", "sus4"};
     double duration = 0, root = 0, quality = 0, supported = 0, supportedCorrect = 0;
-    double inverted = 0, correctInversion = 0, extendedCorrect = 0;
+    double inverted = 0, correctInversion = 0, extendedCorrect = 0, harmonic = 0;
     QMap<QString, double> seconds, correct;
     for (const auto& ref : reference) {
         if (ref.harmony.root < 0) continue;
@@ -178,6 +196,7 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
             const double dt = std::min(p.end, ref.end) - std::max(p.start, ref.start);
             if (dt <= 0 || p.harmony.root != ref.harmony.root) continue;
             root += dt;
+            if (identity(ref.harmony) == identity(p.harmony)) harmonic += dt;
             if (p.harmony == ref.harmony) {
                 quality += dt;
                 correct[ref.harmony.quality] += dt;
@@ -195,6 +214,7 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
     if (supported > 0) result["btc_vocabulary_accuracy"] = supportedCorrect / supported;
     if (duration > supported + 1e-6)
         result["outside_btc_accuracy"] = extendedCorrect / (duration - supported);
+    result["root_and_identity"] = harmonic / duration;
     result["inverted_seconds"] = inverted;
     if (inverted > 0) result["inversion_accuracy"] = correctInversion / inverted;
     QJsonObject families;
@@ -203,6 +223,111 @@ QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
             QJsonObject{{"seconds", i.value()}, {"accuracy", correct.value(i.key()) / i.value()}};
     result["by_quality"] = families;
     return result;
+}
+
+using Onsets = QMap<QString, Times>;
+
+QString drumGroup(int midi)
+{
+    switch (midi) {
+    case 35: case 36: return "kick";
+    case 37: case 38: case 40: return "snare";
+    case 41: case 43: case 45: case 47: case 48: case 50: case 58: return "tom";
+    case 22: case 26: case 42: case 44: case 46: return "hat";
+    case 49: case 51: case 52: case 53: case 55: case 57: case 59: return "cymbal";
+    default: throw std::runtime_error("Unmapped MIDI drum note");
+    }
+}
+
+QString drumGroup(const QString& lane)
+{
+    if (lane == "Kick") return "kick";
+    if (lane == "Snare" || lane == "Cross-stick / Rim") return "snare";
+    if (lane.endsWith("Tom")) return "tom";
+    if (lane.endsWith("HH")) return "hat";
+    if (lane == "Crash" || lane == "Ride") return "cymbal";
+    throw std::runtime_error("Unmapped analysis drum lane");
+}
+
+QJsonObject instrumentEvents(const Onsets& expected, const Onsets& found, bool percussion)
+{
+    QJsonObject result;
+    int total = 0, hits = 0, matched = 0;
+    auto keys = expected.keys();
+    for (const auto& key : found.keys()) if (!keys.contains(key)) keys.append(key);
+    for (const auto& key : keys) {
+        const auto reference = expected.value(key);
+        auto predicted = found.value(key);
+        std::sort(predicted.begin(), predicted.end());
+        const auto stats = events(reference, predicted, .05);
+        if (percussion) result[key] = stats;
+        total += stats["expected"].toInt();
+        hits += stats["predicted"].toInt();
+        matched += stats["matched"].toInt();
+    }
+    result["expected"] = total;
+    result["predicted"] = hits;
+    result["matched"] = matched;
+    if (total + hits > 0) result["f1"] = 2. * matched / (total + hits);
+    return result;
+}
+
+void scoreInstruments(const QJsonObject& ref, const QJsonObject& analysis, const QString& models,
+                      QJsonObject& result)
+{
+    const bool drums = ref.contains("percussion");
+    const auto key = drums ? "percussion" : "bass";
+    if (!ref.contains(key)) return;
+    check(ref["isolated"].toString() == (drums ? "drums" : "bass"), "Expected an isolated WAV");
+    const auto audio = readWav(QFileInfo(ref["audio"].toString()).filesystemFilePath());
+    const auto root = QFileInfo(models).filesystemFilePath();
+    Onsets expected, detected, final;
+    for (auto entry : ref[key].toArray()) {
+        const auto note = entry.toObject();
+        const int midi = note["midi"].toInt(-1);
+        const double time = note["start"].toDouble(-1);
+        check(midi >= 0 && midi < 128 && time >= 0 && time < double(audio.frames()) / audio.sampleRate,
+              "Invalid MIDI reference");
+        expected[drums ? drumGroup(midi) : QString::number(midi)].push_back(time);
+    }
+    if (drums) {
+        Adtof model(root / "adtof.onnx", 4);
+        const auto raw = model.analyze(audio, {.12F,.16F,.12F,.05F,.20F});
+        for (const auto& hit : raw.hits) detected[drumGroup(hit.midi)].push_back(hit.time);
+        double error = 0;
+        int matches = 0;
+        auto unused = ref[key].toArray();
+        for (auto entry : analysis["drums"].toArray()) {
+            const auto hit = entry.toObject();
+            final[drumGroup(hit["lane"].toString())].push_back(hit["time"].toDouble());
+            if (hit["lane"] != "Snare") continue;
+            int closest = -1;
+            double distance = .050000001;
+            for (int i = 0; i < unused.size(); ++i) {
+                const auto note = unused.at(i).toObject();
+                if (drumGroup(note["midi"].toInt()) != "snare") continue;
+                const double delta = std::abs(note["start"].toDouble() - hit["time"].toDouble());
+                if (delta < distance) { closest = i; distance = delta; }
+            }
+            if (closest >= 0) {
+                error += std::abs(hit["velocity"].toInt() - unused.takeAt(closest).toObject()["velocity"].toInt());
+                ++matches;
+            }
+        }
+        if (matches) result["snare_velocity_mae"] = error / matches;
+        result["snare_velocity_matches"] = matches;
+    } else {
+        BasicPitch model(root / "basic_pitch.onnx", 4);
+        const auto raw = model.analyze(audio, 28, 60);
+        for (const auto& note : raw.notes) detected[QString::number(note.midi)].push_back(note.start);
+        for (auto entry : analysis["bass"].toArray()) {
+            const auto note = entry.toObject();
+            final[QString::number(note["midi"].toInt())].push_back(note["start"].toDouble());
+        }
+    }
+    result["isolated"] = ref["isolated"];
+    result["raw_events"] = instrumentEvents(expected, detected, drums);
+    result["final_events"] = instrumentEvents(expected, final, drums);
 }
 
 QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QString& directory,
@@ -220,6 +345,7 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
                        {"detected_bpm", report["detected_bpm"]}, {"project_bpm", a["bpm"]},
                        {"detected_pulses", a["beats_per_bar"]}};
     for (const auto key : {"beats", "downbeats"}) {
+        if (!ref.contains(key) && ref["isolated"] == "bass" && QString(key) == "beats") continue;
         const auto expected = times(ref[key], duration);
         check(!expected.empty(), "No reference beats or downbeats");
         result[key] = events(expected, times(a[key], duration), .070);
@@ -269,6 +395,7 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
         std::sort(hits.begin(), hits.end());
         result[key] = events(times(ref[key], duration), hits, .050);
     }
+    scoreInstruments(ref, a, models, result);
     if (ref.contains("chords")) {
         const auto reference = spans(ref["chords"], duration);
         result["final_chords"] = harmonyScore(reference, spans(a["chords"], duration));
@@ -364,6 +491,9 @@ void benchmark(const QString& directory, const QString& models)
 
 void metricTests()
 {
+    const auto pitches = instrumentEvents({{"40",{.1,.4}}}, {{"40",{.11}}, {"52",{.4}}}, false);
+    check(pitches["f1"].toDouble() == .5 && drumGroup(40) == drumGroup(QStringLiteral("Snare")) &&
+          drumGroup(36) != drumGroup(38), "An octave or lane error cannot count as an onset match");
     const auto e = events({0, .5, 1}, {.02, .46, .51, 1.08}, .070);
     check(e["matched"].toInt() == 2 && std::abs(e["mae_ms"].toDouble() - 15) < 1e-8 &&
           std::abs(e["f1"].toDouble() - 4.0 / 7) < 1e-8, "One-to-one assignment");
@@ -382,6 +512,11 @@ void metricTests()
         {{0, 1, chord("C/E")}, {1, 3, chord("C")}});
     check(inv["root_and_quality"].toDouble() == 1 && inv["inverted_seconds"].toDouble() == 3 &&
           inv["inversion_accuracy"].toDouble() == 1./3, "Separate inversion agreement");
+    const auto voice = harmonyScore({{0, 1, chord("D:9(*5)")}, {1, 2, chord("G:min7(*1)")}},
+                                   {{0, 1, chord("D9")}, {1, 2, chord("Gm7")}});
+    check(voice["root_and_quality"].toDouble() == 0 && voice["root_and_identity"].toDouble() == 1 &&
+          identity(chord("F:7(#9,*5)")) == "7#9" && identity(chord("F:7(#9,*5)")) != "7",
+          "Report omitted notes independently and preserve alterations");
     const auto limited = harmonyScore({{0, 1, chord("C:maj6")}, {1, 4, chord("C9")}},
                                       {{0, 1, chord("C6")}, {1, 4, chord("C7")}});
     check(limited["btc_vocabulary_fraction"].toDouble() == .25 &&

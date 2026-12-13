@@ -279,7 +279,7 @@ int main(int argc, char** argv)
         quick.insert(QStringLiteral("options"), QJsonObject{});
         const auto quickRun = runWorker(worker, writeRequest(root, "quick", quick), root);
         const auto quickResult = finalEvent(quickRun, "result").value("result").toObject();
-        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v1" &&
+        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v2" &&
             quickResult.value("source_sha256") == sourceHash && quickResult.value("chords").isArray() &&
             quickResult.value("device") == "cpu" && quickResult.value("inference_seconds").toDouble() > 0 &&
             !QDir(stemsRoot).exists() &&

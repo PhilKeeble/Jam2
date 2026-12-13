@@ -91,7 +91,7 @@ int main(int argc, char** argv)
             return 6;
         }
     } else if (action == QStringLiteral("detect_chords")) {
-        result.insert(QStringLiteral("format"), QStringLiteral("jamtaster-quick-chords-v1"));
+        result.insert(QStringLiteral("format"), QStringLiteral("jamtaster-quick-chords-v2"));
         result.insert(QStringLiteral("source_sha256"), syntheticHash);
         result.insert(QStringLiteral("chords"), QJsonArray{QJsonObject{
             {"start", 0.25}, {"end", 1.5}, {"label", "A:min7"}}});

@@ -15,6 +15,7 @@ struct TimedLabel {
     double end = 0.0;
     std::string label;
     double confidence = 0.0;
+    std::string alternative;
 };
 
 struct NoteEvent {
