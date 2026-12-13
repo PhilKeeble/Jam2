@@ -583,8 +583,31 @@ void removeExtraHalfBars(const std::vector<double>& beats, std::vector<double>& 
     bars = std::move(full);
 }
 
-void removeIsolatedSubdivisions(std::vector<double>& beats, const std::vector<double>& bars)
+void removeIsolatedSubdivisions(std::vector<double>& beats, std::vector<double>& bars)
 {
+    // Some duplicate subdivisions are also labelled as downbeats. Drop
+    // the second label only when it would split one regularly spaced bar
+    // and the adjacent bars agree on pulse count and duration.
+    if (bars.size() >= 6 && !beats.empty()) {
+        for (int i = static_cast<int>(bars.size()) - 3; i >= 2; --i) {
+            const int prior = nearestBeat(beats, bars[i-1]);
+            const int current = nearestBeat(beats, bars[i]);
+            const int next = nearestBeat(beats, bars[i+1]);
+            const int width = prior - nearestBeat(beats, bars[i-2]);
+            if (width < 2 || width > 12 || current != prior+1 || next-current != width ||
+                nearestBeat(beats, bars[i+2])-next != width) continue;
+            const double length = bars[i+1]-bars[i-1];
+            if (length <= 0 || (bars[i]-bars[i-1])*width > .55*length ||
+                std::abs((bars[i-1]-bars[i-2])/length-1) > .06 ||
+                std::abs((bars[i+2]-bars[i+1])/length-1) > .06) continue;
+            bool stable = true;
+            for (int k = 1; k < width; ++k)
+                if (std::abs((beats[current+k]-bars[i-1])*width/length-k) > .12) stable = false;
+            if (!stable) continue;
+            bars.erase(bars.begin()+i);
+            beats.erase(beats.begin()+current);
+        }
+    }
     // An isolated extra onset inside a stable bar should not disable all
     // subsequent bar anchors. Require every main pulse to be present, and
     // the same duration and pulse count in two bars on either side.
@@ -682,7 +705,7 @@ void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& re
     result.detectedBpm = estimateBpm(result.beats);
     result.beatsPerBar = inferMeter(result.beats, result.downbeats);
     if (result.pulseRegions.size() > 1)
-        result.warnings.emplace_back("Sustained changes in pulse or grouping detected. Export uses a single project tempo and meter.");
+        result.warnings.emplace_back("Sustained changes in pulse or grouping detected. Check the timing map for unconfirmed changes.");
 }
 
 std::string normalizeChord(const std::string& raw)
@@ -1423,6 +1446,44 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     return result;
 }
 
+namespace {
+// Convert only complete, tempo-consistent runs. An observed pulse is a
+// countable unit, not evidence for a particular written denominator.
+std::vector<SectionPulse> sectionPulses(const Analysis& a, double start, double end, int first, int last)
+{
+    if (!a.allowTimingMap || a.pulseRegions.size() < 2 || last <= first || last-first > 512 ||
+        std::abs(a.beats[first]-start) > .075 || std::abs(a.beats[last]-end) > .075) return {};
+    std::vector<SectionPulse> points;
+    int bar = 0, cursor = first;
+    for (std::size_t i = 0; i < a.pulseRegions.size(); ++i) {
+        const auto& r = a.pulseRegions[i];
+        const int begin = nearestBeat(a.beats, r.start);
+        const int until = i+1 < a.pulseRegions.size() ?
+            std::min(last, nearestBeat(a.beats, a.pulseRegions[i+1].start)) : last;
+        if (until <= cursor) continue;
+        if (begin > cursor || r.supportingBars < 4 || r.pulses < 2 || r.pulses > 12 ||
+            !(r.bpm >= 30 && r.bpm <= 300) || (cursor-begin)%r.pulses ||
+            (until-cursor)%r.pulses || until-begin > (r.supportingBars+1)*r.pulses) return {};
+        const int bpm = static_cast<int>(std::round(r.bpm));
+        const double ratio = r.bpm / a.bpm;
+        if (ratio < .70 || ratio > 1.40) return {}; // unresolved half/double time
+        if (i && r.pulses != a.pulseRegions[i-1].pulses &&
+            (r.pulses == 2*a.pulseRegions[i-1].pulses || 2*r.pulses == a.pulseRegions[i-1].pulses) &&
+            std::abs(r.bpm/a.pulseRegions[i-1].bpm-1) < .05) return {};
+        for (int k = cursor; k < until; k += r.pulses) {
+            const double elapsed = a.beats[k+r.pulses]-a.beats[k];
+            if (std::abs(elapsed * bpm / (60.*r.pulses) - 1.) > .07) return {};
+        }
+        points.push_back({cursor-first, bar, bpm, r.pulses});
+        bar += (until-cursor)/r.pulses;
+        cursor = until;
+        if (cursor == last) break;
+    }
+    if (cursor != last) return {};
+    return points;
+}
+} // namespace
+
 std::vector<SectionChoice> chooseSections(const Analysis& analysis, double duration, bool timeStretch)
 {
     if (analysis.beats.size() < 2) throw std::runtime_error("at least two beats are required");
@@ -1451,6 +1512,12 @@ std::vector<SectionChoice> chooseSections(const Analysis& analysis, double durat
         const auto label = analysis.structures.empty() ? "Full Sample" : analysis.structures[i].label;
         const int first = nearestBeat(analysis.beats, start);
         const int last = nearestBeat(analysis.beats, end);
+        auto timing = timeStretch ? sectionPulses(analysis, start, end, first, last) : std::vector<SectionPulse>{};
+        if (!timing.empty()) {
+            append(end, last - first, label);
+            result.back().timing = std::move(timing);
+            continue;
+        }
         const int detected = last - first;
         const double expected = (end - start) / period;
         int count = std::max(1, static_cast<int>(std::lround(expected / meter))) * meter;

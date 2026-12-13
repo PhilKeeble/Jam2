@@ -858,6 +858,12 @@ bool exerciseJamTasterSharing(FourPeerCoordinator& coordinator, const QString& f
                 banks[index] = emptyBank;
             }
             auto bank=banks[0].toObject();
+            auto timing = bank["timing"].toObject();
+            timing["version"] = 2;
+            timing["inherits_bank_a"] = false;
+            timing["meter_changes"] = QJsonArray{QJsonObject{{"bar",2},{"bpm",156},
+                {"beats_per_bar",7},{"beat_unit",8},{"tempo_pulse_units",1},{"accents",21}}};
+            bank["timing"] = timing;
             bank["lanes"]=QJsonArray{QJsonObject{{"id","analysis-stem"},{"asset_path",wavPath},{"asset_hash",wavHash},
                 {"name","Analysed drums"},{"sample_rate",48000},{"source_frames","1024"},
                 {"start_frame","0"},{"stop_frame","1024"},{"loop_start_frame","-1"},{"loop_end_frame","-1"},
@@ -873,7 +879,7 @@ bool exerciseJamTasterSharing(FourPeerCoordinator& coordinator, const QString& f
         if (!apply(coordinator,test.author,{{"type","application.boundary"},
                 {"id",QStringLiteral("apply-jamtaster-%1").arg(sequence)},{"action","jamtaster-apply"},
                 {"converted_song",converted},{"options",QJsonObject{{"chords",test.chords},{"bass",true},
-                    {"drums",test.drums},{"stems",sequence==1},{"sections",false},{"tempo",false}}}})) return false;
+                    {"drums",test.drums},{"stems",sequence==1},{"sections",false},{"tempo",sequence==1}}}})) return false;
         const bool sharePitched = policy=="full" || policy=="chords";
         const bool shareBeats = test.drums && (policy=="full" || policy=="beats");
         const auto expectedChord = test.chords ? QString::fromLatin1(test.chord) : before[test.author].value("chord_0").toString();
@@ -909,7 +915,18 @@ bool exerciseJamTasterSharing(FourPeerCoordinator& coordinator, const QString& f
             }
         }
         if (sharePitched) for (std::size_t peer=0;peer<4;++peer) {
-            const auto receivedSections = snapshotSong(peer).value("sections").toArray();
+            const auto shared = snapshotSong(peer);
+            const auto sharedBanks = shared.value("looper").toObject().value("banks").toArray();
+            const auto clock = sharedBanks.at(0).toObject().value("timing").toObject();
+            const auto changes = clock.value("meter_changes").toArray();
+            if (changes.size()!=1 || changes.first().toObject().value("bar").toInt()!=2 ||
+                changes.first().toObject().value("beats_per_bar").toInt()!=7 ||
+                changes.first().toObject().value("bpm").toInt()!=156 ||
+                changes.first().toObject().value("accents").toInt()!=21) {
+                fail(QStringLiteral("Peer %1 lost mapped JamTaster timing on apply %2").arg(peer).arg(sequence));
+                return false;
+            }
+            const auto receivedSections = shared.value("sections").toArray();
             const auto receivedPatterns = receivedSections.isEmpty() ? QJsonArray{} : receivedSections[0].toObject().value("musical_patterns").toArray();
             const auto receivedBass = receivedPatterns.isEmpty() ? QJsonArray{} : receivedPatterns[0].toObject().value("bass").toArray();
             if (receivedBass.isEmpty() || receivedBass[0].toObject().value("value").toString()!=QString::fromLatin1(test.bass)) {

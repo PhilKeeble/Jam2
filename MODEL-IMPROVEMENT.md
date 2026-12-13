@@ -1222,3 +1222,17 @@ half/1.5-speed looped punches, recording workflow, project and listening
 tools. Multi-peer validation and cross-bank arrangement checks follow.
 The earlier four arrangement pairs retained all 6 labelled boundaries and
 no extras. Only 2/4 grouping/tempo changes matched in those four pairs.
+
+### Export and peer evidence
+
+For time-stretched conversions without a BPM or meter override the exporter
+now accepts whole local bars only when adjacent source anchors, pulse count,
+timing and support agree. A counted pulse uses the existing quarter-note
+convention. Written compound or asymmetrical groupings remain editable.
+The real worker wrote 160 beats for the second J-pop section, including
+a local 176 to 160 BPM return. The first change still registered one bar late.
+Native export tests cover a single 4/4 to 5/4 section, 36 beats and 128000
+frames at 8 kHz. A duplicate onset/downbeat repair protects the subsequent
+grid. Four-peer jam sync and the extended four-peer JamTaster sharing
+integration passed. The latter applies a grouped 7/8 map, reads the song
+back from all four programs and checks retention through partial updates.

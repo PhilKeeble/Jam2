@@ -182,6 +182,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     acceleration.release(Network::Beat);
     trackPulse(source, beatResult, result.analysis);
     result.analysis.bpm = std::round(options.requestedBpm > 0 ? options.requestedBpm : result.analysis.detectedBpm);
+    result.analysis.allowTimingMap = options.requestedBpm <= 0 && options.requestedMeter <= 0;
     if (options.requestedMeter > 0) result.analysis.beatsPerBar = options.requestedMeter;
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
     timings["beat_tracking_seconds"] = elapsed(started);

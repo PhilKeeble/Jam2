@@ -35,6 +35,13 @@ struct DrumHit {
     std::string provenance = "detected";
 };
 
+struct SectionPulse {
+    int beat = 0;
+    int bar = 0;
+    int bpm = 0;
+    int pulses = 4;
+};
+
 struct SectionChoice {
     std::string role;
     std::string sourceLabel;
@@ -42,6 +49,7 @@ struct SectionChoice {
     double end = 0.0;
     int firstBeat = 0;
     int beats = 0;
+    std::vector<SectionPulse> timing{};
 };
 
 struct ChordEvidence {
@@ -75,6 +83,7 @@ struct Analysis {
     std::vector<NoteEvent> bass;
     int drumDivision = 4;
     std::vector<std::string> warnings;
+    bool allowTimingMap = true;
 };
 
 struct PipelineOptions {

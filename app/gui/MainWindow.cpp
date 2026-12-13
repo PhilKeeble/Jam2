@@ -8680,7 +8680,7 @@ void MainWindow::applyJamTasterConverted(
             looper.insert(QStringLiteral("banks"), banks);
             generated->insert(QStringLiteral("looper"), looper);
         },
-        [this, convertedSong, options, applySections, currentSnapshot,
+        [this, options, applySections, currentSnapshot,
          generated, stagedPaths, error, referenceLane, sourceDisposition,
          sourcePath, sourceHash] {
             if (!error->isEmpty()) {
@@ -8844,8 +8844,10 @@ void MainWindow::applyJamTasterConverted(
                     }
                 }
                 mergedBank.insert(QStringLiteral("lanes"), lanes);
-                if (!options.value(QStringLiteral("tempo")).toBool() &&
-                    !currentBank.isEmpty()) {
+                if (options.value(QStringLiteral("tempo")).toBool() &&
+                    generatedBank.value(QStringLiteral("timing")).isObject()) {
+                    mergedBank.insert(QStringLiteral("timing"), generatedBank.value(QStringLiteral("timing")));
+                } else if (!currentBank.isEmpty()) {
                     mergedBank.insert(QStringLiteral("timing"),
                                       currentBank.value(QStringLiteral("timing")));
                 }
@@ -8882,14 +8884,10 @@ void MainWindow::applyJamTasterConverted(
                 }
             }
             if (options.value(QStringLiteral("tempo")).toBool()) {
-                QDir source(QFileInfo(convertedSong).absolutePath());
-                if (source.cdUp()) {
-                    QFile tempoFile(source.absoluteFilePath(QStringLiteral("tempo.json")));
-                    if (tempoFile.open(QIODevice::ReadOnly)) {
-                        const QJsonDocument tempo = QJsonDocument::fromJson(tempoFile.readAll());
-                        if (tempo.isObject()) applyJamTasterTempo(tempo.object());
-                    }
-                }
+                // The exported bank clocks include local tempos. Applying the
+                // single summary BPM here would flatten those changes again.
+                applyMetronomePatternForBank(looperProject_.activeBankIndex(), true);
+                updateTrackControls();
             }
             jamStorage_.markArtifactCreated();
             refreshSongViews();

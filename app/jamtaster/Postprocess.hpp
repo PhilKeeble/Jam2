@@ -13,7 +13,7 @@ namespace jamtaster::native {
 struct Matrix;
 struct BeatAnalysis;
 
-inline constexpr int kTempoRevision = 8;
+inline constexpr int kTempoRevision = 9;
 void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& result);
 std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
     const std::vector<double>& downbeats);

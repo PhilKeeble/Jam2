@@ -302,6 +302,19 @@ void testOfflinePulseTiming()
     }
     require(pulseRegions(delayed,delayedBars).size() == 1,
         "one slower bar cannot create a tempo change");
+    BeatAnalysis duplicate;
+    for (int k=0; k<=40; ++k) {
+        duplicate.beats.push_back(.5f*k);
+        if (k%4==0) duplicate.downbeats.push_back(.5f*k);
+        if (k==20) {
+            duplicate.beats.push_back(10.18f);
+            duplicate.downbeats.push_back(10.18f);
+        }
+    }
+    Analysis cleaned;
+    trackPulse({},duplicate,cleaned);
+    require(cleaned.beats.size()==41 && cleaned.downbeats.size()==11,
+        "a spurious subdivision also labelled a downbeat does not shift every subsequent bar");
     BeatAnalysis fast;
     fast.onsetStrength.resize(520);
     for (int i = 0; i <= 16; ++i) {
@@ -665,6 +678,18 @@ void testPostprocessBoundaries()
             chooseSections(local,23.,false)[1].beats == 32 &&
             local.bpm == 120 && local.beatsPerBar == 4,
         "stretchable passage keeps its 24 actual pulses without changing project timing");
+    require(chooseSections(local,23.,true)[1].timing.front().pulses == 3,
+        "a confirmed local meter survives as the next bank's base pattern");
+    local.structures.clear();
+    const auto mixed = chooseSections(local,23.,true);
+    require(mixed.size() == 1 && mixed.front().beats == 40 && mixed.front().timing.size() == 2 &&
+        mixed.front().timing.back().bar == 4 && mixed.front().timing.back().bpm == 96,
+        "in-section pulse and tempo change stays in a single bank");
+    local.allowTimingMap = false;
+    require(chooseSections(local,23.,true).front().timing.empty(), "explicit overrides keep the requested fixed grid");
+    local.allowTimingMap = true;
+    local.pulseRegions.back().supportingBars = 2;
+    require(chooseSections(local,23.,true).front().timing.empty(), "unsupported local change keeps fixed grid");
     sectioned.beats.pop_back();
     sectioned.downbeats = {0, 1.5, 3.5};
     sectioned.detectedBpm = 120;
@@ -801,6 +826,22 @@ void testNativeAnalysisAndJamJarExport()
     writeWavPcm16(longStem, sine(8000, 1, 336.0));
     auto longStems = stems;
     for (auto& entry : longStems) entry.second = longStem;
+    Analysis mapped;
+    mapped.bpm = mapped.detectedBpm = 120;
+    mapped.pulseRegions = {{0,120,4,4}, {8,150,5,4}};
+    for (int i=0; i<16; ++i) mapped.beats.push_back(i*.5);
+    for (int i=0; i<=20; ++i) mapped.beats.push_back(8+i*.4);
+    const auto mappedChoices = chooseSections(mapped,16,true);
+    const auto mappedJar = exportJamJar(root, "Mixed", "mapped", longStems, mapped, mappedChoices, false, true);
+    std::ifstream mixedFile(mappedJar.path, std::ios::binary);
+    const auto mixedSong = Json::parse(std::string{std::istreambuf_iterator<char>(mixedFile), std::istreambuf_iterator<char>()});
+    const auto& clock = mixedSong.get("looper").get("banks").items().at(0).get("timing");
+    const auto& change = clock.get("meter_changes").items().at(0);
+    require(clock.get("version").integerValue() == 2 && change.get("bar").integerValue() == 5 &&
+        change.get("bpm").integerValue() == 150 && change.get("beats_per_bar").integerValue() == 5 &&
+        mappedJar.assets.items().front().get("frames").integerValue() == 128000 &&
+        mixedSong.get("sections").items().front().get("beats").integerValue() == 36,
+        "mixed-meter export keeps a sixteen-second WAV and thirty-six beat grid");
     const auto large = exportJamJar(root, "Long Song", "long", longStems, fast,
         {{"first", "First", 0, 112, 0, 448}, {"middle", "Middle", 112, 224, 448, 448},
          {"last", "Last", 224, 336, 896, 448}}, false, false);
