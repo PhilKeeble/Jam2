@@ -23,20 +23,24 @@ inline QVideoFrame picture(const QImage& image) {
     return frame;
 #endif
 }
-// Copy only visible pixels from padded planes. Unsupported layouts go through
-// Qt's conversion path instead of interpreting them as unrotated video-range YUV.
-inline bool copyNv12(QVideoFrame frame,QSize size,uchar* y,int yPitch,uchar* uv,int uvPitch,bool fullRange=false) {
+// Check the layout before acquiring a native destination. Rotated or mirrored
+// input must take Qt's conversion path even at the requested resolution.
+inline bool nativeNv12Layout(const QVideoFrame& frame,QSize size) {
     const auto format=frame.surfaceFormat();
-    if (frame.size()!=size || frame.pixelFormat()!=QVideoFrameFormat::Format_NV12 ||
-        (format.colorRange()==QVideoFrameFormat::ColorRange_Full)!=fullRange ||
-        format.scanLineDirection()!=QVideoFrameFormat::TopToBottom ||
+    return frame.size()==size && frame.pixelFormat()==QVideoFrameFormat::Format_NV12 &&
+        format.scanLineDirection()==QVideoFrameFormat::TopToBottom &&
 #if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
-        frame.rotation()!=QtVideo::Rotation::None || format.rotation()!=QtVideo::Rotation::None ||
+        frame.rotation()==QtVideo::Rotation::None && format.rotation()==QtVideo::Rotation::None &&
 #else
-        frame.rotationAngle()!=QVideoFrame::Rotation0 ||
+        frame.rotationAngle()==QVideoFrame::Rotation0 &&
 #endif
-        frame.mirrored() || format.isMirrored() || yPitch<size.width() || uvPitch<size.width() ||
-        !frame.map(QVideoFrame::ReadOnly)) return false;
+        !frame.mirrored() && !format.isMirrored();
+}
+// Copy only visible pixels from padded planes.
+inline bool copyNv12(QVideoFrame frame,QSize size,uchar* y,int yPitch,uchar* uv,int uvPitch,bool fullRange=false) {
+    if (!nativeNv12Layout(frame,size) ||
+        (frame.surfaceFormat().colorRange()==QVideoFrameFormat::ColorRange_Full)!=fullRange ||
+        yPitch<size.width() || uvPitch<size.width() || !frame.map(QVideoFrame::ReadOnly)) return false;
     const bool valid=frame.planeCount()==2 && frame.bytesPerLine(0)>=size.width() && frame.bytesPerLine(1)>=size.width()
         && frame.mappedBytes(0)>=qsizetype(frame.bytesPerLine(0))*size.height()
         && frame.mappedBytes(1)>=qsizetype(frame.bytesPerLine(1))*size.height()/2;
@@ -55,6 +59,11 @@ public:
         bool hardware=false, nativeInput=false;
         QString fallback;
         quint64 conversionUs=0;
+#ifdef Q_OS_MACOS
+        int rateWindowMs=0;
+        quint64 poolCreations=0;
+        bool lowLatency=false;
+#endif
     };
     explicit Encoder(Acceleration preference=Acceleration::Automatic);
     ~Encoder();

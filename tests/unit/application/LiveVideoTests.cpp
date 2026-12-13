@@ -269,6 +269,58 @@ void nativeLayout() {
             }
         }
 }
+#ifdef Q_OS_MACOS
+void videoToolboxBuffers(Acceleration mode) {
+    Encoder encoder(mode);
+    Decoder decoder(mode);
+    QVideoFrame held;
+    QString error;
+    quint64 pools=0;
+    const auto send=[&](const QVideoFrame& input,Quality quality,bool native) {
+        ++pools;
+        for (int pass=0;pass<2;++pass) {
+            auto frame=encoder.encode(input,quality,pass==0,error);
+            require(error.isEmpty(),qPrintable(error));
+            require(frame && (pass || frame->keyframe) && frame->bytes.size()<=encoderBufferBytes(quality),
+                "VideoToolbox lost a refresh or exceeded the picture budget");
+            const auto stats=encoder.stats();
+            require(stats.nativeInput==native && stats.poolCreations==pools,
+                "VideoToolbox input pool churned or reused the wrong layout");
+            require(stats.rateWindowMs==kEncoderBufferMs || stats.rateWindowMs==1000,
+                "unreported VideoToolbox rate window");
+            require(!stats.lowLatency || (stats.hardware && mode==Acceleration::Automatic),
+                "low-latency session did not require hardware");
+            auto image=decoder.decode(*frame,error);
+            require(error.isEmpty(),qPrintable(error));
+            require(image.isValid() && image.size()==resolution(quality),"invalid decoded VideoToolbox surface");
+            if (!held.isValid()) held=image;
+        }
+    };
+    for (auto range : {QVideoFrameFormat::ColorRange_Video,QVideoFrameFormat::ColorRange_Full}) {
+        QVideoFrameFormat format(resolution(Quality::P480),QVideoFrameFormat::Format_NV12);
+        format.setColorRange(range);
+        QVideoFrame input(format);
+        require(input.map(QVideoFrame::WriteOnly),"could not prepare NV12 camera frame");
+        std::memset(input.bits(0),range==QVideoFrameFormat::ColorRange_Video ? 64 : 200,input.mappedBytes(0));
+        std::memset(input.bits(1),128,input.mappedBytes(1));
+        input.unmap();
+        send(input,Quality::P480,true);
+        if (range==QVideoFrameFormat::ColorRange_Full) {
+            input.setMirrored(true);
+            send(input,Quality::P480,false);
+        }
+    }
+    QImage rgb(resolution(Quality::P480),QImage::Format_RGB32);
+    rgb.fill(Qt::white);
+    send(picture(rgb),Quality::P720,false);
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+    require(!held.map(QVideoFrame::WriteOnly),"decoder reference surface allowed writable mapping");
+#endif
+    require(held.map(QVideoFrame::ReadOnly) && std::abs(int(held.bits(0)[0])-64)<12,
+        "reconfigured encoder or decoder overwrote a retained surface");
+    held.unmap();
+}
+#endif
 void detailedCodecBudget() {
     Encoder encoder(Acceleration::Software); Decoder decoder(Acceleration::Software); quint64 sequence=0;
     for (auto quality : {Quality::P480,Quality::P720,Quality::P1080}) {
@@ -389,6 +441,12 @@ void participant(Acceleration mode) {
     const auto seconds=(timer.elapsed()-start)/1000.;
     require(result.encodedFrames>=30 && result.encoderStats.nativeInput,"native 1080p input path stalled or converted to RGB");
     require(result.decoded.size()==3 && result.decodedFrames,"missing parallel decoder");
+#ifdef Q_OS_MACOS
+    std::cout<<"VideoToolbox low_latency="<<result.encoderStats.lowLatency
+        <<" rate_window_ms="<<result.encoderStats.rateWindowMs<<" input_pools="<<result.encoderStats.poolCreations
+        <<" rate_retries="<<result.encoderStats.rateRetries<<" fallback="<<result.encoderStats.fallback.toStdString()<<'\n';
+    require(result.encoderStats.poolCreations==1,"steady NV12 input recreated its buffer pool");
+#endif
     std::cout<<"1080p NV12 hw_encode="<<result.encoderStats.hardware<<" encode_fps="<<result.encodedFrames/seconds
         <<" process_cpu_cores="<<(cpuSeconds()-cpu)/seconds<<" conversion_mean_us="<<double(result.conversionUs)/result.encodedFrames
         <<" encode_mean_us="<<double(result.encodeUs)/result.encodedFrames<<" decode_mean_us="<<double(result.decodeUs)/result.decodedFrames<<'\n';
@@ -435,6 +493,10 @@ int main(int argc,char** argv) {
             participant(app.arguments().contains("--software") ? Acceleration::Software : Acceleration::Automatic);
             return 0;
         }
+#ifdef Q_OS_MACOS
+        for (auto mode : {Acceleration::Automatic,Acceleration::Software})
+            std::async(std::launch::async,videoToolboxBuffers,mode).get();
+#endif
         wire(); nativeLayout(); orderedFrames(); quality(); cadence(); std::async(std::launch::async,codec,Acceleration::Automatic).get(); std::async(std::launch::async,codec,Acceleration::Software).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

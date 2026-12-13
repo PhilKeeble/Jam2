@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QJsonObject>
+#include <QJsonDocument>
 #include <QJsonArray>
 #include <QPushButton>
 
@@ -46,7 +47,7 @@ void WebcamController::sessionChanged(const SharedSessionController::Snapshot& s
     for (const auto& peer : snapshot.peers) if (peer.peerId!=snapshot.localPeerId) names_[peer.peerId]=peer.name.text();
     if (active_!=active) {
         active_=active; applyCapture();
-        streamRates_.clear(); lastRateSample_=clock_.elapsed();
+        streamRates_.clear(); lastRateSample_=clock_.elapsed(); nextVideoLog_=0;
         previousCapture_=capture_.frames(); previousEncoded_=encodedFrames_; captureFps_=encodeFps_=0;
         if (onStateChanged) onStateChanged(toggleState());
         if (active_) { poll_.start(); updateViews(); }
@@ -148,6 +149,7 @@ void WebcamController::poll() {
     auto results=worker_->take(); captureDrops_+=results.droppedCapture; slowEncodes_+=results.slowEncodes;
     encodedFrames_+=results.encodedFrames; decodeQueueDrops_+=results.decodeQueueDrops;
     encodeMaxUs_=std::max(encodeMaxUs_,results.encodeMaxUs); decodeMaxUs_=std::max(decodeMaxUs_,results.decodeMaxUs);
+    maxPictureBytes_=std::max(maxPictureBytes_,results.maxBytes);
     if (results.encodedFrames) encoderStats_=results.encoderStats;
     encodeUs_+=results.encodeUs; conversionUs_+=results.conversionUs;
     decodeUs_+=results.decodeUs; decodedFrames_+=results.decodedFrames;
@@ -185,6 +187,11 @@ void WebcamController::poll() {
         {"encoder_bitrate",video::encoderBitrate(quality_.effective())},{"encoder_buffer_ms",video::kEncoderBufferMs},
         {"keyframe_interval_frames",video::keyframeInterval(quality_.effective())},
         {"encoder_buffer_bytes",video::encoderBufferBytes(quality_.effective())},
+        {"encoded_picture_max_bytes",qint64(maxPictureBytes_)},
+#ifdef Q_OS_MACOS
+        {"videotoolbox_low_latency",encoderStats_.lowLatency},{"videotoolbox_rate_window_ms",encoderStats_.rateWindowMs},
+        {"videotoolbox_input_pool_creations",qint64(encoderStats_.poolCreations)},
+#endif
         {"hardware_encode",encoderStats_.hardware},{"encoder_fallback",encoderStats_.fallback},
         {"native_nv12",encoderStats_.nativeInput},{"decode_threads",int(video::Worker::kDecodeThreads)},
         {"conversion_mean_us",encodedFrames_ ? double(conversionUs_)/encodedFrames_ : 0.},
@@ -198,6 +205,10 @@ void WebcamController::poll() {
         {"fallback_problem_count",qint64(limit.problems)},{"slow_encodes",qint64(slowEncodes_)},
         {"fallback_cooldown_ms",video::QualityPolicy::kDecisionIntervalMs},{"capture_frames_replaced",static_cast<qint64>(captureDrops_)},
         {"status",cameraStatus_},{"fallback_reason",constraintReason_},{"peers",diagnostics}};
+    if (onLog && now>=nextVideoLog_ && (settings_.enabled || !remote_.isEmpty())) {
+        nextVideoLog_=now+video::kReportMs;
+        onLog(QStringLiteral("Webcam stats ")+QString::fromUtf8(QJsonDocument(diagnostics_).toJson(QJsonDocument::Compact)));
+    }
     updateViews();
 }
 void WebcamController::updateViews() {

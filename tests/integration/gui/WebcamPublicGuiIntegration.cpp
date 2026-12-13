@@ -1,6 +1,7 @@
 #include "AutomationProcess.hpp"
 #include "LoopbackPortReservations.hpp"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
 #include <QSettings>
@@ -108,6 +109,27 @@ int main(int argc,char** argv) {
             "public webcam diagnostics omitted its encoded queue and burst bounds");
         require(video.value("capture_fps").toDouble()==0 && video.value("encode_fps").toDouble()==0,
             "unavailable camera reported invented frame rates");
+        QJsonObject logged;
+        const QDir logs(QDir(storage.path()).filePath("logs"));
+        for (const auto& name : logs.entryList({"jam2_gui_*.log"},QDir::Files)) {
+            QFile file(logs.filePath(name));
+            require(file.open(QIODevice::ReadOnly),"failed to open webcam session log");
+            while (!file.atEnd()) {
+                const auto line=file.readLine();
+                const auto start=line.indexOf("Webcam stats {");
+                if (start<0) continue;
+                logged=QJsonDocument::fromJson(line.mid(line.indexOf('{',start))).object();
+            }
+        }
+        require(logged.value("enabled").toBool() && logged.value("peers").isArray() &&
+            logged.value("encoded_picture_max_bytes").isDouble() && logged.value("hardware_encode").isBool() &&
+            logged.value("encode_fps").toDouble(-1)==0,"session log omitted webcam diagnostics");
+#ifdef Q_OS_MACOS
+        require(logged.value("videotoolbox_low_latency").isBool() &&
+            logged.value("videotoolbox_rate_window_ms").toInt(-1)==0 &&
+            logged.value("videotoolbox_input_pool_creations").toInt(-1)==0,
+            "inactive VideoToolbox encoder reported a configured session");
+#endif
         require(state(snapshot(*process,"webcam.settings")).value("text")=="Settings","camera panel settings label was not renamed");
         invoke(*process,"webcam.settings","click-async");
         require(snapshot(*process,"webcam.quality").value("window").toObject().value("active_modal_title")=="Webcam","panel Settings did not open live camera controls");

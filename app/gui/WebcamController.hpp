@@ -55,9 +55,9 @@ private:
     QMap<quint64,StreamRate> streamRates_;
     quint64 encodedFrames_=0, previousCapture_=0, previousEncoded_=0, decodeQueueDrops_=0;
     quint64 encodeMaxUs_=0, decodeMaxUs_=0;
-    qint64 lastRateSample_=0;
+    qint64 lastRateSample_=0, nextVideoLog_=0;
     double captureFps_=0, encodeFps_=0;
     video::Encoder::Stats encoderStats_;
-    quint64 conversionUs_=0, encodeUs_=0, decodeUs_=0, decodedFrames_=0;
+    quint64 conversionUs_=0, encodeUs_=0, decodeUs_=0, decodedFrames_=0, maxPictureBytes_=0;
 };
 } // namespace jam2::gui

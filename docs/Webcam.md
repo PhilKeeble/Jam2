@@ -50,14 +50,27 @@ can fall back to software independently for encoding and each decoder.
 
 Oversized hardware pictures get up to two retries as independent pictures
 before fallback. Windows software encoding adjusts the minimum QP based on the
-measured overshoot, up to QP 51, and remembers the result per quality. VideoToolbox
-uses a 100 ms data-rate limit. Compatible NV12 camera frames bypass the RGB
+measured overshoot, up to QP 51, and remembers the result per quality.
+
+On macOS 11.3 and later Jam2 first requests a hardware-only VideoToolbox
+low-latency H.264 High profile session. If setup fails it tries the standard
+encoder with hardware acceleration enabled. Explicit software encoding uses
+High profile and allows up to four independent retries while rate control
+settles. If VideoToolbox rejects the 100 ms rate window, Jam2 tries one second
+at the same bitrate. Every picture still has to fit the 100 ms byte budget
+before it can enter the sender. Neither the network pacing nor the quality
+policy depends on the VideoToolbox window.
+
+Compatible NV12 camera frames bypass the RGB
 conversion. Resizing and other input formats use the conversion path. Decoders
 return NV12 frames to Qt MultimediaWidgets for display. On Windows the encoder
 writes directly into Media Foundation input memory. With Qt 6.8 or later the
 display frame owns the decoder readback, including its padded row layout. This
 avoids an extra CPU copy of each frame while leaving the GPU surface available
-to the decoder. Earlier Qt versions use a separate display buffer.
+to the decoder. On macOS the encoder reuses a Core Video pixel buffer pool
+for the current dimensions, pixel format and colour range. Qt 6.8 and later
+retain the decoder's NV12 surface and map both planes read-only on demand.
+Earlier Qt versions use a separate display buffer.
 
 An encoder and three lower-priority decoder workers run independently of display
 updates. Each remote stream stays on one decoder worker. Larger groups share
@@ -162,6 +175,14 @@ of gaps that ended on a keyframe. These measurements precede presentation and
 cover frames even when the GUI reads only the latest picture. `udp_multiplex` exposes video
 ingress depth, drops/capacity and the scoped Windows 1 ms timer-resolution request.
 
+While the local camera is enabled or a remote stream is active, the GUI log
+records the webcam snapshot as compact JSON under `Webcam stats` every two
+seconds. `encoded_picture_max_bytes` is the largest accepted encoded picture
+over the controller lifetime. On macOS `videotoolbox_low_latency` indicates
+the hardware-only mode, `videotoolbox_rate_window_ms` reports the configured
+codec window and `videotoolbox_input_pool_creations` counts pool creation
+over the encoder lifetime. These are false or zero before the first encode.
+
 Qt Multimedia owns capture and device notifications. Windows uses the native Qt
 Windows media plugin and Media Foundation H.264; macOS uses Qt capture and
 VideoToolbox H.264. Native CTests exercise codec changes, camera-off/restart,
@@ -186,8 +207,7 @@ A separate phase selectively drops fragments on two paths into one receiver
 to check that only the impaired 1080p source steps down. A separate 1080p
 NV12 test measures one encoder and three decoders in automatic and software modes, including
 process CPU seconds per wall second, excluding display and network costs.
-Physical camera unplug/replug and macOS validation
-still require their respective hardware/platform runs.
+Physical camera unplug/replug and cross-platform calls require real devices.
 
 ## Windows 1080p comparison
 
