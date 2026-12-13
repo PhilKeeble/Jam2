@@ -62,7 +62,22 @@ Json timing(double bpm, int meter, bool inherits)
 
 char drumState(int velocity) { return velocity<=40?'g':velocity>=101?'a':'x'; }
 
-std::pair<Json,Json> drumPatterns(const Analysis& analysis, const SectionChoice& section)
+struct SectionGrid {
+    std::vector<double> source;
+    std::vector<int> anchors;
+
+    double position(double time) const
+    {
+        if (time <= source.front()) return 0;
+        if (time >= source.back()) return static_cast<double>(source.size()-1);
+        const auto upper = std::upper_bound(source.begin(), source.end(), time);
+        const auto i = static_cast<std::size_t>(upper - source.begin() - 1);
+        return i + (time - source[i]) / (source[i+1] - source[i]);
+    }
+};
+
+std::pair<Json,Json> drumPatterns(const Analysis& analysis, const SectionChoice& section,
+    const SectionGrid& grid)
 {
     static const std::array<std::string,10> lanes{"Kick","Snare","Closed HH","Open HH",
         "Ride","Crash","High Tom","Mid Tom","Floor Tom","Cross-stick / Rim"};
@@ -71,10 +86,9 @@ std::pair<Json,Json> drumPatterns(const Analysis& analysis, const SectionChoice&
     for(auto& row:patterns) for(auto& lane:row) lane.assign(static_cast<std::size_t>(division),'.');
     struct Value { DrumHit hit; };
     std::map<std::tuple<int,int,int>,Value> assigned;
-    const double beatDuration=60.0/analysis.bpm;
     for(const auto& hit:analysis.drums) {
         if(hit.time<section.start||hit.time>=section.end) continue;
-        const int global=static_cast<int>(std::lround((hit.time-section.start)/beatDuration*division));
+        const int global=static_cast<int>(std::lround(grid.position(hit.time)*division));
         const int beat=global/division, step=((global%division)+division)%division;
         const auto lane=std::find(lanes.begin(),lanes.end(),hit.lane);
         if(beat<0||beat>=section.beats||lane==lanes.end()) continue;
@@ -89,11 +103,13 @@ std::pair<Json,Json> drumPatterns(const Analysis& analysis, const SectionChoice&
         for(const auto& lane:row) values.push(lane); item["lanes"]=values; result.push(item); }
     for(const auto& [key,value]:assigned) {
         const int beat=std::get<0>(key),step=std::get<2>(key);
-        const double quantized=section.start+(beat+step/static_cast<double>(division))*beatDuration;
+        const double quantized=std::lerp(grid.source[beat], grid.source[beat+1], step/static_cast<double>(division));
         Json item=Json::object();item["time"]=value.hit.time;item["lane"]=value.hit.lane;
         item["state"]=std::string(1,drumState(value.hit.velocity));item["velocity"]=value.hit.velocity;
         item["confidence"]=value.hit.confidence;item["energy_ratio"]=value.hit.energyRatio;
         item["provenance"]=value.hit.provenance;item["quantized_time"]=quantized;
+        item["beat_index"] = beat;
+        item["step_index"] = step;
         item["residual_ms"]=std::round((value.hit.time-quantized)*1000000.0)/1000.0;
         diagnostics.push(item);
     }
@@ -114,36 +130,65 @@ bool hasBeatAnchors(const Analysis& analysis, const SectionChoice& section)
         analysis.beats[section.firstBeat + section.beats] == section.end;
 }
 
-std::tuple<Json,Json,Json> musicalPatterns(const Analysis& analysis, const SectionChoice& section)
+SectionGrid sectionGrid(const Analysis& analysis, const SectionChoice& section, bool stretch)
+{
+    if (section.beats < 1 || section.beats > 512 || section.end <= section.start ||
+        !std::isfinite(section.start) || !std::isfinite(section.end) ||
+        !std::isfinite(analysis.bpm) || analysis.bpm <= 0 || analysis.beatsPerBar <= 0)
+        throw std::runtime_error("invalid export grid");
+    SectionGrid grid;
+    grid.anchors.push_back(0);
+    const double length = section.end - section.start;
+    const double pulse = stretch ? length / section.beats : 60. / analysis.bpm;
+    for (int i = 0; i <= section.beats; ++i)
+        grid.source.push_back(section.start + i * pulse);
+    if (stretch) grid.source.back() = section.end;
+    // Use the exact same piecewise map for samples, drums and notes. The
+    // audio renderer only warps at bar boundaries. Inside each bar timing
+    // stays proportional, preserving swing and anticipations.
+    if (stretch && hasBeatAnchors(analysis, section)) {
+        std::vector<int> bars;
+        bool needsWarp = false;
+        for (int i = analysis.beatsPerBar; i < section.beats; i += analysis.beatsPerBar) {
+            const double t = analysis.beats[section.firstBeat + i];
+            if (std::abs(t - grid.source[i]) * 60. / (analysis.bpm * pulse) > .045) needsWarp = true;
+            bars.push_back(i);
+        }
+        if (needsWarp) grid.anchors.insert(grid.anchors.end(), bars.begin(), bars.end());
+    }
+    grid.anchors.push_back(section.beats);
+    if (grid.anchors.size() > 2) {
+        for (std::size_t j = 1; j < grid.anchors.size(); ++j) {
+            const int first = grid.anchors[j-1], last = grid.anchors[j];
+            const double start = analysis.beats[section.firstBeat + first];
+            const double end = analysis.beats[section.firstBeat + last];
+            if (!(end > start)) throw std::runtime_error("unordered export anchors");
+            for (int i = first; i <= last; ++i)
+                grid.source[i] = std::lerp(start, end, double(i-first)/(last-first));
+        }
+    }
+    return grid;
+}
+
+std::tuple<Json,Json,Json> musicalPatterns(const Analysis& analysis, const SectionChoice& section,
+    const SectionGrid& grid)
 {
     constexpr int division=4;
     const int total=section.beats*division;
     std::vector<const TimedLabel*> chords(static_cast<std::size_t>(total),nullptr);
     std::vector<const NoteEvent*> bass(static_cast<std::size_t>(total),nullptr);
     std::set<int> chordOnsets,bassOnsets;
-    std::vector<double> sourceBeats;
-    const bool anchored = hasBeatAnchors(analysis, section);
-    for(int offset=0;offset<=section.beats;++offset) {
-        sourceBeats.push_back(anchored ? analysis.beats[section.firstBeat + offset] :
-            section.start + (section.end - section.start) * offset / section.beats);
-    }
-    sourceBeats.front()=section.start; sourceBeats.back()=section.end;
-    auto position=[&](double time) {
-        if(time<=sourceBeats.front()) return 0.0;
-        if(time>=sourceBeats.back()) return static_cast<double>(total);
-        const auto upper=std::upper_bound(sourceBeats.begin(),sourceBeats.end(),time);
-        const int beat=std::clamp(static_cast<int>(upper-sourceBeats.begin())-1,0,section.beats-1);
-        return (beat+(time-sourceBeats[beat])/std::max(1e-6,sourceBeats[beat+1]-sourceBeats[beat]))*division;
-    };
+    const auto& sourceBeats = grid.source;
+    const auto position = [&](double time) { return grid.position(time) * division; };
     for(const auto& chord:analysis.chords) {
-        if(chord.end<=section.start||chord.start>=section.end) continue;
+        if(chord.end<=section.start||chord.start>=std::min(section.end,sourceBeats.back())) continue;
         const int first=std::clamp(static_cast<int>(std::lround(position(std::max(chord.start,section.start)))),0,total-1);
         const int last=std::clamp(static_cast<int>(std::lround(position(std::min(chord.end,section.end)))),first+1,total);
         for(int cell=first;cell<last;++cell) if(!chords[cell]||chord.confidence>chords[cell]->confidence) chords[cell]=&chord;
         chordOnsets.insert(first);
     }
     for(const auto& note:analysis.bass) {
-        if(note.end<=section.start||note.start>=section.end) continue;
+        if(note.end<=section.start||note.start>=std::min(section.end,sourceBeats.back())) continue;
         const int first=std::clamp(static_cast<int>(std::lround(position(std::max(note.start,section.start)))),0,total-1);
         const int last=std::clamp(static_cast<int>(std::lround(position(std::min(note.end,section.end)))),first+1,total);
         for(int cell=first;cell<last;++cell) if(!bass[cell]||note.midi<bass[cell]->midi) bass[cell]=&note;
@@ -151,7 +196,7 @@ std::tuple<Json,Json,Json> musicalPatterns(const Analysis& analysis, const Secti
     }
     Json patterns=Json::array(),legacy=Json::array(),diagnostics=Json::array(); std::string previousChord="-"; int previousBass=-1;
     for(const auto& chord:analysis.chords) {
-        if(chord.end<=section.start||chord.start>=section.end)continue;
+        if(chord.end<=section.start||chord.start>=std::min(section.end,sourceBeats.back()))continue;
         const int first=std::clamp(static_cast<int>(std::lround(position(std::max(chord.start,section.start)))),0,total-1);
         const int beat=first/division,step=first%division;
         const double fraction=step/static_cast<double>(division);
@@ -161,7 +206,7 @@ std::tuple<Json,Json,Json> musicalPatterns(const Analysis& analysis, const Secti
         item["raw"]=chord.label;item["jam2"]=normalized;item["approximated"]=normalized!=chord.label;diagnostics.push(item);
     }
     for(const auto& note:analysis.bass) {
-        if(note.end<=section.start||note.start>=section.end)continue;
+        if(note.end<=section.start||note.start>=std::min(section.end,sourceBeats.back()))continue;
         const int first=std::clamp(static_cast<int>(std::lround(position(std::max(note.start,section.start)))),0,total-1);
         const int beat=first/division,step=first%division;
         const double fraction=step/static_cast<double>(division);
@@ -229,51 +274,22 @@ Json emptySection(int index)
     item["beat_patterns"]=drums; item["musical_patterns"]=music; item["drum_kit"]="acoustic"; item["generated_kind"]=""; return item;
 }
 
-AudioBuffer renderSection(const AudioBuffer& source,const Analysis& analysis,
-    const SectionChoice& section,bool stretch)
+AudioBuffer renderSection(const AudioBuffer& cropped, const Analysis& analysis,
+    const SectionChoice& section, const SectionGrid& grid, bool stretch)
 {
-    const auto target=static_cast<std::size_t>(std::lround(section.beats*60.0*source.sampleRate/analysis.bpm));
-    auto cropped=cropAudio(source,section.start,section.end);
-    if(!stretch)return cropped;
-    // A full-sample fallback can have more project beats than detected
-    // anchors. Use the two actual endpoints, as for the note grid above.
-    if (!hasBeatAnchors(analysis, section)) return stretchAudio(cropped, target);
-
-    const double idealBeat=60.0/analysis.bpm;
-    const double sourceDuration=section.end-section.start;
-    const double globalFactor=section.beats*idealBeat/sourceDuration;
-    double maximumResidualMs=0.0;
-    for(int offset=0;offset<=section.beats;++offset) {
-        const int beatIndex=section.firstBeat+offset;
-        const double mapped=(analysis.beats[static_cast<std::size_t>(beatIndex)]-
-            section.start)*globalFactor;
-        maximumResidualMs=std::max(maximumResidualMs,
-            std::abs(mapped-offset*idealBeat)*1000.0);
+    if (!stretch) return cropped;
+    const auto target = static_cast<std::size_t>(
+        std::lround(section.beats * 60.0 * cropped.sampleRate / analysis.bpm));
+    if (grid.anchors.size() == 2) return stretchAudio(cropped, target);
+    std::vector<std::size_t> input, output;
+    for (const int offset : grid.anchors) {
+        const auto frame = std::round((grid.source[offset] - section.start) * cropped.sampleRate);
+        input.push_back(std::min(cropped.frames(), static_cast<std::size_t>(std::max(0., frame))));
+        output.push_back(static_cast<std::size_t>(std::round(
+            static_cast<double>(target) * offset / section.beats)));
     }
-    constexpr double anchorThresholdMs=45.0;
-    if(maximumResidualMs<=anchorThresholdMs)return stretchAudio(cropped,target);
-
-    // Match the Python worker's proven local-warp path: use every tracked bar
-    // boundary only when endpoint stretching would exceed the residual limit.
-    std::vector<int> beatOffsets{0};
-    for(int offset=analysis.beatsPerBar;offset<section.beats;offset+=analysis.beatsPerBar)
-        beatOffsets.push_back(offset);
-    beatOffsets.push_back(section.beats);
-    if(beatOffsets.size()==2)return stretchAudio(cropped,target);
-
-    std::vector<std::size_t> inputBoundaries,outputBoundaries;
-    inputBoundaries.reserve(beatOffsets.size());outputBoundaries.reserve(beatOffsets.size());
-    for(const int offset:beatOffsets) {
-        const int beatIndex=section.firstBeat+offset;
-        inputBoundaries.push_back(std::min(cropped.frames(),static_cast<std::size_t>(
-            std::max(0.0,std::round((analysis.beats[static_cast<std::size_t>(beatIndex)]-
-                section.start)*source.sampleRate)))));
-        outputBoundaries.push_back(static_cast<std::size_t>(
-            std::lround(target*offset/static_cast<double>(section.beats))));
-    }
-    inputBoundaries.front()=0;inputBoundaries.back()=cropped.frames();
-    outputBoundaries.front()=0;outputBoundaries.back()=target;
-    return stretchAudioAnchored(cropped,inputBoundaries,outputBoundaries);
+    input.back() = cropped.frames();
+    return stretchAudioAnchored(cropped, input, output);
 }
 
 } // namespace
@@ -334,8 +350,10 @@ JamJarExport exportJamJar(const std::filesystem::path& stagingRoot,
         const std::string label(1,static_cast<char>('A'+bank)); Json bankJson=Json::object();bankJson["id"]=label;Json lanes=Json::array();
         if(bank>=static_cast<int>(choices.size())) sections.push(emptySection(bank));
         else {
-            const auto& choice=choices[bank]; auto [music,legacy,musicDiagnostics]=musicalPatterns(analysis,choice);
-            auto [drums,drumDiagnostics]=drumPatterns(analysis,choice);
+            const auto& choice = choices[bank];
+            const auto grid = sectionGrid(analysis, choice, timeStretch);
+            auto [music, legacy, musicDiagnostics] = musicalPatterns(analysis, choice, grid);
+            auto [drums, drumDiagnostics] = drumPatterns(analysis, choice, grid);
             Json section=Json::object(); section["id"]=stableId(sourceHash+"|section|"+choice.role+"|"+std::to_string(choice.start));
             section["label"]=label;section["name"]=choice.sourceLabel;section["beats"]=choice.beats;section["chords"]=legacy;
             section["targets"]=strings(choice.beats);section["beat_notes"]=strings(choice.beats);section["lyrics"]=strings(choice.beats);
@@ -346,11 +364,14 @@ JamJarExport exportJamJar(const std::filesystem::path& stagingRoot,
                 const std::string stable=sha256(sourceHash+"|"+std::to_string(choice.start)+"|"+std::to_string(choice.end)+"|"+stem).substr(0,12);
                 const std::string filename="jamtaster-"+std::string(1,static_cast<char>('a'+bank))+"-"+choice.role+"-"+stem+"-"+stable+".wav";
                 exportedAssets.insert(filename);
-                const auto destination=imported/filename;const auto stemAudio=readWav(found->second);const auto cropped=cropAudio(stemAudio,choice.start,choice.end);auto rendered=renderSection(stemAudio,analysis,choice,timeStretch);writeWavPcm16(destination,rendered);
+                const auto destination = imported / filename;
+                const auto cropped = cropAudio(readWav(found->second), choice.start, choice.end);
+                auto rendered = renderSection(cropped, analysis, choice, grid, timeStretch);
+                writeWavPcm16(destination, rendered);
                 const std::string hash=sha256File(destination);const std::string relative="imported/"+filename;lanes.push(lane(relative,hash,label+" "+choice.sourceLabel+" - "+names.at(stem),rendered.sampleRate,rendered.frames(),stableId(sourceHash+"|"+label+"|"+stem+"|"+stable)));
                 if(representativeRate==0){representativeInputFrames=cropped.frames();representativeOutputFrames=rendered.frames();representativeRate=rendered.sampleRate;}
                 Json stretch=Json::object();stretch["algorithm"]="signalsmith-adaptive";stretch["enabled"]=timeStretch;
-                stretch["applied"]=timeStretch&&cropped.frames()!=rendered.frames();stretch["sample_rate"]=rendered.sampleRate;
+                stretch["applied"]=timeStretch&&(cropped.frames()!=rendered.frames() || grid.anchors.size()>2);stretch["sample_rate"]=rendered.sampleRate;
                 stretch["input_frames"]=cropped.frames();stretch["target_frames"]=rendered.frames();stretch["processor_frames"]=rendered.frames();stretch["output_frames"]=rendered.frames();
                 stretch["time_factor"]=rendered.frames()>0?static_cast<double>(cropped.frames())/rendered.frames():1.0;
                 stretch["source_seconds"]=cropped.frames()/static_cast<double>(rendered.sampleRate);stretch["target_seconds"]=rendered.frames()/static_cast<double>(rendered.sampleRate);stretch["segments"]=Json::array();
@@ -362,6 +383,7 @@ JamJarExport exportJamJar(const std::filesystem::path& stagingRoot,
             const double outputSeconds=representativeRate>0?representativeOutputFrames/static_cast<double>(representativeRate):0.0;
             Json bankQuantization=Json::object();bankQuantization["role"]=choice.role;bankQuantization["drum_hits"]=drumDiagnostics;bankQuantization["chords"]=musicDiagnostics;
             bankQuantization["complete_beat_anchors"] = hasBeatAnchors(analysis, choice);
+            bankQuantization["warp_anchor_count"] = timeStretch ? grid.anchors.size() : 0;
             bankQuantization["fixed_grid_seconds"]=fixedSeconds;bankQuantization["source_audio_seconds"]=sourceSeconds;bankQuantization["output_audio_seconds"]=outputSeconds;
             bankQuantization["source_drift_ms"]=std::round((sourceSeconds-fixedSeconds)*1000000.0)/1000.0;bankQuantization["drift_ms"]=std::round((outputSeconds-fixedSeconds)*1000000.0)/1000.0;
             bankQuantization["time_stretch_enabled"]=timeStretch;bankQuantization["time_factor"]=representativeOutputFrames>0?static_cast<double>(representativeInputFrames)/representativeOutputFrames:1.0;

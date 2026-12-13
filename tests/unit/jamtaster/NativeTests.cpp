@@ -551,6 +551,7 @@ void testNativeAnalysisAndJamJarExport()
     Analysis warped = analysis;
     warped.beats = {0.0, 0.45, 0.9, 1.35, 1.7, 2.3, 2.7, 3.1, 3.6};
     warped.downbeats = {0.0, 1.7, 3.6};
+    warped.drums = {{1.7, "Kick", 110, 0.9, 1., "detected"}};
     warped.structures = {{0.0, 3.6, "Warped", 0.95}};
     warped.chords = {{0.0, 1.7, "C", 0.9}, {1.7, 3.6, "Am", 0.9}};
     warped.bass = {{0.0, 1.7, 48, 100, 0.9}, {1.7, 3.6, 45, 90, 0.8}};
@@ -572,6 +573,29 @@ void testNativeAnalysisAndJamJarExport()
                 std::string::npos,
         "nonuniform eight-beat export anchors all four stems and reports stretching");
 
+    const auto& bank = stretched.quantization.get("A");
+    const auto hits = bank.get("drum_hits").dump(-1);
+    const auto notes = bank.get("chords").dump(-1);
+    const std::string atBar = "\"quantized_time\":1.7";
+    require(bank.get("warp_anchor_count").integerValue() == 3 &&
+            hits.find("\"beat_index\":4") != std::string::npos &&
+            hits.find("\"step_index\":0") != std::string::npos &&
+            hits.find(atBar) != std::string::npos &&
+            notes.find(atBar) != notes.rfind(atBar),
+        "kick, chord and bass share the audio warp at bar two");
+    const auto unwarped = exportJamJar(
+        root, "Original", "original", stems, warped, {warpedChoice}, false, false);
+    const auto& original = unwarped.quantization.get("A");
+    require(original.get("warp_anchor_count").integerValue(-1) == 0 &&
+            original.get("drum_hits").dump(-1).find("\"quantized_time\":1.75") != std::string::npos &&
+            original.get("chords").dump(-1).find("\"quantized_time\":1.75") != std::string::npos &&
+            original.get("output_audio_seconds").numberValue() == 3.6,
+        "without stretching audio and events stay on the original timeline");
+    warped.beats[4] = 3.7;
+    requireThrows([&] {
+        (void)exportJamJar(root, "Reversed", "invalid", stems, warped, {warpedChoice}, false, true);
+    }, "invalid bar positions fail before rendering");
+    warped.beats[4] = 1.7;
     warped.beats.erase(warped.beats.begin() + 1);
     warped.downbeats = {0};
     const auto fallback = chooseSections(warped, 3.6);

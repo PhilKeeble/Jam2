@@ -295,3 +295,19 @@ averaged before the original HMM with the extended dictionary.
   hits cannot corroborate each other. Grouped drum F1 rose from 81.89%
   to 86.29%. Matches increased from 685 to 686 despite 83 fewer predicted
   hits. Matched tom count held on each clip. Foot hi-hats remain weak.
+
+### Export alignment
+
+* The old quantizers used elapsed seconds for drums and individual beat
+  detections for notes. Audio could instead follow piecewise bar stretches.
+  Use one source-time map for all three, with simple linear timing inside
+  bars. A 45 ms deviation at a bar line triggers local stretching. Unstretched
+  material uses the actual project pulse. Report anchor count, drum beat,
+  step, original time and residual. Analysis format v6 invalidates old results.
+* Release native tests placed a simultaneous kick, chord and bass at bar
+  two on a warped recording, with four stems of exactly 32,000 frames.
+  Tested unstretched timing, invalid bar order and missing anchors too.
+  The exactly-four-peer jam sync integration passed. The existing bank
+  switch path can stop track transport and reset the absolute beat if
+  bank timing changes. Keep inferred local changes in source analysis.
+  No edits to epochs, grid scheduling, bank switches or the wire protocol.
