@@ -338,6 +338,7 @@ private:
   bool manual_seek_valid_ = false;
   std::uint64_t manual_seek_source_ = 0, manual_seek_engine_ = 0;
   std::uint64_t prepared_actual_start_frame_ = 0;
+  PreparedAttachPlan recording_attach_{};
   std::uint64_t pending_prepared_attach_target_frame_ = 0;
   bool prepared_playing_ = false;
   int prepared_sample_rate_ = 48000;

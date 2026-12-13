@@ -684,6 +684,25 @@ void testSharedLoopRecordingTransport()
         "the local playback seek and published recording transport must both start at bar 5");
     require(workflow.recordingPlan().firstFrame == 0,
         "scheduling another peer's recording must not rewrite the listener's take plan");
+    PlaybackGrid::Position before{};
+    before.rawCurrentFrame = 12000;
+    const auto loading = workflow.preparedAttachPlan(before, 1152000);
+    require(loading.alignToTransport && loading.targetFrame == 20000 && loading.sourceFrame == 576000,
+        "a listener receiving a mix during count-in attaches at the shared recording cursor");
+    auto pending = fake.snapshot;
+    pending.transport_revision = 1;
+    pending.transport_pending = true;
+    pending.transport_action = jam2::EngineTransportAction::RecordStart;
+    pending.transport_source_frame = 576000;
+    pending.transport_target_frame = 20000;
+    workflow.consumeSnapshot(pending, {});
+    require(workflow.preparedAttachPlan(before, 1152000).sourceFrame == 576000,
+        "the pending engine snapshot retains the shared recording cursor");
+    pending.transport_revision = 2;
+    pending.transport_pending = false;
+    workflow.consumeSnapshot(pending, {});
+    require(!workflow.preparedAttachPlan(before, 1152000).alignToTransport,
+        "cancelling before the downbeat removes the pending attachment");
     auto snapshot = fake.snapshot;
     snapshot.transport_revision = snapshot.transport_commit_count = 1;
     snapshot.transport_action = jam2::EngineTransportAction::RecordStart;
@@ -718,7 +737,8 @@ void testSharedLoopRecordingTransport()
         auto failed = unavailable.workflow();
         unavailable.rejectAt = rejected;
         require(!failed.scheduleRecordingTransport(10000, 20000, 20000, 576000) &&
-                unavailable.commands.size() == static_cast<std::size_t>(rejected + 1),
+                unavailable.commands.size() == static_cast<std::size_t>(rejected + 1) &&
+                !failed.preparedAttachPlan(before, 1152000).alignToTransport,
             "recording transport submission failures stop at the rejected command");
     }
 }
@@ -758,6 +778,9 @@ void testLoopPunchCountdownSnapshots()
             "snapshot must retain the true loop capture target without rescheduling audio");
         auto position = runningPosition();
         position.rawCurrentFrame = countdownStart - 1;
+        const auto during = workflow.preparedAttachPlan(position,336000);
+        require(during.alignToTransport && during.targetFrame == target && during.sourceFrame == 240000,
+            "a late prepared mix cannot reset the recording peer to zero");
         require(workflow.countdown(position).phase == TrackRecordingWorkflow::CountdownPhase::WaitingForBeat,
             "punch count-in must wait before its scheduled boundary");
         for (int beat = 0; beat < 4; ++beat) {

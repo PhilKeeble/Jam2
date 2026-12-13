@@ -634,6 +634,7 @@ bool TrackRecordingWorkflow::scheduleGlobalTransportStart(
     if (!submit(transport)) {
         return false;
     }
+    recording_attach_ = {};
     global_transport_requested_playing_ = true;
     pending_global_transport_countdown_start_frame_ = countdownStartFrame;
     pending_global_transport_start_frame_ = targetFrame;
@@ -672,6 +673,7 @@ bool TrackRecordingWorkflow::stopPrepared(
     if (!submit(transport)) {
         return false;
     }
+    recording_attach_ = {};
     global_transport_requested_playing_ = false;
     pending_global_transport_countdown_start_frame_ = 0;
     pending_global_transport_start_frame_ = 0;
@@ -793,9 +795,14 @@ TrackRecordingWorkflow::preparedAttachPlan(
     double preparedSpeed,
     PlaybackLoop loop) const noexcept
 {
-    if (!global_transport_requested_playing_ || preparedFrames <= 0) {
-        return {};
-    }
+    if (preparedFrames <= 0) return {};
+    // A mix can finish rendering between scheduling RecordStart and its
+    // first engine snapshot. An immediate stopped swap after the queued
+    // seek/play would leave the source stopped at zero on the downbeat.
+    if (recording_attach_.alignToTransport && !global_transport_playing_ &&
+        enginePosition.rawCurrentFrame <= recording_attach_.targetFrame)
+        return recording_attach_;
+    if (!global_transport_requested_playing_) return {};
 
     const std::uint64_t songStart = globalTransportTimelineStartFrame();
     std::uint64_t targetFrame = global_transport_playing_
@@ -872,6 +879,9 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (snapshot.transport_revision > observed_transport_revision_) {
         observed_transport_revision_ = snapshot.transport_revision;
+        recording_attach_ = {};
+        if (snapshot.transport_pending && snapshot.transport_action == jam2::EngineTransportAction::RecordStart)
+            recording_attach_ = {true, snapshot.transport_target_frame, snapshot.transport_source_frame};
         const bool sourceStart = snapshot.transport_action == jam2::EngineTransportAction::TrackRestart ||
             snapshot.transport_action == jam2::EngineTransportAction::RecordStart;
         if (sourceStart && snapshot.transport_source_frame > 0) {
@@ -899,6 +909,7 @@ void TrackRecordingWorkflow::consumeSnapshot(
     }
     if (snapshot.transport_commit_count > observed_transport_commit_count_) {
         observed_transport_commit_count_ = snapshot.transport_commit_count;
+        recording_attach_ = {};
         if (snapshot.transport_action == jam2::EngineTransportAction::TrackRestart ||
             snapshot.transport_action == jam2::EngineTransportAction::TrackPlay ||
             snapshot.transport_action == jam2::EngineTransportAction::RecordStart) {
@@ -1110,6 +1121,7 @@ bool TrackRecordingWorkflow::startTrackTakeAtSchedule(
                 QStringLiteral("engine command queue unavailable while publishing the recording schedule");
             return false;
         }
+        recording_attach_ = {true, target, transport.transport_source_frame};
     }
     recording_countdown_start_frame_ = countdownStart;
     recording_start_frame_ = target + (recording_plan_.looping() ? 0 : punch_start_frame_);
@@ -1333,7 +1345,9 @@ bool TrackRecordingWorkflow::scheduleRecordingTransport(
     transport.transport_target_frame = targetFrame;
     transport.transport_musical_frame = targetMusicalFrame;
     transport.transport_countdown_start_frame = countdownStartFrame;
-    return submit(transport);
+    if (!submit(transport)) return false;
+    recording_attach_ = {true, targetFrame, sourceFrame};
+    return true;
 }
 
 bool TrackRecordingWorkflow::stopInputTake(std::uint64_t targetFrame) noexcept
@@ -1408,6 +1422,7 @@ void TrackRecordingWorkflow::waitForCountIn(
 
 void TrackRecordingWorkflow::clearRecordingSchedule() noexcept
 {
+    recording_attach_ = {};
     recording_countdown_start_frame_ = 0;
     recording_start_frame_ = 0;
     pending_count_in_bars_ = 0;
@@ -1620,6 +1635,7 @@ void TrackRecordingWorkflow::clearSessionSchedule() noexcept
 
 void TrackRecordingWorkflow::clearGlobalTransport() noexcept
 {
+    recording_attach_ = {};
     global_transport_requested_playing_ = false;
     global_transport_playing_ = false;
     global_transport_start_frame_ = 0;

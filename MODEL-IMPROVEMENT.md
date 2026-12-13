@@ -1300,3 +1300,17 @@ threads and quick runs use application defaults.
   A corrected beat count brought the piece down to exactly 32 bars,
   preventing both large musical changes from being considered. Added
   positive and negative native cases for this length and reran the mixes.
+
+### Count-in race
+
+A second four-peer run found an intermittent failure on bars 5 to 9 of
+the empty-loop recording test. The recorder reported a 4422 ms marker
+with prepared source frame 0, outside the expected [192000,384000) range.
+Its log showed a stopped load after the host scheduled RecordStart.
+The workflow could queue an immediate stopped swap behind a future seek
+and play. Retain the scheduled frame and recording cursor from submission
+through the first engine snapshot. Clear the pending attachment on
+cancellation, stop or commit. The deterministic workflow test covers the
+listening and recording peers, including rejection before submission
+completes. The four-peer empty-loop start test then passed three consecutive
+runs with its original bounds and timeouts.
