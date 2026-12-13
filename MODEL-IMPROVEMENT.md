@@ -463,3 +463,48 @@ averaged before the original HMM with the extended dictionary.
 * Playing God uses the first 104 bars at 137 BPM from +0.065 s. Reverie
   uses the first 120 bars at 150 from +0.1155 s. Exclude unverified tails,
   including a roughly 0.8 s late disagreement on Reverie.
+
+### Final development reruns
+
+The analysis candidate is `5ab9ffb`, worker SHA-256 prefix `f60c66c7d`.
+The following DirectML results reuse the original separated stems. F1
+pools events with one-to-one matching at 70 ms for beats and 200 ms for
+chord changes. Harmony percentages weight annotated seconds only. Strict
+agreement requires both root and quality. It ignores inversion, scored
+separately. Nine of the twelve base cases have chord references.
+
+| Run | Beat F1 | Downbeat F1 | Root | Strict | Change F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| dev-02 | 90.57% | 89.83% | 75.43% | 58.29% | 56.67% |
+| dev-final | 99.17% | 97.89% | 78.94% | 67.23% | 68.10% |
+| short-base | 88.65% | 82.00% | 86.19% | 49.76% | 78.26% |
+| short-final | 93.54% | 86.54% | 88.62% | 50.43% | 78.43% |
+
+* Final inversion agreement was 17.37% on the nine and zero on the six.
+  The six generated tempo errors were at most 0.031 BPM. The 68 BPM
+  excerpt still scored only 52.6% downbeat F1. Half-time on Genesis
+  remains unresolved. Limelight scored 95.5/1.2% with its uncertain phase.
+* Both pop–funk–pop cuts matched, with 11.17 ms mean absolute error.
+  Both pop–waltz–pop cuts and both local pulse changes matched with 8.53 ms
+  error. No musical cuts on repeated pop. All twelve eight-bar clips across
+  development and validation stayed whole. Blessed Be reached 99.05/99.52%
+  for beats/downbeats with four of five cuts matching seven score markers
+  within 500 ms, compared with one of ten originally.
+* Blues for Alice and Come Together had 15.34% and 50.07% strict chord
+  agreement after context. Two of five and four of five cuts respectively
+  matched six and eight markers. Clear pulse tracking does not guarantee a
+  reliable chord chart.
+
+### Validation and export correction
+
+* The first `study-holdout-01` pass failed export on Giant Steps. Its 1,384
+  project beats across eleven banks exceeded 4 MiB with indentation. Only
+  the serializer changed after opening validation. Retry compact JSON
+  before enforcing the same limit, reserving the newline. No notes,
+  patterns or arrangement steps removed. The rerun with the same stems
+  wrote 1,881,959 bytes. Worker SHA-256 prefix `2c6f237f6`.
+* The Release test uses 1,344 beats over three passages, verifies both sets
+  of step counts, re-encodes to confirm the indented file would exceed the
+  cap and checks rejection of an oversized compact document. All ten
+  targeted Release CTests passed again, including exactly four peers for
+  jam sync and sharing. The corpus CTest separately validates measurements.

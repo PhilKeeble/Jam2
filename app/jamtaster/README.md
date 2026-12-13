@@ -59,7 +59,10 @@ are `detect_bpm`, `detect_chords`, `split_stems`, `analyze_all` and `convert_son
 
 Find Chords uses ChordMini on the original WAV. It caches timestamped
 predictions and margins separately in `quick-chords.json` under the source
-hash. The preview leaves the tempo, grid and converted song untouched.
+hash. The preview skips stem separation and leaves the tempo, grid and
+converted song untouched. For recordings up to 30 seconds it defaults to
+CPU inference to avoid GPU startup overhead. Explicit options take priority.
+The JSON keeps the model label alongside the suggested voicing.
 
 The internal command is:
 
@@ -76,6 +79,7 @@ Results are keyed by the source WAV's SHA-256 and live with the owning song:
 ```text
 <song>/analysis/index.json
 <song>/analysis/sources/<sha256>/tempo.json
+<song>/analysis/sources/<sha256>/quick-chords.json
 <song>/analysis/sources/<sha256>/stems/
 <song>/analysis/sources/<sha256>/analysis.json
 <song>/analysis/sources/<sha256>/converted/<song>/
@@ -98,6 +102,17 @@ under the JamJar's normal `imported/` directory.
 Section inference does not assume that the input is a complete song and does
 not use a separate song-form model. Sections use neutral names such as
 `Section A` and are grouped from sustained tonal, groove and energy changes.
+Clips up to 32 detected bars stay together. Musical cuts are at least eight
+bars and twelve seconds apart. A physical bank can hold at most 512 beats.
+
+The tempo tooltip distinguishes the project grid from sustained changes in
+the source recording. Pulse grouping alone cannot establish the written note
+value. Conversions keep a single project tempo and meter. Each bank uses a
+common timing map for notes, drums and audio. Check `complete_beat_anchors`
+and `warp_anchor_count` in `analysis.json` when assessing variable tempo.
+Incomplete beat coverage falls back to the interval endpoints for stretching.
+For large JamJars the exporter removes JSON indentation if needed to fit the
+existing 4 MiB limit. It never drops steps to meet the byte limit.
 
 ## Source layout
 

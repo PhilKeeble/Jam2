@@ -411,8 +411,15 @@ JamJarExport exportJamJar(const std::filesystem::path& stagingRoot,
     Json looper=Json::object();looper["active_bank"]=0;looper["grid_lock"]=true;looper["banks"]=banks;looper["arrangement"]=arrangement;
     Json jamjar=Json::object();jamjar["beat_lane_schema"]=3;jamjar["title"]=displayName;jamjar["guitar_strings"]=6;jamjar["guitar_drop_tuning"]=false;
     jamjar["sections"]=sections;jamjar["looper"]=looper;jamjar["track"]=track(analysis.bpm,analysis.beatsPerBar);
-    const auto path=songRoot/(slug+".jamjar");const std::string encoded=jamjar.dump(2);constexpr std::size_t maximumJamJarBytes=4U*1024U*1024U;
-    if(encoded.size()+1>maximumJamJarBytes)throw std::runtime_error("generated JamJar exceeds Jam2's 4 MiB limit");writeText(path,encoded);
+    const auto path = songRoot / (slug + ".jamjar");
+    constexpr std::size_t maximumJamJarBytes = 4U * 1024U * 1024U;
+    // Dense arrangements can exceed the document limit from indentation
+    // alone. Keep every step and reserve one byte for writeText's newline.
+    auto encoded = jamjar.dump(2);
+    if (encoded.size() >= maximumJamJarBytes) encoded = jamjar.dump(-1);
+    if (encoded.size() >= maximumJamJarBytes)
+        throw std::runtime_error("generated JamJar exceeds Jam2's 4 MiB limit");
+    writeText(path, encoded);
 
     // A forced re-analysis can change section boundaries and therefore asset
     // names. Remove only obsolete JamTaster-owned WAVs after the replacement

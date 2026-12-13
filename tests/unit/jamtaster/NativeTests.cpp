@@ -684,6 +684,39 @@ void testNativeAnalysisAndJamJarExport()
             jamjar.get("track").get("metronome_bpm").integerValue() == 120,
         "exported JamJar parses with current schema, sections, looper, and timing");
 
+    // Three 112-bar passages at 240 BPM exceed the document limit with
+    // indentation. Verify the physical file retains every musical step.
+    auto fast = analysis;
+    fast.bpm = 240;
+    fast.beats.clear();
+    fast.downbeats.clear();
+    const auto longStem = root / "stems" / "long.wav";
+    writeWavPcm16(longStem, sine(8000, 1, 336.0));
+    auto longStems = stems;
+    for (auto& entry : longStems) entry.second = longStem;
+    const auto large = exportJamJar(root, "Long Song", "long", longStems, fast,
+        {{"first", "First", 0, 112, 0, 448}, {"middle", "Middle", 112, 224, 448, 448},
+         {"last", "Last", 224, 336, 896, 448}}, false, false);
+    constexpr std::size_t limit = 4U * 1024U * 1024U;
+    std::ifstream largeFile(large.path, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(largeFile), std::istreambuf_iterator<char>()};
+    largeFile.close();
+    const auto largeSong = Json::parse(bytes);
+    require(bytes.size() == large.jamjarBytes && bytes.size() <= limit && largeSong.dump(2).size() > limit &&
+            largeSong.get("looper").get("arrangement").get("steps").items().size() == 3,
+        "large exports fit without truncating the arrangement");
+    for (int bank = 0; bank < 3; ++bank) {
+        const auto& section = largeSong.get("sections").items().at(bank);
+        require(section.get("musical_patterns").items().size() == 448 &&
+                section.get("beat_patterns").items().size() == 448,
+            "compact exports retain every drum and music pattern");
+    }
+    auto oversized = choice;
+    oversized.sourceLabel.assign(limit, 'X');
+    requireThrows([&] {
+        (void)exportJamJar(root, "Oversized", "oversized", stems, analysis, {oversized}, false, false);
+    }, "the compact document must still fit the application limit");
+
     Analysis warped = analysis;
     warped.beats = {0.0, 0.45, 0.9, 1.35, 1.7, 2.3, 2.7, 3.1, 3.6};
     warped.downbeats = {0.0, 1.7, 3.6};
