@@ -1,6 +1,7 @@
 #include "ConcurrentLooperMerge.hpp"
 #include "ContentLimits.hpp"
 #include "LooperProject.hpp"
+#include "meter_map.hpp"
 
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -623,6 +624,64 @@ int main(int argc, char* argv[])
             "a placed WAV extending into another bar expands the section");
         expect(tempoProject.sectionPlaybackFrames(-1, 32, 48000) == 0 &&
             tempoProject.sectionPlaybackFrames(0, 32, 0) == 0, "invalid section clock inputs fail closed");
+    }
+    {
+        using namespace jam2::metronome;
+        LooperProject project;
+        auto base = project.resolvedTiming(0);
+        base.bpm = 120;
+        const MeterChange changes[]{{2, 210, 7, 8, 1, 21}, {4, 90, 6, 8, 3, 9}, {5, 137, 4, 4}};
+        expect(project.setTimingMap(0, base, changes), "install three bar changes in a single section");
+        const auto map = project.banks()[0].meterMap;
+        if (!map) return 1;
+        expect(map->beatAtBar(2) == 8 && map->beatAtBar(4) == 22 && map->beatAtBar(5) == 28 &&
+            map->atBeat(21).pattern.accent_mask_low == 21 && map->barAtBeat(27) == 4,
+            "grouped 7/8, compound 6/8 and return to 4/4");
+        for (int rate : {44100, 48000, 96000}) {
+            expect(map->frameAtBeat(22, rate) == 8 * rate &&
+                map->frameAtBeat(28, rate) == std::llround((8 + 4.0 / 3) * rate) &&
+                project.sectionPlaybackFrames(0, 32, rate) == std::llround((8 + 4.0 / 3 + 240.0 / 137) * rate),
+                "one absolute rounding at mapped endpoints");
+            for (int i = 1; i <= 512; ++i) {
+                const auto frame = map->frameAtBeat(i, rate);
+                expect(map->beatAtFrame(frame, rate) == i && map->beatAtFrame(frame - 1, rate) == i - 1,
+                    "frame to beat inverse on both sides of every event");
+            }
+        }
+        LooperProject restored;
+        const auto saved = project.toJson(true);
+        expect(restored.loadJson(saved) && restored.toJson(true) == saved &&
+            restored.sectionPlaybackFrames(0, 28, 48000) == 448000, "timing survives shared project round trip");
+        QJsonObject invalid = saved;
+        auto banks = saved["banks"].toArray();
+        auto a = banks.first().toObject();
+        auto timing = a["timing"].toObject();
+        auto entries = timing["meter_changes"].toArray();
+        entries.append(entries.first());
+        timing["meter_changes"] = entries;
+        a["timing"] = timing;
+        banks[0] = a;
+        invalid["banks"] = banks;
+        expect(!restored.loadJson(invalid) && restored.toJson(true) == saved, "reject unsorted imports atomically");
+        for (MeterChange bad : {MeterChange{0}, MeterChange{128}, MeterChange{1, 401},
+                MeterChange{1, 90, 7, 8, 3}, MeterChange{1, 90, 5, 4, 1, 32}}) {
+            expect(!project.setTimingMap(0, base, {&bad, 1}) && project.banks()[0].meterMap == map,
+                "invalid edit leaves the published plan unchanged");
+        }
+        expect(!project.setTimingMap(1, project.resolvedTiming(1), changes),
+            "inherited timing cannot override a later bar");
+        LooperLane audio;
+        audio.sourceFrames = 448001;
+        audio.sampleRate = 48000;
+        project.banks()[0].lanes.append(audio);
+        expect(project.sectionPlaybackBeats(0, 8, 48000) == 28, "mapped endpoint padding");
+        project.banks()[0].lanes.back().sourceFrames++;
+        expect(project.sectionPlaybackBeats(0, 8, 48000) == 32, "extend to the next mapped bar");
+        base.bpm = 60;
+        expect(project.setTiming(0, base) && project.banks()[0].meterMap->frameAtBeat(22, 48000) == 576000 &&
+            map->frameAtBeat(22, 48000) == 384000, "base edits retain changes and release no live snapshot");
+        expect(project.setTimingMap(0, base, {}) && !project.banks()[0].meterMap,
+            "clearing changes restores simple timing");
     }
     if (failures != 0) {
         std::cerr << failures << " LooperProject checks failed\n";

@@ -1,4 +1,5 @@
 #include "LooperProject.hpp"
+#include "meter_map.hpp"
 #include "ContentLimits.hpp"
 #include "SectionTimeline.hpp"
 #include "metronome.hpp"
@@ -142,7 +143,7 @@ std::uint64_t jsonMask(const QJsonObject& object, const char* key, std::uint64_t
     return ok ? static_cast<std::uint64_t>(parsed) : fallback;
 }
 
-LooperBankTiming sanitizedTiming(LooperBankTiming timing, bool allowInheritance)
+jam2::metronome::PatternSnapshot bankPattern(const LooperBankTiming& timing)
 {
     jam2::metronome::PatternSnapshot pattern;
     pattern.bpm = timing.bpm;
@@ -154,7 +155,12 @@ LooperBankTiming sanitizedTiming(LooperBankTiming timing, bool allowInheritance)
     pattern.play_mask_high = timing.playMaskHigh;
     pattern.accent_mask_low = timing.accentMaskLow;
     pattern.accent_mask_high = timing.accentMaskHigh;
-    pattern = jam2::metronome::sanitize(pattern);
+    return jam2::metronome::sanitize(pattern);
+}
+
+LooperBankTiming sanitizedTiming(LooperBankTiming timing, bool allowInheritance)
+{
+    const auto pattern = bankPattern(timing);
     timing.bpm = pattern.bpm;
     timing.beatsPerBar = pattern.beats_per_bar;
     timing.beatUnit = pattern.beat_unit;
@@ -258,7 +264,22 @@ LooperBankTiming LooperProject::resolvedTiming(int bankIndex) const
 bool LooperProject::setTiming(int bankIndex, LooperBankTiming timing)
 {
     if (bankIndex < 0 || bankIndex >= banks_.size()) return false;
-    banks_[bankIndex].timing = sanitizedTiming(std::move(timing), bankIndex > 0);
+    const auto& map = banks_.at(bankIndex).meterMap;
+    return setTimingMap(bankIndex, timing, map ? map->changes() : std::span<const jam2::metronome::MeterChange>{});
+}
+
+bool LooperProject::setTimingMap(int bankIndex, LooperBankTiming timing,
+    std::span<const jam2::metronome::MeterChange> changes)
+{
+    using jam2::metronome::MeterMap;
+    if (bankIndex < 0 || bankIndex >= banks_.size()) return false;
+    timing = sanitizedTiming(timing, bankIndex > 0);
+    if ((!changes.empty() && timing.inheritsBankA) || !MeterMap::valid(timing.beatsPerBar, changes))
+        return false;
+    auto map = changes.empty() ? nullptr : std::make_shared<const MeterMap>(bankPattern(timing), changes);
+    auto& bank = banks_[bankIndex];
+    bank.timing = timing;
+    bank.meterMap = std::move(map);
     hasSerializedTiming_ = true;
     return true;
 }
@@ -280,6 +301,8 @@ int LooperProject::sectionPlaybackBeats(int bankIndex, int minimumBeats, int sam
     for (const auto& lane : banks_.at(bankIndex).lanes)
         if (looperLaneAudible(lane, banks_.at(bankIndex).lanes))
             end = qMax(end, jam2::gui::looperLaneTimelineEnd(lane, lane.sourceFrames, sampleRate));
+    if (const auto& map = banks_.at(bankIndex).meterMap)
+        return qMax(minimumBeats, map->beatsForEnd(end, sampleRate));
     return qMax(qMax(1, minimumBeats), jam2::gui::sectionBeatCountForTimelineEnd(
         end, sampleRate, timing.bpm, timing.tempoPulseUnits, timing.beatsPerBar));
 }
@@ -288,6 +311,8 @@ qint64 LooperProject::sectionPlaybackFrames(int bankIndex, int minimumBeats, int
 {
     const int beats = sectionPlaybackBeats(bankIndex, minimumBeats, sampleRate);
     if (beats <= 0) return 0;
+    if (const auto& map = banks_.at(bankIndex).meterMap)
+        return map->frameAtBeat(beats, sampleRate);
     const auto timing = resolvedTiming(bankIndex);
     const long double frames = static_cast<long double>(beats) * 60.0L * sampleRate /
         (timing.bpm * timing.tempoPulseUnits);
@@ -599,11 +624,8 @@ QJsonObject LooperProject::toJson(bool syncCompatibleOnly) const
             lanes.append(std::move(laneObject));
         }
         const LooperBankTiming timing = bank.timing;
-        banks.append(QJsonObject{
-            {"id", bank.id},
-            {"lanes", lanes},
-            {"timing", QJsonObject{
-                {"version", 1},
+        QJsonObject clock{
+                {"version", bank.meterMap ? 2 : 1},
                 {"inherits_bank_a", timing.inheritsBankA},
                 {"bpm", timing.bpm},
                 {"beats_per_bar", timing.beatsPerBar},
@@ -614,8 +636,17 @@ QJsonObject LooperProject::toJson(bool syncCompatibleOnly) const
                 {"play_mask_high", QString::number(timing.playMaskHigh)},
                 {"accent_mask_low", QString::number(timing.accentMaskLow)},
                 {"accent_mask_high", QString::number(timing.accentMaskHigh)},
-            }},
-        });
+        };
+        if (bank.meterMap) {
+            QJsonArray changes;
+            for (const auto& c : bank.meterMap->changes()) {
+                changes.append(QJsonObject{{"bar", c.bar + 1}, {"bpm", c.bpm},
+                    {"beats_per_bar", c.beats}, {"beat_unit", c.unit},
+                    {"tempo_pulse_units", c.pulse}, {"accents", c.accents}});
+            }
+            clock.insert("meter_changes", changes);
+        }
+        banks.append(QJsonObject{{"id", bank.id}, {"lanes", lanes}, {"timing", clock}});
     }
     QJsonArray arrangementSteps;
     for (const ArrangementStep& step : arrangement_.steps) {
@@ -649,6 +680,7 @@ bool LooperProject::loadJson(const QJsonObject& object)
             return false;
         }
         LooperBankTiming bankTiming;
+        std::vector<jam2::metronome::MeterChange> changes;
         bankTiming.inheritsBankA = i > 0;
         const QJsonValue timingValue = bankObject.value(QStringLiteral("timing"));
         if (timingValue.isUndefined()) {
@@ -656,7 +688,20 @@ bool LooperProject::loadJson(const QJsonObject& object)
         } else {
             if (!timingValue.isObject()) return false;
             const QJsonObject timing = timingValue.toObject();
-            if (timing.value(QStringLiteral("version")).toInt() != 1) return false;
+            const int version = timing.value(QStringLiteral("version")).toInt();
+            if (version == 2) {
+                const auto entries = timing.value("meter_changes").toArray();
+                if (entries.isEmpty() || entries.size() >= jam2::metronome::MeterMap::maxBeats ||
+                    timing.value("inherits_bank_a").toBool(true)) return false;
+                for (const auto& entry : entries) {
+                    const auto c = entry.toObject();
+                    const int bar = c.value("bar").toInt();
+                    if (bar < 2) return false;
+                    changes.push_back({bar - 1, c.value("bpm").toInt(),
+                        c.value("beats_per_bar").toInt(), c.value("beat_unit").toInt(),
+                        c.value("tempo_pulse_units").toInt(), c.value("accents").toInt(-1)});
+                }
+            } else if (version != 1 || timing.contains("meter_changes")) return false;
             bankTiming.bpm = timing.value(QStringLiteral("bpm")).toInt(120);
             bankTiming.beatsPerBar = timing.value(QStringLiteral("beats_per_bar")).toInt(4);
             bankTiming.beatUnit = timing.value(QStringLiteral("beat_unit")).toInt(4);
@@ -671,6 +716,11 @@ bool LooperProject::loadJson(const QJsonObject& object)
             bankTiming = sanitizedTiming(std::move(bankTiming), i > 0);
         }
         LooperBank bank{bankId, {}, bankTiming};
+        if (!changes.empty()) {
+            using jam2::metronome::MeterMap;
+            if (!MeterMap::valid(bankTiming.beatsPerBar, changes)) return false;
+            bank.meterMap = std::make_shared<const MeterMap>(bankPattern(bankTiming), changes);
+        }
         const QJsonArray savedLanes = bankObject.value(QStringLiteral("lanes")).toArray();
         if (savedLanes.size() > kMaxLanesPerBank) {
             return false;

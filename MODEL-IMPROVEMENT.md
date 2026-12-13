@@ -1190,3 +1190,18 @@ Beat/downbeat, section and chord totals were unchanged. Native units,
 metrics, GUI, idea, pipeline, worker, dialog and model Release CTests passed.
 The shared table owns its tone arrays by value after a failed MSVC test
 for Am7 over A exposed a lifetime error in the initial implementation.
+
+On the older twelve-form set, 196 BPM punk now measures 195.81 in four
+(previously 98.07 in two). Beat F1 rose from 97.27 to 98.73%, downbeats
+remained at 83.68% and exact chord time slipped from 56.48 to 56.43%.
+
+### Section timing storage
+
+Compiled bar changes use integer BPM, numerator, denominator, units per
+tempo pulse and a grouping accent mask. A mapped bank owns its local changes.
+Bar 1 retains the established metronome pattern. Saved timing is version 2
+only when changes exist, so older readers reject maps they cannot interpret.
+Tested rollback, clearing, inheritance, shared metadata, source padding,
+44.1/48/96 kHz frame inverses across 512 beats and compound/grouped bars.
+Release looper project, prepared mix lifecycle, JamTaster reference and
+arrangement editor CTests passed. Playback and UI integration follow.

@@ -5,6 +5,10 @@
 #include <QVector>
 
 #include <cstdint>
+#include <memory>
+#include <span>
+
+namespace jam2::metronome { class MeterMap; struct MeterChange; }
 
 enum class TrackItemKind { Track, Clip, Take, Layer };
 
@@ -95,6 +99,7 @@ struct LooperBank {
     QString id;
     QVector<LooperLane> lanes;
     LooperBankTiming timing;
+    std::shared_ptr<const jam2::metronome::MeterMap> meterMap{};
 };
 
 struct ArrangementStep {
@@ -124,6 +129,8 @@ public:
     void setTrackSyncEnabled(bool enabled);
     LooperBankTiming resolvedTiming(int bankIndex) const;
     bool setTiming(int bankIndex, LooperBankTiming timing);
+    bool setTimingMap(int bankIndex, LooperBankTiming timing,
+        std::span<const jam2::metronome::MeterChange> changes);
     bool hasSerializedTiming() const;
     int sectionPlaybackBeats(int bankIndex, int minimumBeats, int sampleRate) const noexcept;
     qint64 sectionPlaybackFrames(int bankIndex, int minimumBeats, int sampleRate) const noexcept;

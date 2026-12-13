@@ -106,6 +106,9 @@ bool appendJamTasterReferenceSection(
     lane.insert(QStringLiteral("origin_kind"), QStringLiteral("imported"));
     timing.insert(QStringLiteral("bpm"), bpm);
     timing.insert(QStringLiteral("beats_per_bar"), meter);
+    // A reference spans the whole source. Bank A's later bars are local to A.
+    timing.remove(QStringLiteral("meter_changes"));
+    timing.insert(QStringLiteral("version"), 1);
     timing.insert(QStringLiteral("inherits_bank_a"), true);
     banks.append(QJsonObject{
         {QStringLiteral("id"), label},

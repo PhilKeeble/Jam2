@@ -80,6 +80,16 @@ void testRejectedInputsAreTransactional()
 void testReferenceSectionShape()
 {
     QJsonObject song = songFixture(1, 120, 4);
+    auto looper = song["looper"].toObject();
+    auto initial = looper["banks"].toArray();
+    auto first = initial.first().toObject();
+    auto clock = first["timing"].toObject();
+    clock["version"] = 2;
+    clock["meter_changes"] = QJsonArray{QJsonObject{{"bar", 3}, {"bpm", 110}}};
+    first["timing"] = clock;
+    initial[0] = first;
+    looper["banks"] = initial;
+    song["looper"] = looper;
     QString error = QStringLiteral("old error");
     require(jam2::gui::appendJamTasterReferenceSection(
                 song, laneFixture(48000LL * 3LL), error) && error.isEmpty(),
@@ -104,7 +114,8 @@ void testReferenceSectionShape()
     const QJsonObject timing = appended.value(QStringLiteral("timing")).toObject();
     const QJsonObject lane = appended.value(QStringLiteral("lanes"))
         .toArray().first().toObject();
-    require(banks.size() == 2 &&
+    require(timing["version"].toInt() == 1 && !timing.contains("meter_changes") &&
+            banks.size() == 2 &&
             appended.value(QStringLiteral("id")).toString() == QStringLiteral("B") &&
             timing.value(QStringLiteral("bpm")).toInt() == 120 &&
             timing.value(QStringLiteral("beats_per_bar")).toInt() == 4 &&
