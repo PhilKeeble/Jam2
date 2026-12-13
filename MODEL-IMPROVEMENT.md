@@ -1770,3 +1770,36 @@ had no within-section change events. The native mixed-meter export
 test separately checks a change at bar five, 36 beats and 128,000 frames.
 No changes to separation, live grid, epochs or the export algorithm.
 Only Explore This final0 was downloaded. No uploads or release publication.
+
+## Round six - whole-song analysis
+
+Start at `f0909aa` on jamtasting. The earlier checkboxes recorded rounds of
+work, including unsuccessful experiments. They should not be read as
+proof that every proposed technique reached the worker. This round
+uses the current model pack and never changes separation or live timing.
+
+### Audit before implementation
+
+| Claim | Evidence in the starting tree | Outstanding test |
+| --- | --- | --- |
+| Repeated harmony | Postprocess.cpp refineRepeatedQualities borrows sevenths under a narrow same-root condition | Compare acoustic matches of whole passages, including different takes. Check root, identity and false changes. |
+| Cross-instrument decisions | Pipeline.cpp contextualizes bass and chords and repairs drum events. Tempo has already been saved before these calls. | Reconsider uncertain local pulses from independent transcribed hits and bass. Keep repaired hits out of their own evidence. |
+| Alternate timing paths | Explore is conditional and normally picks one grid. recoverMeterPassages retains only the best enclosed repair. | Compare local alternatives across multiple changes and check wrong phase and false changes. |
+| Global structure | inferSongSections uses four-bar contrast and a special return check gated by a tempo change. | Compare longer-range recurrence, including returns at the same tempo and repeated controls. Preserve short pieces. |
+| Instrument transcription | Octave, attack, ghost hit and repeated-pattern repairs already run. | Test how far their evidence helps the rest of the analysis. Do not assume a better grid improves note transcription. |
+| Previously rejected | Constant global tuning corrections, ChordMini voting and direct rhythm score fusion lost on independent examples or had no useful gain. | Leave these out. |
+
+### Test plan
+
+Keep historic studies and private aligned recordings as development or
+regression data. Run the unchanged full worker on a new development set
+and a reserved set, using the latter only after freezing candidates.
+Each adds two five-part returns, a three-part return, a non-returning
+sequence, a repeated control and two sequences of real GuitarSet takes.
+Different players on the same progression need not play the same chords.
+Use the actual performed annotations. A player change alone should not
+trigger a cut. Joins are controlled labels, not a substitute for human
+section labels on commercial music. Old performances and Jam2 styles
+can be related. Compare each candidate against the same input, using
+the existing times and errors. Check actual exports and Release tests.
+No claim of an absolute model ceiling follows from these comparisons.
