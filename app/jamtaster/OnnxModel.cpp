@@ -150,6 +150,11 @@ std::vector<TensorResult> AnalysisModel::run(std::vector<float>& values,
     const FloatTensor input{values, shape};
     std::vector<TensorResult> result;
     switch (network_) {
+    case Network::Explore:
+        result.push_back(tensor("tatum", {1,1500}));
+        result.push_back(tensor("states", {1,1500,280}));
+        if (acceleration_->run(network_, {input}, {view(result[0]), view(result[1])})) return result;
+        break;
     case Network::Beat:
         // A shorter final window must retain its original attention context.
         if (shape.at(1) != 1500) {

@@ -23,7 +23,7 @@ namespace jamtaster::native {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::array names{"htdemucs_ft_0", "htdemucs_ft_1", "htdemucs_ft_2",
-    "htdemucs_ft_3", "beat_this", "basic_pitch", "adtof_cnn", "jiang"};
+    "htdemucs_ft_3", "beat_this", "basic_pitch", "adtof_cnn", "jiang", "explore_this"};
 constexpr size_t index(Network n) { return static_cast<size_t>(n); }
 
 #ifdef _WIN32
@@ -133,6 +133,8 @@ struct Session {
         switch (net) {
         case Network::Beat:
             in[0] = "input_spectrogram"; out[0] = "beat"; out[1] = "downbeat"; break;
+        case Network::Explore:
+            in[0] = "input_spectrogram"; out[0] = "tatum"; out[1] = "states"; break;
         case Network::Pitch:
             in[0] = "serving_default_input_2:0";
             out[0] = "StatefulPartitionedCall:2"; out[1] = "StatefulPartitionedCall:1";
@@ -236,6 +238,7 @@ Acceleration::Acceleration(const std::filesystem::path& root, Workload job,
         state.runtime = std::make_unique<Runtime>(options.adapter);
         for (size_t i = 0; i < names.size(); ++i) {
             const Network n = static_cast<Network>(i);
+            if ((job == Workload::Explore) != (n == Network::Explore)) continue;
             if (job == Workload::Tempo && n != Network::Beat) continue;
             if (job == Workload::Chords && n != Network::Jiang) continue;
             if (job == Workload::Separation && n > Network::Vocals) continue;
@@ -243,7 +246,7 @@ Acceleration::Acceleration(const std::filesystem::path& root, Workload job,
             auto load = [rt = state.runtime.get(), n, file = root / (std::string(names[i]) + ".onnx"), frames] {
                 return std::make_unique<Session>(*rt, n, file, frames);
             };
-            if (!state.runtime->parallel || job == Workload::Tempo || job == Workload::Chords) {
+            if (!state.runtime->parallel || job == Workload::Tempo || job == Workload::Explore || job == Workload::Chords) {
                 state.slots[i].pending = std::async(std::launch::deferred, load);
             } else {
                 state.tasks.emplace_back(load);

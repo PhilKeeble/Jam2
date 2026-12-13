@@ -1520,3 +1520,61 @@ labels for the changes a player actually wants. No new models were used.
   Physical interface latency and end-to-end mapped playback with four
   live musicians remain unmeasured. Peers need compatible builds for
   mapped projects. No live clock or epoch redesign was required.
+
+## Round five - Explore This and rhythm interpretation
+
+Start at `2963114` on jamtasting. The only new model is CPJKU
+Explore This final0. Keep separation, the live clock, transport and epochs
+unchanged. Compare to the actual Beat This final0 path with revision 14
+post-processing. Do not use reference BPM, signatures or cut times at
+inference.
+
+- [ ] Freeze new development and reserved audio by SHA-256, alongside
+  the older 66-case regression set. Include Jam2, MDB and eight-bar
+  GuitarSet performances. Count paired arrangements as related music.
+- [ ] Convert one checkpoint. Verify outputs and measure CPU and DirectML.
+- [ ] Test independent beat/downbeat decisions and sequence decoding.
+  Compare contextual combinations on the same inputs. Inspect half and
+  double tempo, false changes on steady music and bar starts separately.
+- [ ] Lock settings before opening the new reserved scores. Check normal
+  and difficult music, cost, full export, short clips and the native
+  Release tests. Decide the product default from measured tradeoffs.
+
+Upstream [paper](https://arxiv.org/abs/2610.14817) and
+[implementation](https://github.com/CPJKU/explore_this) describe a local
+pulse grid and 280 alternatives per pulse. The design can express one to
+four subdivisions per beat, each with a phase, and one to seven beats per
+bar, each with a position. A grouping is insufficient to infer the written
+denominator or the intended accent pattern. Include first bars and short
+clips in our measurements even though the paper discards five seconds.
+The [SMC error analysis](https://arxiv.org/abs/2605.12287) motivates keeping
+alternative tempi and testing continuity without imposing one fixed speed.
+
+### Conversion and first comparison
+
+CPJKU final0 SHA-256
+`ca262c9848f0b8c232bc82eb22bf4f024011487c8155a0b716b98a1608438ed0`
+is 78,039,686 bytes. The fixed-window ONNX graph is 29,888,548 bytes.
+Two conversions gave the same SHA-256
+`3c1967434ab55eff4581597856e7065efad6237441dc0b228a07d889c06affde`.
+Against PyTorch on twelve first windows of up to 30 s including the six
+commercial rhythm tests, CPU and DirectML ONNX Runtime 1.22.0 gave
+identical masks and threshold beat/downbeat decisions. Maximum absolute
+state logit differences were 0.002404 and 0.001085 respectively.
+This checks conversion on identical input tensors, separately from the
+Windows worker's native preprocessing and runtime.
+
+The native test uses the same 50 Hz log mel input for both models.
+Explore This sees fixed 30 s windows with centred joins in overlapping
+context and right padding for short clips. Compare softmax thresholding
+to a maximum-likelihood sequence with a 0.1 uniform jump probability.
+Checking the expected predecessor and the best global state at each
+pulse avoids a 280 by 280 matrix. Both decoders use the existing downstream
+timing repairs. No developer Python dependencies are needed at runtime.
+
+First development run `r5-d0` on 22 inputs, 1,103.4 s of audio, gave
+beat/downbeat F1 of 92.07/83.66% for the baseline, 90.56/78.41%
+for threshold and 90.83/78.74% for sequence. Complete bars were 64.01%,
+53.82% and 55.86%. Sequence recovered the 166 and 200 BPM eight-bar
+performances from half tempo and lost the 230 BPM bebop pulse.
+Keep Beat This as the control and test combined evidence.

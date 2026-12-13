@@ -416,6 +416,7 @@ set(JAMTASTER_SOURCES
     jamtaster/Adtof.cpp
     jamtaster/BasicPitch.cpp
     jamtaster/BeatThis.cpp
+    jamtaster/ExploreThis.cpp
     jamtaster/Jiang.cpp
     jamtaster/DemucsAdapter.cpp
     jamtaster/Dsp.cpp

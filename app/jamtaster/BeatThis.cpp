@@ -81,11 +81,23 @@ BeatThis::BeatThis(const std::filesystem::path& modelPath, int threads, Accelera
 
 BeatAnalysis BeatThis::analyze(const AudioBuffer& audio)
 {
+    const auto start = Clock::now();
+    const auto input = rhythmSpectrogram(audio);
+    const double seconds = secondsSince(start);
+    auto result = analyzeSpectrogram(input);
+    result.preprocessingSeconds += seconds;
+    return result;
+}
+
+Matrix rhythmSpectrogram(const AudioBuffer& audio)
+{
+    return beatThisLogMel(resampleSinc(audio.mono(), audio.sampleRate, 22050));
+}
+
+BeatAnalysis BeatThis::analyzeSpectrogram(const Matrix& spectrogram)
+{
     BeatAnalysis result;
     auto started = Clock::now();
-    auto mono = audio.mono();
-    mono = resampleSinc(mono, audio.sampleRate, 22050);
-    const Matrix spectrogram = beatThisLogMel(mono);
     // Reuse the existing 50 Hz frontend for independent attack evidence.
     result.onsetStrength.resize(spectrogram.rows);
     for (std::size_t i = 1; i < spectrogram.rows; ++i) {

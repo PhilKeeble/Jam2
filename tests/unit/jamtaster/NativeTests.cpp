@@ -2,6 +2,7 @@
 #include "Dsp.hpp"
 #include "../../../app/ChordVocabulary.hpp"
 #include "BeatThis.hpp"
+#include "ExploreThis.hpp"
 #include "Export.hpp"
 #include "Hash.hpp"
 #include "Json.hpp"
@@ -226,6 +227,43 @@ void testPipelineUtilities()
     require(jamtaster::native::fuseChordsWithBass(upper, {{0, .1, 45}}).front().label == "C" &&
         jamtaster::native::fuseChordsWithBass(upper, {{0, 2, 40}}).front().label == "C/E",
         "a short passing bass note cannot rewrite a chord, sustained thirds support inversions");
+}
+
+void testExploreRhythm()
+{
+    using namespace jamtaster::native;
+    // Three 5-beat bars with two subdivisions per beat. At the middle
+    // downbeat the local state favours the wrong phase by one log unit.
+    std::vector<Tatum> input(30);
+    for (int t = 0; t < 30; ++t) {
+        auto& pulse = input[t];
+        pulse.frame = t * 12 + 3;
+        pulse.logits.fill(-20.f);
+        const int phase = (t/2) % 5;
+        pulse.logits[(10+phase)*10 + 1 + t%2] = 0;
+    }
+    input[10].logits[111] = 1;
+    const auto local = decodeTatums(input, 360, PulseDecoder::Threshold);
+    const auto sequence = decodeTatums(input, 360, PulseDecoder::Sequence);
+    require(local.beats.size() == 15 && local.downbeats.size() == 2 &&
+        sequence.beats == local.beats && sequence.downbeats == std::vector<float>{.06f, 2.46f, 4.86f} &&
+        sequence.downbeatLogits[123] < 0 && sequence.beatLogits[123] > 0,
+        "sequence should recover a weak bar start and preserve the local evidence");
+    // A clear new grouping must beat the continuity penalty.
+    for (int t = 20; t < 30; ++t) {
+        input[t].logits.fill(-20.f);
+        input[t].logits[(3 + ((t-20)/2)%3)*10 + 1 + t%2] = 0;
+    }
+    const auto changed = decodeTatums(input, 360, PulseDecoder::Sequence);
+    require(changed.downbeats.size() == 4 && changed.downbeats.back() == 315/50.f,
+        "sequence must follow a change from five to three");
+    require(decodeTatums({}, 30, PulseDecoder::Sequence).beats.empty(), "empty grid created beats");
+    requireThrows([&] { decodeTatums(input, 300, PulseDecoder::Threshold); }, "late subdivision accepted");
+    input[1].frame = input[0].frame;
+    requireThrows([&] { decodeTatums(input, 360, PulseDecoder::Sequence); }, "duplicate subdivision accepted");
+    input[1].frame = 15;
+    input[2].logits[0] = std::numeric_limits<float>::quiet_NaN();
+    requireThrows([&] { decodeTatums(input, 360, PulseDecoder::Sequence); }, "invalid network data accepted");
 }
 
 void testOfflinePulseTiming()
@@ -1283,6 +1321,7 @@ int main()
         testWavRoundTrip();
         testWavMixAndCrop();
         testPipelineUtilities();
+        testExploreRhythm();
         testOfflinePulseTiming();
         testPostprocessBoundaries();
         testNativeAnalysisAndJamJarExport();

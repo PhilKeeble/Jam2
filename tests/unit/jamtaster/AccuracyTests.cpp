@@ -1,5 +1,8 @@
 #include "Acceleration.hpp"
 #include "Adtof.hpp"
+#include "ExploreThis.hpp"
+#include "Dsp.hpp"
+#include "Postprocess.hpp"
 #include "BasicPitch.hpp"
 #include "Jiang.hpp"
 #include "Hash.hpp"
@@ -545,12 +548,120 @@ void captureChords(const QJsonArray& cases, const QDir& run, const QString& mode
           "Cannot save chord evidence");
 }
 
+// Count complete bars with both endpoints matched and no extra downbeat
+// between them. A half-time grid cannot score perfectly by matching a subset.
+int completeBars(const Times& expected, const Times& detected)
+{
+    int result = 0;
+    std::size_t j = 0;
+    for (std::size_t i = 1; i < expected.size(); ++i) {
+        while (j < detected.size() && detected[j] < expected[i-1] - .070) ++j;
+        if (j+1 < detected.size() && std::abs(detected[j]-expected[i-1]) <= .070 &&
+            std::abs(detected[j+1]-expected[i]) <= .070) {
+            ++result;
+            ++j;
+        }
+    }
+    return result;
+}
+
+QJsonObject rhythmScore(const QJsonObject& ref, double duration, const Analysis& a)
+{
+    const auto beats = times(ref["beats"], duration);
+    const auto bars = times(ref["downbeats"], duration);
+    check(!beats.empty() && !bars.empty(), "Missing rhythm labels");
+    QJsonArray regions;
+    for (const auto& r : a.pulseRegions)
+        regions.append(QJsonObject{{"start", r.start}, {"pulses", r.pulses}, {"bpm", r.bpm},
+                                   {"support", r.supportingBars}});
+    QJsonObject row{{"beats", events(beats, a.beats, .070)}, {"downbeats", events(bars, a.downbeats, .070)},
+                    {"bars", int(bars.size())-1}, {"complete", completeBars(bars, a.downbeats)},
+                    {"detected_bpm", a.detectedBpm}, {"detected_pulses", a.beatsPerBar},
+                    {"pulse_regions", regions}};
+    if (ref.contains("signature_changes"))
+        row["region_changes"] = regionScore(ref["signature_changes"].toArray(), regions, duration);
+    auto seconds = [](const auto& values) {
+        QJsonArray array;
+        for (auto t : values) array.append(t);
+        return array;
+    };
+    row["beat_times"] = seconds(a.beats);
+    row["bar_times"] = seconds(a.downbeats);
+    return row;
+}
+
+void rhythmBenchmark(const QJsonArray& cases, const QDir& root, const QString& models, const QDir& out)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto elapsed = [](auto from) { return std::chrono::duration<double>(Clock::now()-from).count(); };
+    const auto base = QFileInfo(models).filesystemFilePath();
+    const auto extra = qEnvironmentVariable("JAM2_EXPLORE_MODELS", models);
+    const auto other = QFileInfo(extra).filesystemFilePath();
+    const InferenceOptions options{qEnvironmentVariableIntValue("JAM2_TEST_DIRECTML") != 0};
+    const auto start = Clock::now();
+    Acceleration ba(base, Workload::Tempo, 0, options), ea(other, Workload::Explore, 0, options);
+    BeatThis beat(base / "beat_this.onnx", 4, &ba);
+    ExploreThis explore(other / "explore_this.onnx", 4, &ea);
+    const auto load = elapsed(start);
+    QJsonArray results;
+    std::unique_ptr<BeatThis> shortModel;
+    for (const auto item : cases) {
+        const auto ref = item.toObject();
+        const auto id = ref["id"].toString();
+        std::cout << "Rhythm " << id.toStdString() << std::endl;
+        const auto file = QFileInfo(root, ref["audio"].toString()).filesystemFilePath();
+        check(ref["sha256"].toString() == QString::fromStdString(sha256File(file)), "Rhythm WAV changed");
+        const auto audio = readWav(file);
+        const auto duration = double(audio.frames()) / audio.sampleRate;
+        auto tick = Clock::now();
+        const auto input = rhythmSpectrogram(audio);
+        const double features = elapsed(tick);
+        // A short window falls back to CPU. Keep the long-song session alive.
+        const bool shortWindow = input.rows < 1488;
+        if (shortWindow && !shortModel) shortModel = std::make_unique<BeatThis>(base / "beat_this.onnx", 4);
+        tick = Clock::now();
+        const auto raw = (shortWindow ? *shortModel : beat).analyzeSpectrogram(input);
+        const auto bt = elapsed(tick);
+        tick = Clock::now();
+        const auto tatums = explore.predict(input);
+        const auto et = elapsed(tick);
+        auto threshold = decodeTatums(tatums, int(input.rows), PulseDecoder::Threshold);
+        auto sequence = decodeTatums(tatums, int(input.rows), PulseDecoder::Sequence);
+        const auto decoding = elapsed(tick) - et;
+        threshold.onsetStrength = sequence.onsetStrength = raw.onsetStrength;
+        QJsonObject row{{"id", id}, {"sha256", ref["sha256"]}, {"seconds", duration},
+            {"features_seconds", features}, {"beat_seconds", bt}, {"explore_seconds", et},
+            {"decoding_seconds", decoding}, {"beat_device", shortWindow ? "cpu" : ba.device(Network::Beat)},
+            {"explore_device", ea.device(Network::Explore)}, {"bpm", ref["bpm"]}, {"pulses", ref["pulses"]}};
+        const auto evaluate = [&](const BeatAnalysis& evidence, const QString& key) {
+            Analysis a;
+            trackPulse(audio, evidence, a);
+            row[key] = rhythmScore(ref, duration, a);
+        };
+        evaluate(raw, "baseline");
+        evaluate(threshold, "threshold");
+        evaluate(sequence, "sequence");
+        results.append(row);
+    }
+    QSaveFile output(out.filePath("rhythm.json"));
+    const auto bytes = QJsonDocument(QJsonObject{{"cases",results},{"load_seconds",load},
+        {"beat_sha256",QString::fromStdString(sha256File(base / "beat_this.onnx"))},
+        {"explore_sha256",QString::fromStdString(sha256File(other / "explore_this.onnx"))}}).toJson();
+    check(output.open(QIODevice::WriteOnly) && output.write(bytes)==bytes.size() && output.commit(),
+        "Cannot save rhythm comparison");
+}
+
 void benchmark(const QString& directory, const QString& models)
 {
     const QDir root(directory);
     const auto run = readObject(root.filePath("references.json"));
     const auto cases = run["cases"].toArray();
     check(!cases.isEmpty(), "Empty benchmark");
+    const auto rhythm = qEnvironmentVariable("JAM2_TASTE_RHYTHM");
+    if (!rhythm.isEmpty()) {
+        check(QDir(rhythm).exists() && QDir(rhythm).isEmpty(), "Use an empty rhythm output directory");
+        return rhythmBenchmark(cases, root, models, QDir(rhythm));
+    }
     const auto jiang = QFileInfo(models).filesystemFilePath() / "jiang.onnx";
     const auto expected = run["models"].toObject()["jiang.onnx"].toString();
     if (!expected.isEmpty())
@@ -598,6 +709,9 @@ void benchmark(const QString& directory, const QString& models)
 
 void metricTests()
 {
+    check(completeBars({0,2,4,6}, {0,2.03,3.,4,6}) == 2 &&
+          completeBars({0,2,4,6}, {0,4}) == 0 && completeBars({0,2}, {}) == 0,
+          "Both bar boundaries and no extra downbeats are required");
     const QJsonObject four{{"start",0.},{"bpm",120},{"pulses",4}};
     const QJsonObject three{{"start",8.},{"bpm",90},{"pulses",3}};
     const QJsonObject half{{"start",8.},{"bpm",45},{"pulses",3}};

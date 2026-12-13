@@ -322,3 +322,39 @@ expected endpoint from the saved bar map. Unstretched banks are reported
 separately. Frame counts cannot establish whether a musical beat was
 detected at the right instant. Use the native corpus and callback tests
 for beat matching and click phase.
+
+## Explore This rhythm comparison
+
+Use the official CPJKU/explore_this checkout at
+`066c36ea8c82661b77938ee88e3e0a10070ce494` and its single final0
+checkpoint. The one-time conversion uses torch 2.8.0, einops 0.8.2,
+rotary-embedding-torch 0.8.9, onnx 1.17.0 and ONNX Runtime 1.22.
+Run `python tools/models/ConvertExploreThis.py CHECKOUT final0 DESTINATION`.
+This writes the fixed-window graph and metadata. The model is never
+downloaded by this script. Use the same 128-bin frontend as Beat This.
+
+To freeze two local reference sets use the commands below. Keep the
+run IDs distinct since they seed the Jam2 generator. For evaluation use
+`--evaluation` on both Python commands, a different scenario file and a
+fresh output directory. For regression checks use `--from-runs` and
+existing benchmark directories instead of generating audio.
+
+```powershell
+python tools/jamtaster/rhythm.py artifacts/jamtasting/r5-dev.json --scenario
+release\jam2.exe debug run artifacts\jamtasting\r5-dev.json
+python tools/jamtaster/rhythm.py artifacts/jamtasting/r5-dev1
+$env:JAM2_TASTE_RUN = (Resolve-Path artifacts/jamtasting/r5-dev1).Path
+$env:JAM2_TASTE_RHYTHM = (New-Item -ItemType Directory artifacts/jamtasting/r5-d0).FullName
+$env:JAM2_EXPLORE_MODELS = (Resolve-Path DESTINATION).Path
+$env:JAM2_TEST_DIRECTML = "1"
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+Remove-Item Env:JAM2_TASTE_RHYTHM, Env:JAM2_EXPLORE_MODELS, Env:JAM2_TEST_DIRECTML
+```
+
+This mode of the native scorer reads each hash-checked WAV once and runs
+both networks on the same log mel data. Set JAM2_TEST_DIRECTML to 0 for
+CPU. Compare matched counts in rhythm.json after the same pulse repairs.
+Use the device field for each case. Feature extraction, session setup,
+inference and subdivision decoding are measured separately from separation.
+The complete-bar count requires adjacent bar starts within 70 ms of both
+labels, no intervening prediction and no extra assumed endpoint at EOF.

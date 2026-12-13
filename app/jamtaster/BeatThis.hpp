@@ -8,6 +8,9 @@
 
 namespace jamtaster::native {
 
+struct Matrix;
+Matrix rhythmSpectrogram(const AudioBuffer& audio);
+
 struct BeatAnalysis {
     std::vector<float> beats;
     std::vector<float> downbeats;
@@ -23,6 +26,7 @@ class BeatThis {
 public:
     BeatThis(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration = nullptr);
     BeatAnalysis analyze(const AudioBuffer& audio);
+    BeatAnalysis analyzeSpectrogram(const Matrix& spectrogram);
 
 private:
     static std::vector<float> peakTimes(const std::vector<float>& logits);
