@@ -111,6 +111,22 @@ int main(int argc,char** argv) {
         require(state(snapshot(*process,"webcam.settings")).value("text")=="Settings","camera panel settings label was not renamed");
         invoke(*process,"webcam.settings","click-async");
         require(snapshot(*process,"webcam.quality").value("window").toObject().value("active_modal_title")=="Webcam","panel Settings did not open live camera controls");
+        for (int index : {1,2}) {
+            invoke(*process,"webcam.quality","set-index",index);
+            const bool hd=index==2;
+            QJsonObject active;
+            waiting.restart();
+            do {
+                QThread::msleep(20);
+                active=snapshot(*process,"webcam.quality").value("jam").toObject().value("webcam").toObject();
+            } while (active.value("actual_height").toInt()!=(hd ? 1080 : 720) && waiting.elapsed()<2000);
+            require(active.value("actual_height").toInt()==(hd ? 1080 : 720) &&
+                active.value("fallback_after_ms").toInt()==(hd ? 15000 : 30000) &&
+                active.value("fallback_cooldown_ms").toInt()==30000 && active.value("fallback_window_ms").toInt()==5000 &&
+                active.value("fallback_min_fps").toInt()==(hd ? 18 : 12) && active.value("fallback_freeze_ms").toInt()==150 &&
+                active.value("fallback_problem_count").toInt()==(hd ? 3 : 6),
+                "live quality change did not apply its video fallback thresholds");
+        }
         invoke(*process,"webcam.settings.close");
         invoke(*process,"performance.home.webcam");
         require(state(snapshot(*process,"performance.home.webcam")).value("text")=="Enable Webcam","disabling webcam did not update its painted label");

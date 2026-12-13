@@ -1,5 +1,6 @@
 #pragma once
 #include "WebcamCodec.hpp"
+#include "WebcamQualityPolicy.hpp"
 #include "WebcamFrameQueue.hpp"
 #include <QMap>
 #include <array>
@@ -27,7 +28,7 @@ public:
     struct Results {
         QMap<quint64,Output> decoded;
         QString error;
-        quint64 droppedCapture=0, encodedFrames=0, decodedFrames=0, decodeQueueDrops=0;
+        quint64 droppedCapture=0, slowEncodes=0, encodedFrames=0, decodedFrames=0, decodeQueueDrops=0;
         quint64 encodeMaxUs=0, decodeMaxUs=0, encodeUs=0, decodeUs=0, conversionUs=0, maxBytes=0;
         Encoder::Stats encoderStats;
     };
@@ -36,14 +37,23 @@ public:
     void configure(Settings settings);
     void capture(QVideoFrame image);
     void attach(std::function<void()> wake) override;
-    void deliver(quint64 peer,Frame frame) override;
+    bool deliver(quint64 peer,Frame frame) override;
     void retire(quint64 peer) override;
+    DeliveryReport deliveryReport(quint64 peer) override;
     void refresh() override;
     bool pending() const override { return ready_.load(); }
     std::optional<Frame> takeEncoded(std::set<quint64>& refreshPeers) override;
     Results take();
 private:
-    struct Stream { unsigned lane; quint64 generation; FrameQueue queue; };
+    struct Stream {
+        unsigned lane;
+        quint64 generation;
+        FrameQueue queue;
+        quint64 startUs=0, firstSequence=0;
+        DeliveryReport window, latest;
+        int badWindows=0;
+        void received(const Frame& frame);
+    };
     void encodeLoop() noexcept;
     void decodeLoop(unsigned lane) noexcept;
     void report(const char* error);
@@ -61,6 +71,7 @@ private:
     QVideoFrame pending_;
     std::optional<Frame> encoded_;
     std::map<quint64,Stream> streams_;
+    ReductionTarget target_;
     Results results_;
     std::thread encoder_;
     std::array<std::thread,kDecodeThreads> decoders_;

@@ -1,4 +1,5 @@
 #include "WebcamCodecMesh.hpp"
+#include "ControlProtocol.hpp"
 #include "UdpCandidateNetwork.hpp"
 #include <QtEndian>
 #include <algorithm>
@@ -176,6 +177,16 @@ void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam
     impaired=true;
     phase(Quality::P1080,6000,false);
     impaired=false;
+    for (auto& peer : peers) {
+        const auto paths=peer->takeVideo();
+        require(paths.size()==3,"missing recipient in video feedback test");
+        for (const auto& path : paths) {
+            const auto& report=path.stats.feedback;
+            require(report.sequence && report.quality==Quality::P1080 && report.durationMs>=5000 &&
+                report.received && report.decoded && path.stats.outgoing.completed,
+                "four-person jam did not report remote video health to its sender");
+        }
+    }
     require(uplinks.size()==4,"video impairment missed a sender");
     for (const auto& [id,link] : uplinks) require(link.lost,"missing fragment injection did not run");
     network.datagramForwarder={};
@@ -201,6 +212,57 @@ void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam
         for (auto& stream : result.decoded)
             require(stream.decodedFrames>=8,"paused display blocked a remote decoder");
     }
+    // Four real senders. Only receiver 1 loses video from sources 0 (1080p)
+    // and 2 (720p). Exercise the signed return path and the sender policy.
+    std::array<int,4> losses{};
+    network.datagramForwarder=[&](const QString&,const QString& to,const QByteArray& data,CandidateNetwork::Delivery deliver) {
+        if (data.startsWith("J2VC") && data.size()>=48 && data[5]==1 && !data[7] &&
+            jam2::control_protocol::peerIdFromToken(to)==ids[1] &&
+            qFromBigEndian<quint16>(data.constData()+44)==0 && qFromBigEndian<quint64>(data.constData()+32)%5==0) {
+            const auto sender=qFromBigEndian<quint64>(data.constData()+24);
+            for (int i : {0,2}) if (sender==ids[i]) { ++losses[i]; return; }
+        }
+        deliver(data);
+    };
+    settings[0].quality=Quality::P1080;
+    workers[0]->configure(settings[0]);
+    std::array<QVideoFrame,4> cameras;
+    for (int i=0;i<4;++i) {
+        QImage pixels(resolution(settings[i].quality),QImage::Format_RGB32);
+        pixels.fill(QColor(60,110,140+i*20));
+        cameras[i]=picture(pixels);
+    }
+    QualityPolicy policy;
+    policy.select(Quality::P1080);
+    const auto start=time.elapsed();
+    qint64 nextCheck=start;
+    nextPicture=start;
+    quint64 captured=0;
+    bool reduced=false;
+    while (time.elapsed()-start<26500 && !reduced) {
+        if (time.elapsed()>=nextPicture) {
+            for (int i=0;i<4;++i) workers[i]->capture(cameras[i]);
+            ++captured;
+            nextPicture=start+captured*1000/30;
+        }
+        tick();
+        if (time.elapsed()<nextCheck) continue;
+        nextCheck=time.elapsed()+kVideoWindowMs;
+        std::vector<QualityPolicy::Peer> paths;
+        for (int i=0;i<4;++i) for (const auto& path : peers[i]->takeVideo()) {
+            const auto& report=path.stats.feedback;
+            require(!report.requestReduction || (i==0 && path.id==ids[1]),"receiver targeted the wrong source or multiple sources");
+            if (i==0) paths.push_back({path.id,path.stats.outgoing,report});
+        }
+        if (const auto decision=policy.observe(time.elapsed(),{captured,encodedCount[0],captureDrops[0],0},paths)) {
+            require(time.elapsed()-start>=15000 && decision->affected==1 && decision->peer==ids[1] &&
+                decision->report.requestReduction && policy.effective()==Quality::P720,
+                "one struggling receiver did not produce a measured 1080p to 720p reduction");
+            reduced=true;
+        }
+    }
+    network.datagramForwarder={};
+    require(losses[0] && losses[2] && reduced,"sustained selective video loss did not trigger a targeted reduction");
     for (auto& peer : peers) { peer->setVideoEndpoint({}); peer->stopVideo(); }
     const auto drainStart=time.elapsed(); while (time.elapsed()-drainStart<300) { pump(); QThread::msleep(1); }
     checkAudio();

@@ -36,7 +36,7 @@ void Worker::shutdown() {
 void Worker::attach(std::function<void()> wake) {
     std::lock_guard lock(mutex_);
     wakeTransport_=std::move(wake);
-    ++revision_; streams_.clear(); results_={}; encoded_.reset(); pending_={};
+    ++revision_; streams_.clear(); target_={}; results_={}; encoded_.reset(); pending_={};
     ready_=false; force_=true; refreshPeers_.clear();
     for (auto& signal : decodeWake_) signal.notify_one();
     encodeWake_.notify_one();
@@ -58,7 +58,34 @@ void Worker::notifyTransport() {
     ready_=true;
     if (wakeTransport_) wakeTransport_();
 }
-void Worker::deliver(quint64 peer,Frame frame) {
+void Worker::Stream::received(const Frame& frame) {
+    // Measure on the receive/decoder path, independent of GUI polling. A
+    // sequence gap includes frames lost entirely before reassembly.
+    if (!frame.receivedUs) return;
+    const auto elapsed=(frame.receivedUs-startUs)/1000;
+    if (!startUs || window.quality!=frame.quality || elapsed>kVideoWindowMs+1000 ||
+        frame.sequence<=window.sequence) {
+        latest={}; window={}; badWindows=0;
+    } else if (elapsed>=kVideoWindowMs) {
+        window.durationMs=static_cast<quint16>(elapsed);
+        const auto expected=frame.sequence-firstSequence;
+        window.missing=static_cast<quint16>(std::min<quint64>(65535,expected-window.received));
+        window.sequence=frame.sequence-1;
+        badWindows=QualityPolicy::threshold(window.quality).impaired(window) ? badWindows+1 : 0;
+        latest=window; window={};
+    }
+    if (!window.received) {
+        startUs=frame.receivedUs; firstSequence=frame.sequence; window.quality=frame.quality;
+    }
+    window.sequence=frame.sequence;
+    ++window.received;
+}
+DeliveryReport Worker::deliveryReport(quint64 peer) {
+    std::lock_guard lock(mutex_);
+    const auto it=streams_.find(peer);
+    return it==streams_.end() ? DeliveryReport{} : it->second.latest;
+}
+bool Worker::deliver(quint64 peer,Frame frame) {
     std::lock_guard lock(mutex_);
     auto it=streams_.find(peer);
     if (it==streams_.end()) {
@@ -68,11 +95,24 @@ void Worker::deliver(quint64 peer,Frame frame) {
         it=streams_.emplace(peer,Stream{lane,++generation_,{}}).first;
     }
     auto& stream=it->second;
+    const auto previous=stream.latest.sequence;
+    const auto now=frame.receivedUs;
+    stream.received(frame);
+    const bool measured=stream.latest.sequence && stream.latest.sequence!=previous;
+    if (measured && stream.latest.quality!=Quality::P480 && stream.badWindows>=QualityPolicy::threshold(stream.latest.quality).windows) {
+        std::vector<ReductionTarget::Candidate> candidates;
+        candidates.reserve(streams_.size());
+        for (const auto& [id,other] : streams_) candidates.push_back({id,other.latest,other.badWindows});
+        stream.latest.requestReduction=target_.request(peer,now,candidates);
+    }
     const auto dropped=stream.queue.dropped();
     stream.queue.push(std::move(frame));
-    results_.decodeQueueDrops+=stream.queue.dropped()-dropped;
+    const auto discarded=stream.queue.dropped()-dropped;
+    results_.decodeQueueDrops+=discarded;
+    stream.window.queueDrops+=static_cast<quint16>(discarded);
     if (stream.queue.takeRefresh()) { refreshPeers_.insert(peer); notifyTransport(); }
     decodeWake_[stream.lane].notify_one();
+    return measured;
 }
 void Worker::retire(quint64 peer) {
     std::lock_guard lock(mutex_);
@@ -135,6 +175,7 @@ void Worker::encodeLoop() noexcept {
             results_.encoderStats=encoder->stats();
             results_.conversionUs+=results_.encoderStats.conversionUs;
             results_.encodeUs+=elapsed; results_.encodeMaxUs=std::max(results_.encodeMaxUs,elapsed);
+            if (elapsed>=kFreezeMs*1000) ++results_.slowEncodes;
             ++results_.encodedFrames;
             encoded_=std::move(encoded); notifyTransport();
         }
@@ -200,6 +241,13 @@ void Worker::decodeLoop(unsigned lane) noexcept {
                 output.queueMaxUs=std::max(output.queueMaxUs,started-frame.receivedUs);
             if (context.lastReceive && frame.receivedUs>=context.lastReceive)
                 output.receiveGapMaxUs=std::max(output.receiveGapMaxUs,frame.receivedUs-context.lastReceive);
+            auto& window=stream->second.window;
+            if (frame.quality==window.quality) {
+                ++window.decoded;
+                if (elapsed>=kFreezeMs*1000 || (frame.receivedUs && finished>=frame.receivedUs+kFreezeMs*1000))
+                    ++window.slowDecodes;
+                if (context.lastDecode && finished-context.lastDecode>=kFreezeMs*1000) ++window.freezes;
+            }
             if (context.lastDecode) {
                 const auto gap=finished-context.lastDecode;
                 output.decodeGapMaxUs=std::max(output.decodeGapMaxUs,gap);

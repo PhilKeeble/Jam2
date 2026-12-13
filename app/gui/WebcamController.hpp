@@ -19,13 +19,12 @@ public:
     void toggleEnabled();
     video::ToggleState toggleState() const { return {active_,settings_.enabled}; }
     std::function<void(video::ToggleState)> onStateChanged;
-    void audioConstraint(bool constrained);
-    void observeAudio(const ConnectionDiagnosticsSnapshot* stats);
     QJsonObject diagnostics() const;
     std::function<void(const QString&)> onLog;
 private:
     void poll();
     void applyCapture();
+    void reduceQuality(const video::QualityPolicy::Decision& decision);
     void updateViews();
     SharedSessionController& session_;
     QWidget& window_;
@@ -43,9 +42,8 @@ private:
     QString cameraStatus_;
     QString constraintReason_;
     bool active_=false, settingsOpen_=false;
-    qint64 lastHealthSample_=0, lastAudioSample_=-10000;
-    bool audioConstrained_=false;
-    quint64 lastErrors_=0, lastRefreshes_=0, captureDrops_=0;
+    qint64 nextHealthSample_=0;
+    quint64 slowEncodes_=0, captureDrops_=0;
     struct StreamRate {
         quint64 received=0, previousReceived=0, decoded=0, previousDecoded=0;
         double receiveFps=0, decodeFps=0;

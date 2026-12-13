@@ -4577,7 +4577,6 @@ void MainWindow::appendLog(const QString& line)
 
 void MainWindow::updateStatsDisplay(const ConnectionDiagnosticsSnapshot* stats)
 {
-    if (webcam_) webcam_->observeAudio(stats);
     QHash<quint64,QString> names;
     for (const auto& peer : sessionController_.snapshot().peers) names.insert(peer.peerId,peer.name.text());
     const MixerStatsLabels labels = mixerStatsViewModel_.present(stats,names);

@@ -69,6 +69,17 @@ void wire() {
     raw=encode({Kind::Off,Quality::P720,false,7,4},42,99,key);
     require(bool(decode(view(raw),42,99,7,key)),"camera off rejected");
     raw.append('x'); require(!decode(view(raw),42,99,7,key),"trailing packet bytes accepted");
+    const DeliveryReport health{150,Quality::P1080,5010,147,3,142,3,5,2,true};
+    raw=encode(healthPacket(7,health),42,99,key);
+    const auto report=decode(view(raw),42,99,7,key);
+    require(report && report->kind==Kind::Health && readReport(*report).decoded==142 &&
+        readReport(*report).requestReduction && readReport(*report).queueDrops==5 && readReport(*report).sequence==150,"binary health report failed round trip");
+    raw[kHeaderBytes]^=1;
+    require(!decode(view(raw),42,99,7,key),"tampered health report accepted");
+    auto bad=healthPacket(7,health); bad.payload.chop(1);
+    require(!decode(view(encode(bad,42,99,key)),42,99,7,key),"truncated health report accepted");
+    auto shortWindow=health; shortWindow.durationMs=300;
+    require(!decode(view(encode(healthPacket(7,shortWindow),42,99,key)),42,99,7,key),"partial measurement accepted");
     Receiver receiver;
     receiver.receive(packet(1,2),100); receiver.expire(99); require(receiver.stats.staleFrames==0,"maintenance timestamp preceding packet receipt expired a fresh frame"); receiver.receive(packet(1,0),110); receiver.receive(packet(1,0),120);
     require(!receiver.take(),"incomplete or duplicate frame delivered"); receiver.receive(packet(1,1),130);
@@ -89,15 +100,91 @@ void wire() {
     receiver.expire(340000+kStreamTimeoutUs+1); require(!receiver.stats.receiving,"silent camera never expired");
 }
 void quality() {
-    QualityPolicy policy; policy.select(Quality::P1080,0);
-    require(!policy.observe(true,1000) && !policy.observe(true,4000),"brief congestion lowered video quality");
-    require(!policy.observe(false,5000),"healthy link lowered video quality");
-    require(!policy.observe(true,6000) && policy.observe(true,11000),"sustained congestion failed to step 1080p down to 720p");
-    require(policy.effective()==Quality::P720 && policy.maximum()==Quality::P1080,"fallback changed the user's maximum");
-    require(!policy.observe(true,12000) && !policy.observe(true,18000) && policy.observe(true,22000),"fallback ignored its cooldown");
-    require(policy.effective()==Quality::P480,"second constrained period did not select 480p");
-    require(!policy.observe(true,40000) && !policy.observe(false,50000),"fallback moved below 480p or silently upscaled");
-    policy.select(Quality::P1080,60000); require(policy.effective()==Quality::P1080,"explicit quality selection failed to restore 1080p");
+    using Peer=QualityPolicy::Peer;
+    QualityPolicy policy;
+    std::vector<Peer> peers{{1,{},{}}};
+    const auto start=[&] {
+        policy.select(Quality::P1080);
+        require(!policy.observe(0,{},peers),"initial sample lowered quality");
+    };
+    const auto sample=[&](quint64 n,quint64 capture,quint64 encoded,quint64 slow=0) {
+        return policy.observe(n*5000,{n*capture,n*encoded,n*(capture-encoded),n*slow},peers);
+    };
+    start();
+    for (int n=1;n<=6;++n) require(!sample(n,75,75),"low-light 15 fps camera lowered quality");
+    start();
+    for (int n=1;n<=4;++n) require(!sample(n,150,90),"18 fps boundary lowered quality");
+    start();
+    for (int n=1;n<=2;++n) require(!sample(n,150,89),"brief encoder slowdown lowered quality");
+    const auto first=sample(3,150,89);
+    require(first && first->encoder && policy.effective()==Quality::P720 && policy.maximum()==Quality::P1080,
+        "three slow encoder windows did not reduce one step");
+    for (int n=4;n<=12;++n) require(!sample(n,150,89),"moderate 720p pressure triggered 480p");
+    for (int n=1;n<=6;++n) {
+        const auto decision=policy.observe((12+n)*5000,{quint64(1800+n*150),quint64(1068+n*59),quint64(732+n*91),0},peers);
+        require(bool(decision)==(n==6),"severe 720p threshold or duration incorrect");
+    }
+    require(policy.effective()==Quality::P480,"persistent severe overload did not reach 480p");
+    for (int n=19;n<=25;++n) require(!sample(n,150,150) && policy.effective()==Quality::P480,"automatic recovery changed quality");
+    start();
+    require(policy.effective()==Quality::P1080,"manual quality selection did not reset fallback");
+    require(!sample(1,150,135,3) && !sample(2,150,135,3) && sample(3,150,135,3),
+        "repeated long encode stalls were ignored");
+    start();
+    for (int n=1;n<=3;++n) {
+        peers[0].sent={quint64(80*n),quint64(70*n),0};
+        require(bool(sample(n,150,150))==(n==3),"outbound transmission failure threshold incorrect");
+    }
+    peers={{1,{},{}},{2,{},{}},{3,{},{}}};
+    start();
+    for (int n=1;n<=4;++n) {
+        for (auto& peer : peers) {
+            peer.feedback={quint64(n*150),Quality::P1080,5000,150,0,150,1,0,0};
+            if (peer.id==1) {
+                peer.feedback.decoded=80;
+                peer.feedback.queueDrops=70;
+                peer.feedback.requestReduction=n==4;
+            }
+        }
+        const auto change=sample(n,150,150);
+        if (n<4) require(!change,"untargeted feedback lowered group quality");
+        else require(change && change->affected==1 && change->peer==1 && !change->encoder,
+            "one genuinely constrained recipient could not target a sender");
+    }
+    ReductionTarget target;
+    std::vector<ReductionTarget::Candidate> streams{
+        {1,{100,Quality::P720,5000,50,100,50},6},
+        {2,{100,Quality::P1080,5000,70,80,70},3},
+        {3,{100,Quality::P1080,5000,60,90,60},3}};
+    require(!target.request(1,100,streams) && !target.request(2,100,streams) && target.request(3,100,streams),
+        "receiver did not prefer the most impaired 1080p stream");
+    streams[2].badWindows=0;
+    require(!target.request(2,29000100,streams) && target.request(2,30000100,streams),
+        "group receiver did not wait 30 seconds before targeting a second sender");
+    streams[1].badWindows=0;
+    streams[0].badWindows=5;
+    require(!target.request(1,61000100,streams),"receiver requested 480p before six severe windows");
+    streams[0].badWindows=6;
+    require(target.request(1,66000100,streams),"severe 720p impairment could not request 480p");
+    const auto severe=QualityPolicy::threshold(Quality::P720);
+    require(!severe.impaired({150,Quality::P720,5000,60,90,60,5}) &&
+        severe.impaired({150,Quality::P720,5000,59,91,59,0}) &&
+        severe.impaired({150,Quality::P720,5000,140,10,140,6}) &&
+        !severe.impaired({150,Quality::P720,5000,145,5,145,6}),"720p pressure, FPS or freeze boundary incorrect");
+    peers={{1,{},{}}};
+    start();
+    for (int n=1;n<=8;++n) {
+        auto& r=peers.front().feedback;
+        r={quint64(n*150),Quality::P1080,5000,144,6,144,3,0,0,true};
+        if (n==2) r.freezes=2;
+        if (n==4) { r.missing=0; r.received=150; } // No corroborating congestion.
+        if (n==6) r.sequence=750; // Duplicate window.
+        require(!sample(n,150,150),"isolated gaps, missing reports or uncorroborated freezes lowered quality");
+    }
+    peers[0].feedback={1350,Quality::P1080,5000,144,6,144,3,0,0,true};
+    require(sample(9,150,150).has_value(),"sustained confirmed freezes did not lower quality");
+    peers.clear(); start();
+    for (int n=1;n<=5;++n) require(!sample(n,150,60),"empty jam lowered quality");
 }
 void cadence() {
     require(keyframeInterval(Quality::P480)==30 && keyframeInterval(Quality::P720)==30 &&

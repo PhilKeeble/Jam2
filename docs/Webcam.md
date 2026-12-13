@@ -78,13 +78,36 @@ peer (send, completed receive and pending decode). The send path retains its
 A full encoded-output mailbox pauses encoding while newer raw pictures replace
 older raw pictures.
 
-Only sustained measured problems lower quality. Five seconds of constrained
-samples, with at least ten seconds between decisions, step 1080p to 720p and then
-480p. A constrained sample is at least three video send failures/expired frames/queue drops or
-refresh requests per second, or a recent audio sample with at least 1% loss,
-5 ms average jitter, or an output underrun. Brief problems reset the sustained
-period. Quality does not automatically increase; selecting a quality explicitly
-restores that maximum. The effective quality and fallback reason are observable.
+Automatic reductions use video measurements only. Audio underruns, jitter,
+packet loss and the quality of a picture coming **into** this machine cannot
+trigger a reduction. A camera delivering fewer than 18 fps is left alone.
+
+Jam2 checks five-second windows while sending to peers. Automatic changes
+are one step at a time with at least 30 seconds between reductions. A freeze
+is a gap of at least 150 ms. Each row gives the criteria for **every**
+consecutive window.
+
+| Change | Required duration | Frame rate or freezes | Minimum supporting events |
+| --- | --- | --- | --- |
+| 1080p to 720p | 3 windows (15 seconds) | Below 18 fps or 3 freezes | 3 |
+| 720p to 480p | 6 windows (30 seconds) | Below 12 fps or 6 freezes | 6 |
+
+- **Encoding** requires slow output with replaced camera frames, or the listed
+  number of encodes each taking at least 150 ms.
+- **Sending** requires slow or interrupted output together with failed,
+  expired or discarded frames.
+- **Remote playback** requires low receive or decode FPS or repeated decoder
+  freezes. Supporting events must reach the minimum in at least one category
+  (missing frames, queue drops or pictures taking at least 150 ms from receipt
+  to decode).
+
+One struggling receiver can request a reduction from one qualifying source at
+a time. Among eligible streams it prefers 1080p, then the lowest decoded frame
+rate. It waits at least 30 seconds before targeting another source. The sender
+independently checks consecutive measurements and its own camera and encoder
+rates. A healthy stream is left alone. Each sender encodes once for the mesh,
+so all recipients of a selected sender see its new quality. There is no automatic
+upscale. The log records the cause and measured counts for each change.
 
 ## Disconnect and recovery
 
@@ -112,6 +135,15 @@ binding, sender identity, frame sequence, frame byte count and fragment index/co
 A 16-byte HMAC tag authenticates header and payload. Fragments carry at most
 1,024 bytes; a reassembled frame is bounded to 256 KiB per peer. Off messages and
 monotonic sequences prevent old pictures reviving a disabled stream.
+
+While receiving video, each participant returns the latest complete five-second
+measurement on completion and repeats it at two-second intervals. A health report carries seven 16-bit values
+(duration in ms, received, missing, decoded, freezes, queue drops, slow decodes)
+and one reduction request flag in a 15-byte payload. Its sequence identifies the last source picture covered.
+Authentication uses the same session, sender and link binding as video frames.
+Repeated reports never count as additional windows. Missing feedback does not
+count against a sender. Local encoder and transmission checks still work with
+peers that do not send reports.
 
 Each video ingress queue holds at most 128 datagrams. Hovering a tile/name shows
 per-peer receive/decode FPS, sent/received bytes and packets, encoded queue
@@ -149,7 +181,9 @@ and preference persistence. The mesh test measures first-picture delay separatel
 from playback gaps and reports steady FPS after one second. Its second 1080p
 phase simulates a shared 12 Mbps video uplink per sender with 18-26 ms transit
 delay and one dropped dependent-frame fragment per sender. Counts use every
-decoded picture. The p99 samples are maxima between display polls per stream. A separate 1080p
+decoded picture. The p99 samples are maxima between display polls per stream.
+A separate phase selectively drops fragments on two paths into one receiver
+to check that only the impaired 1080p source steps down. A separate 1080p
 NV12 test measures one encoder and three decoders in automatic and software modes, including
 process CPU seconds per wall second, excluding display and network costs.
 Physical camera unplug/replug and macOS validation

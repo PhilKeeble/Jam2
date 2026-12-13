@@ -72,6 +72,8 @@ struct UdpMultiplexTransport::Impl {
         jam2::video::FrameQueue videoPending;
         quint64 videoQueuedUs=0, videoNextUs=0, videoLastRefreshUs=0, videoRefreshSequence=0;
         quint16 videoIndex=0;
+        quint64 videoReportDueUs=0, videoFeedbackUs=0, videoLastSentUs=0;
+        bool videoFrameFailed=false;
         jam2::video::Stats videoStats;
         std::atomic<quint64> lastAudioSendUs{0}, audioIntervalUs{3000};
         QString peer, request;
@@ -1192,7 +1194,9 @@ struct UdpMultiplexTransport::Impl {
             if (link->phase!=Phase::Active || !link->socket) continue;
             const auto dropped=link->videoPending.dropped();
             link->videoPending.push(frame);
-            link->videoStats.queueDrops+=link->videoPending.dropped()-dropped;
+            const auto discarded=link->videoPending.dropped()-dropped;
+            link->videoStats.queueDrops+=discarded;
+            link->videoStats.outgoing.failed+=discarded;
             if (link->videoPending.takeRefresh()) videoRefreshRequested=true;
         }
         sendingVideo=true;
@@ -1203,7 +1207,14 @@ struct UdpMultiplexTransport::Impl {
         auto parsed=jam2::video::decode(packet,session,link->introduction,peerId(link->peer),key);
         if (!parsed) { ++link->videoStats.rejectedPackets; return; }
         ++link->videoStats.packetsReceived; link->videoStats.bytesReceived+=packet.size()+28;
-        if (parsed->kind==jam2::video::Kind::Refresh) {
+        if (parsed->kind==jam2::video::Kind::Health) {
+            auto& latest=link->videoStats.feedback;
+            if (sendingVideo && parsed->sequence>videoOffSequence && parsed->sequence<=videoSequence &&
+                parsed->sequence>latest.sequence) {
+                latest=jam2::video::readReport(*parsed);
+                link->videoFeedbackUs=now;
+            }
+        } else if (parsed->kind==jam2::video::Kind::Refresh) {
             if (parsed->sequence>link->videoRefreshSequence) {
                 link->videoRefreshSequence=parsed->sequence; videoRefreshRequested=true; ++link->videoStats.refreshRequests;
             }
@@ -1231,7 +1242,9 @@ struct UdpMultiplexTransport::Impl {
                 const auto id=peerId(peer);
                 auto& stream=videoStreams[id];
                 if (stream.lock()!=link) { videoEndpoint->retire(id); stream=link; }
-                while (auto picture=link->videoReceiver.take()) videoEndpoint->deliver(id,std::move(*picture));
+                while (auto picture=link->videoReceiver.take()) {
+                    if (videoEndpoint->deliver(id,std::move(*picture))) link->videoReportDueUs=now;
+                }
             }
             const auto transmitVideo=[&](const Packet& packet) {
                 const auto encoded=encode(packet,session,link->introduction,key);
@@ -1239,6 +1252,13 @@ struct UdpMultiplexTransport::Impl {
                 if (result.outcome!=jam2::UdpSendOutcome::Sent) { ++link->videoStats.sendDrops; return false; }
                 ++link->videoStats.packetsSent; link->videoStats.bytesSent+=encoded.size()+28; return true;
             };
+            // Repeat the last complete measurement so one lost datagram
+            // cannot hide a window. Its echoed sequence prevents double counting.
+            if (videoEndpoint && link->videoReceiver.stats.receiving && now>=link->videoReportDueUs) {
+                link->videoReportDueUs=now+kReportMs*1000;
+                const auto report=videoEndpoint->deliveryReport(peerId(peer));
+                if (report.sequence) transmitVideo(healthPacket(peerId(config.localToken),report));
+            }
             if (requestRemoteVideoRefresh) link->videoReceiver.refreshNeeded=true;
             if (link->videoReceiver.refreshNeeded && now>=link->videoLastRefreshUs+500000) {
                 transmitVideo({Kind::Refresh,Quality::P720,false,peerId(config.localToken),++videoRequestSequence});
@@ -1246,14 +1266,14 @@ struct UdpMultiplexTransport::Impl {
             }
             if (offDue) { transmitVideo({Kind::Off,Quality::P720,false,peerId(config.localToken),videoOffSequence}); link->videoSending.reset(); }
             if (link->videoSending && now-link->videoQueuedUs>kFrameLifetimeUs) {
-                link->videoSending.reset(); link->videoPending.clear(); ++link->videoStats.staleFrames; videoRefreshRequested=true;
+                link->videoSending.reset(); link->videoPending.clear(); ++link->videoStats.staleFrames; ++link->videoStats.outgoing.failed; videoRefreshRequested=true;
             }
             if (!link->videoSending) {
                 link->videoSending=link->videoPending.take();
                 if (link->videoSending && now-link->videoSending->receivedUs>kFrameLifetimeUs) {
-                    link->videoSending.reset(); link->videoPending.clear(); ++link->videoStats.staleFrames; videoRefreshRequested=true;
+                    link->videoSending.reset(); link->videoPending.clear(); ++link->videoStats.staleFrames; ++link->videoStats.outgoing.failed; videoRefreshRequested=true;
                 }
-                if (link->videoSending) { link->videoIndex=0; link->videoQueuedUs=link->videoSending->receivedUs; }
+                if (link->videoSending) { link->videoFrameFailed=false; link->videoIndex=0; link->videoQueuedUs=link->videoSending->receivedUs; }
             }
             if (!link->videoSending) continue;
             if (now<link->videoNextUs) { wait=(std::min)(wait,link->videoNextUs-now); continue; }
@@ -1266,9 +1286,19 @@ struct UdpMultiplexTransport::Impl {
             const auto offset=static_cast<qsizetype>(link->videoIndex)*kChunkBytes;
             Packet p{Kind::Frame,frame.quality,frame.keyframe,peerId(config.localToken),frame.sequence,
                 static_cast<quint32>(frame.bytes.size()),link->videoIndex,static_cast<quint16>((frame.bytes.size()+kChunkBytes-1)/kChunkBytes),frame.bytes.mid(offset,kChunkBytes)};
-            transmitVideo(p); ++link->videoIndex;
+            if (!transmitVideo(p)) link->videoFrameFailed=true;
+            ++link->videoIndex;
             link->videoNextUs=nextSendUs(now,link->videoNextUs,p.payload.size()+kHeaderBytes+kTagBytes+28,frame.quality);
-            if (link->videoIndex==p.count) link->videoSending.reset();
+            if (link->videoIndex==p.count) {
+                auto& sent=link->videoStats.outgoing;
+                if (link->videoFrameFailed) ++sent.failed;
+                else {
+                    if (link->videoLastSentUs && now>=link->videoLastSentUs+kFreezeMs*1000) ++sent.freezes;
+                    link->videoLastSentUs=now;
+                    ++sent.completed;
+                }
+                link->videoSending.reset();
+            }
             if (link->videoSending || !link->videoPending.empty()) wait=(std::min)(wait,link->videoNextUs-now);
         }
         if (videoEndpoint) {
@@ -1815,7 +1845,11 @@ void UdpMultiplexTransport::stopVideo()
     std::lock_guard lock(impl_->mutex);
     if (!impl_->sendingVideo) return;
     impl_->sendingVideo=false; impl_->videoOffSequence=++impl_->videoSequence; impl_->videoOffNextUs=0;
-    for (const auto& [peer,link] : impl_->links) { (void)peer; link->videoSending.reset(); link->videoPending.clear(); }
+    for (const auto& [peer,link] : impl_->links) {
+        (void)peer; link->videoSending.reset(); link->videoPending.clear();
+        link->videoStats.feedback={}; link->videoFeedbackUs=0; link->videoLastSentUs=0;
+        link->videoStats.outgoing={};
+    }
     impl_->commandWake->notify();
 }
 bool UdpMultiplexTransport::takeVideoRefreshRequest()
@@ -1836,6 +1870,10 @@ std::vector<UdpMultiplexTransport::VideoPeer> UdpMultiplexTransport::takeVideo()
     for (const auto& [peer,link] : impl_->links) {
         if (link->phase!=Phase::Active) continue;
         auto stats=link->videoReceiver.stats;
+        stats.outgoing=link->videoStats.outgoing;
+        if (link->videoFeedbackUs && jam2::monotonic_us()-link->videoFeedbackUs<=
+            (jam2::video::kVideoWindowMs+2*jam2::video::kReportMs)*1000)
+            stats.feedback=link->videoStats.feedback;
         stats.packetsSent=link->videoStats.packetsSent; stats.bytesSent=link->videoStats.bytesSent;
         stats.packetsReceived=link->videoStats.packetsReceived; stats.bytesReceived=link->videoStats.bytesReceived;
         stats.rejectedPackets=link->videoStats.rejectedPackets; stats.sendDrops=link->videoStats.sendDrops;

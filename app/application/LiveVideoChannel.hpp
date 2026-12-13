@@ -27,7 +27,7 @@ inline quint64 nextSendUs(quint64 now,quint64 due,quint64 bytes,Quality quality)
     const auto correction=late<interval ? (std::min)({late,kPacingCorrectionUs,interval/2,interval-kMinSpacingUs}) : 0;
     return now+interval-correction;
 }
-enum class Kind : std::uint8_t { Frame = 1, Off = 2, Refresh = 3 };
+enum class Kind : std::uint8_t { Frame = 1, Off = 2, Refresh = 3, Health = 4 };
 inline bool isVideo(std::span<const std::uint8_t> packet) {
     return packet.size() >= 4 && std::equal(packet.begin(), packet.begin()+4, "J2VC");
 }
@@ -40,6 +40,25 @@ struct Packet {
     quint16 index = 0, count = 0;
     QByteArray payload;
 };
+// A health packet echoes a source frame sequence, independent of the
+// reverse video stream. Keep the existing authenticated envelope.
+inline constexpr int kReportBytes=15;
+inline Packet healthPacket(quint64 sender,const DeliveryReport& report) {
+    Packet p{Kind::Health,report.quality,false,sender,report.sequence};
+    p.payload.resize(kReportBytes);
+    int pos=0;
+    for (auto count : {report.durationMs,report.received,report.missing,report.decoded,
+                       report.freezes,report.queueDrops,report.slowDecodes}) {
+        qToBigEndian(count,p.payload.data()+pos); pos+=2;
+    }
+    p.payload[pos]=report.requestReduction ? 1 : 0;
+    return p;
+}
+inline DeliveryReport readReport(const Packet& p) {
+    if (p.kind!=Kind::Health || p.payload.size()!=kReportBytes) return {};
+    const auto field=[&](int i){return qFromBigEndian<quint16>(p.payload.constData()+2*i);};
+    return {p.sequence,p.quality,field(0),field(1),field(2),field(3),field(4),field(5),field(6),p.payload.back()==1};
+}
 inline QByteArray encode(const Packet& p, quint64 session, quint64 introduction, const QByteArray& key) {
     QByteArray out(kHeaderBytes, '\0');
     out.replace(0, 4, "J2VC"); out[4]=1; out[5]=static_cast<char>(p.kind);
@@ -57,7 +76,7 @@ inline std::optional<Packet> decode(std::span<const std::uint8_t> raw, quint64 s
     quint64 introduction, quint64 sender, const QByteArray& key) {
     if (key.size()!=16 || raw.size()<kHeaderBytes+kTagBytes || raw.size()>kHeaderBytes+kTagBytes+kChunkBytes || !isVideo(raw)) return {};
     const auto get=[&](int at) { return qFromBigEndian<quint64>(raw.data()+at); };
-    if (raw[4]!=1 || raw[5]<1 || raw[5]>3 || !validQuality(raw[6]) || raw[7]>1 ||
+    if (raw[4]!=1 || raw[5]<1 || raw[5]>4 || !validQuality(raw[6]) || raw[7]>1 ||
         get(8)!=session || get(16)!=introduction || get(24)!=sender || !get(32)) return {};
     const QByteArrayView authenticated(reinterpret_cast<const char*>(raw.data()),raw.size()-kTagBytes);
     const auto tag=QMessageAuthenticationCode::hash(authenticated,key,QCryptographicHash::Sha256).first(kTagBytes);
@@ -69,8 +88,14 @@ inline std::optional<Packet> decode(std::span<const std::uint8_t> raw, quint64 s
     if (p.kind==Kind::Frame) {
         if (!p.total || p.total>kMaximumFrameBytes || p.count!=(p.total+kChunkBytes-1)/kChunkBytes ||
             p.index>=p.count || length!=std::min<quint32>(kChunkBytes,p.total-p.index*kChunkBytes)) return {};
-    } else if (length || p.total || p.index || p.count || p.keyframe) return {};
+    } else if (length!=(p.kind==Kind::Health ? kReportBytes : 0) || p.total || p.index || p.count || p.keyframe) return {};
     p.payload=QByteArray(reinterpret_cast<const char*>(raw.data()+kHeaderBytes),length);
+    if (p.kind==Kind::Health) {
+        const auto report=readReport(p);
+        if (quint8(p.payload.back())>1 || report.durationMs<kVideoWindowMs || report.durationMs>kVideoWindowMs+1000 ||
+            !report.received || report.received>256 || report.decoded>256 ||
+            report.freezes>report.decoded || report.slowDecodes>report.decoded) return {};
+    }
     return p;
 }
 

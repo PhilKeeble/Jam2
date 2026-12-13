@@ -45,17 +45,32 @@ struct Frame {
     quint64 sequence = 0;
     quint64 receivedUs = 0;
 };
+inline constexpr int kVideoWindowMs=5000, kReportMs=2000, kFreezeMs=150;
+struct DeliveryReport {
+    // Last source sequence covered by one completed receiver window.
+    quint64 sequence=0;
+    Quality quality=Quality::P720;
+    quint16 durationMs=0, received=0, missing=0, decoded=0, freezes=0, queueDrops=0, slowDecodes=0;
+    bool requestReduction=false;
+};
+struct SendCounters {
+    quint64 completed=0, failed=0, freezes=0;
+};
 // Called by the multiplex worker only. Codecs never run on the network thread.
 struct VideoEndpoint {
     virtual ~VideoEndpoint()=default;
     virtual void attach(std::function<void()> wake)=0;
-    virtual void deliver(quint64 id,Frame frame)=0;
+    // True when this frame closed a new receiver measurement window.
+    virtual bool deliver(quint64 id,Frame frame)=0;
     virtual void retire(quint64 id)=0;
+    virtual DeliveryReport deliveryReport(quint64 id)=0;
     virtual void refresh()=0;
     virtual bool pending() const=0;
     virtual std::optional<Frame> takeEncoded(std::set<quint64>& refreshPeers)=0;
 };
 struct Stats {
+    SendCounters outgoing;
+    DeliveryReport feedback;
     quint64 packetsSent = 0, bytesSent = 0, packetsReceived = 0, bytesReceived = 0;
     quint64 framesReceived = 0, incompleteFrames = 0, staleFrames = 0;
     quint64 rejectedPackets = 0, sendDrops = 0;
