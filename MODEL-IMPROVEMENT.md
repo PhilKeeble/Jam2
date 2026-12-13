@@ -1578,3 +1578,47 @@ for threshold and 90.83/78.74% for sequence. Complete bars were 64.01%,
 53.82% and 55.86%. Sequence recovered the 166 and 200 BPM eight-bar
 performances from half tempo and lost the 230 BPM bebop pulse.
 Keep Beat This as the control and test combined evidence.
+
+### Model selection protocol
+
+Freeze inputs as the SHA-256 of the ordered, concatenated lowercase WAV
+digests (no separators). The local manifests and all recordings stay out
+of Git. No weights were trained. The two groups have no WAV hash in common.
+
+* Development and regression, 192 cases, `r5-training`,
+  `765e0dd2be2cf3c9d040fe383077a38699e7278e2090c0d0530fcba0b57f6ecd`.
+  22 new development examples plus 69 additional fixed Jam2 renders,
+  35 GuitarSet excerpts and the previous 66 cases.
+* Reserved, 156 cases, `r5-reserved`,
+  `1be0fa486ef1866b557e4b27e8b8ddd2c37cb721e292590d9e4c21fa66dc66b3`.
+  22 new examples, 69 additional Jam2 renders and 65 GuitarSet excerpts.
+  Both 22-case sets contain eight fixed mixes, five changing arrangements,
+  one repeated control, five MDB recordings and three eight-bar clips.
+  Different renders can share arrangements. GuitarSet musicians play
+  related material. These are paired checks, not independent song counts.
+
+Compare 70 ms beat/downbeat F1, adjacent complete bars, fixed BPM within
+one, exact pulses per bar and annotated change starts within 500 ms.
+Separate rhythm model selection from the new single-model corrections.
+Require a useful gain in bars or timing on reserved recordings over
+corrected Beat This, without a material loss of ordinary pulse accuracy.
+Check cost and inspect individual losses. Otherwise ship one model.
+
+Direct score fusion (clipped local Beat This logits weighted by 0.65
+in sequence decoding) scored 83.72/69.00 on the older 66 versus
+91.20/78.04 for Beat This. Reject that approach. Check a second grid
+only where bar coverage is poor or strong midpoint attacks suggest a
+half-tempo reading. Prefer a sustained alternate with shared anchors.
+Protect supported odd meters. Use the same measured onset evidence and
+shared spectrogram in both paths.
+
+For a missing inner grouping, test measured bar boundaries with
+multi-scale spectral changes, pulse agreement, attack contrast and
+repeated spectral accents. Contrast 3, 5 and 7 against competitors
+including 2 and 4, correcting for the number of phase groups. Limit
+repairs to one strong enclosed passage of at least eight bars. Reject
+changes that would extend already established mixed meters. In early
+passes an apparent triplet pulse extended across the return to four,
+and a five-beat passage displaced correct earlier bars. Check both
+ends of the candidate and preserve well-supported changes. No named
+song sections or assumed verse/chorus order enter the decision.

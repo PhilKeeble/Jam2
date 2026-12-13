@@ -637,10 +637,25 @@ void rhythmBenchmark(const QJsonArray& cases, const QDir& root, const QString& m
             Analysis a;
             trackPulse(audio, evidence, a);
             row[key] = rhythmScore(ref, duration, a);
+            return a;
         };
-        evaluate(raw, "baseline");
+        const auto baseline = evaluate(raw, "baseline");
         evaluate(threshold, "threshold");
-        evaluate(sequence, "sequence");
+        const auto second = evaluate(sequence, "sequence");
+        row["context"] = row.value(preferExploreGrid(baseline, second, raw.onsetStrength) ? "sequence" : "baseline");
+        auto joint = decodeTatums(tatums, int(input.rows), PulseDecoder::Sequence, &raw);
+        joint.onsetStrength = raw.onsetStrength;
+        evaluate(joint, "joint");
+        auto enhanced = baseline;
+        row["meter_change"] = recoverMeterPassages(input,raw.onsetStrength,enhanced,nullptr);
+        row["single"] = rhythmScore(ref,duration,enhanced);
+        const bool tried = needsSecondGrid(baseline,raw.onsetStrength);
+        row["tried"] = tried;
+        const bool useExplore = tried && preferExploreGrid(baseline, second, raw.onsetStrength);
+        row["selected"] = useExplore;
+        auto combined = useExplore ? second : baseline;
+        row["combined_change"] = recoverMeterPassages(input,raw.onsetStrength,combined,!tried ? nullptr : useExplore ? &baseline : &second);
+        row["combined"] = rhythmScore(ref,duration,combined);
         results.append(row);
     }
     QSaveFile output(out.filePath("rhythm.json"));

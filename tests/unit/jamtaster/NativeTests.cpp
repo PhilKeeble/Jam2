@@ -229,6 +229,44 @@ void testPipelineUtilities()
         "a short passing bass note cannot rewrite a chord, sustained thirds support inversions");
 }
 
+void testMeterPassage()
+{
+    using namespace jamtaster::native;
+    // A metronomic five-beat riff between two stretches in four.
+    // Beat timestamps agree, but bar labels continue on the old phase.
+    constexpr int frames = 160*25;
+    Matrix input{frames,128,std::vector<float>(frames*128)};
+    std::vector<float> flux(frames);
+    Analysis grid;
+    grid.detectedBpm = 120;
+    for (int i = 0; i < 160; ++i) {
+        grid.beats.push_back(.5*i);
+        if (i%4 == 0) grid.downbeats.push_back(.5*i);
+        flux[25*i] = .75f;
+    }
+    grid.pulseRegions = pulseRegions(grid.beats, grid.downbeats);
+
+    require(!recoverMeterPassages(input,flux,grid,nullptr), "no meter evidence in silence");
+    for (int frame = 48*25; frame < 108*25; ++frame)
+        for (int band = 0; band < 128; ++band)
+            input.at(frame,band) = 2.f + float((frame/25)%5 == 0);
+    require(!recoverMeterPassages(input,flux,grid,nullptr), "stable grid lost to internal accents");
+    require(!needsSecondGrid(grid,flux), "stable pulse triggered another session");
+    grid.downbeats.insert(grid.downbeats.begin()+14, 27.);
+    grid.pulseRegions = pulseRegions(grid.beats,grid.downbeats);
+    const auto steady = grid.downbeats;
+    require(!recoverMeterPassages(input,{},grid,nullptr), "missing attacks changed meter");
+    require(!recoverMeterPassages(input,std::vector<float>(frames),grid,nullptr),
+        "meter changed without onsets");
+    require(grid.downbeats == steady, "weak evidence modified the original grid");
+    require(recoverMeterPassages(input,flux,grid,nullptr), "sustained grouping in five missed");
+    require(grid.pulseRegions.size()==3 && grid.pulseRegions[1].pulses==5 &&
+        grid.pulseRegions[1].start==24 && grid.pulseRegions[2].start==54,
+        "grouping lost a boundary");
+    require(grid.beats.size()==160 && grid.beats[110]==55, "meter edit moved the pulse");
+    require(!recoverMeterPassages(input,flux,grid,nullptr), "repeated analysis changed correct bars");
+}
+
 void testExploreRhythm()
 {
     using namespace jamtaster::native;
@@ -258,6 +296,28 @@ void testExploreRhythm()
     require(changed.downbeats.size() == 4 && changed.downbeats.back() == 315/50.f,
         "sequence must follow a change from five to three");
     require(decodeTatums({}, 30, PulseDecoder::Sequence).beats.empty(), "empty grid created beats");
+    BeatAnalysis guide;
+    requireThrows([&] { decodeTatums(input, 360, PulseDecoder::Sequence, &guide); },
+        "guide must use the same spectrogram frames");
+    guide.beatLogits.assign(360, 0);
+    guide.downbeatLogits.assign(360, 0);
+    require(decodeTatums(input, 360, PulseDecoder::Sequence, &guide).beats == changed.beats,
+        "neutral evidence must preserve the sequence");
+    Analysis slow, fast;
+    slow.detectedBpm = 90;
+    fast.detectedBpm = 180;
+    std::vector<float> flux(550);
+    for (int i = 0; i < 32; ++i) {
+        fast.beats.push_back(i/3.);
+        if (i%2 == 0) slow.beats.push_back(i/3.);
+        flux[std::lround(50*i/3.)] = i%2 ? .3f : .2f;
+    }
+    fast.pulseRegions.push_back({0,180,4,7});
+    require(needsSecondGrid(slow,flux), "strong midpoint attacks merit a second grid");
+    require(preferExploreGrid(slow,fast,flux), "corroborated fast pulse should be retained");
+    require(!preferExploreGrid(slow,fast,std::vector<float>(550)), "silent midpoints require caution");
+    slow.beatsPerBar = 5;
+    require(!preferExploreGrid(slow,fast,flux), "a fifth beat must not be reinterpreted as double time");
     requireThrows([&] { decodeTatums(input, 300, PulseDecoder::Threshold); }, "late subdivision accepted");
     input[1].frame = input[0].frame;
     requireThrows([&] { decodeTatums(input, 360, PulseDecoder::Sequence); }, "duplicate subdivision accepted");
@@ -1321,6 +1381,7 @@ int main()
         testWavRoundTrip();
         testWavMixAndCrop();
         testPipelineUtilities();
+        testMeterPassage();
         testExploreRhythm();
         testOfflinePulseTiming();
         testPostprocessBoundaries();

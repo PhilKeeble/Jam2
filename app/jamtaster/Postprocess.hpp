@@ -14,6 +14,11 @@ struct Matrix;
 struct BeatAnalysis;
 
 inline constexpr int kTempoRevision = 14;
+bool recoverMeterPassages(const Matrix& mel, const std::vector<float>& flux,
+    Analysis& base, const Analysis* other);
+bool needsSecondGrid(const Analysis& base, const std::vector<float>& flux);
+bool preferExploreGrid(const Analysis& base, const Analysis& alternate,
+    const std::vector<float>& flux);
 void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& result);
 std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
     const std::vector<double>& downbeats);
