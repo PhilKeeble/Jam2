@@ -195,8 +195,11 @@ Json detectTempo(
     const bool force = request.get("force").boolValue(
         request.get("options").get("force").boolValue(false));
     if (!force && std::filesystem::is_regular_file(jamtaster::native::filesystemIoPath(resultPath))) {
-        emitProgress(100, "tempo", "Using saved tempo analysis");
-        return readJson(resultPath);
+        const auto saved = readJson(resultPath);
+        if (saved.get("revision").integerValue() == jamtaster::native::kTempoRevision) {
+            emitProgress(100, "tempo", "Using saved tempo analysis");
+            return saved;
+        }
     }
 
     const auto model = models / "beat_this.onnx";
@@ -207,12 +210,15 @@ Json detectTempo(
         0, inferenceOptions(request));
     jamtaster::native::BeatThis analyzer(model, threadCount(request), &acceleration);
     const auto analysis = analyzer.analyze(audio);
-    const std::vector<double> beats(analysis.beats.begin(), analysis.beats.end());
+    std::vector<double> beats(analysis.beats.begin(), analysis.beats.end());
     const std::vector<double> downbeats(analysis.downbeats.begin(), analysis.downbeats.end());
+    jamtaster::native::refineCompoundPulse(beats, downbeats);
     const double bpm = jamtaster::native::estimateBpm(beats);
 
     Json result = Json::object();
     result["format"] = "jamtaster-tempo-v1";
+    result["revision"] = jamtaster::native::kTempoRevision;
+    result["raw_beat_count"] = analysis.beats.size();
     result["action"] = "detect_bpm";
     result["input_path"] = absolutePath(input).generic_string();
     result["source_sha256"] = sourceHash;

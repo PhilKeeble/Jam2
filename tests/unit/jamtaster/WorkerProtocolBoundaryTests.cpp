@@ -261,6 +261,18 @@ int main(int argc, char** argv)
         require(sourceHash.size() == 64, "tempo result publishes the complete source hash");
         const QString sourceRoot = QDir(project).absoluteFilePath(
             QStringLiteral("analysis/sources/%1").arg(sourceHash));
+        QJsonObject stale = tempoResult;
+        stale.remove(QStringLiteral("revision"));
+        stale.insert(QStringLiteral("bpm"), 1);
+        writeRequest(sourceRoot, QStringLiteral("tempo"), stale);
+        const WorkerRun refreshed = runWorker(worker,
+            writeRequest(root, QStringLiteral("tempo-refresh"), tempoRequest), root);
+        const auto updated = finalEvent(refreshed, QStringLiteral("result"))
+            .value(QStringLiteral("result")).toObject();
+        require(refreshed.exitCode == 0 && hasProgress(refreshed, QStringLiteral("tempo"), 5) &&
+                updated.value(QStringLiteral("bpm")) == tempoResult.value(QStringLiteral("bpm")) &&
+                updated.value(QStringLiteral("raw_beat_count")).toInt() > 0,
+            "worker recomputes an outdated tempo estimate before returning it");
         const QString stemsRoot = QDir(sourceRoot).absoluteFilePath(QStringLiteral("stems"));
         require(QDir().mkpath(stemsRoot), "cached stem root must be creatable");
         const auto stemAudio = syntheticMusic(22050, 6.0);

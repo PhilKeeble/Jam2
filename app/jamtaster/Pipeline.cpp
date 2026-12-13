@@ -150,10 +150,27 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     started=Clock::now();BeatThis beatModel(options.modelsRoot/"beat_this.onnx",options.threads, &acceleration);const auto beatResult=beatModel.analyze(source);
     acceleration.release(Network::Beat);
     result.analysis.beats.assign(beatResult.beats.begin(),beatResult.beats.end());result.analysis.downbeats.assign(beatResult.downbeats.begin(),beatResult.downbeats.end());
+    refineCompoundPulse(result.analysis.beats, result.analysis.downbeats);
     result.analysis.detectedBpm=estimateBpm(result.analysis.beats);result.analysis.bpm=options.requestedBpm>0?std::round(options.requestedBpm):std::round(result.analysis.detectedBpm);
     result.analysis.beatsPerBar=options.requestedMeter>0?options.requestedMeter:inferMeter(result.analysis.beats,result.analysis.downbeats);
     if(result.analysis.bpm<20||result.analysis.bpm>400)throw std::runtime_error("BPM must be between 20 and 400");
-    timings["beat_tracking_seconds"]=elapsed(started);Json tempo=Json::object();tempo["format"]="jamtaster-tempo-v1";tempo["action"]="detect_bpm";tempo["input_path"]=std::filesystem::absolute(options.input).generic_string();tempo["source_sha256"]=sourceHash;tempo["device"]=acceleration.device(Network::Beat);tempo["bpm"]=result.analysis.detectedBpm;tempo["project_bpm"]=result.analysis.bpm;tempo["beats_per_bar"]=result.analysis.beatsPerBar;tempo["beats"]=jsonNumbers(result.analysis.beats);tempo["downbeats"]=jsonNumbers(result.analysis.downbeats);tempo["elapsed_seconds"]=timings["beat_tracking_seconds"];writeText(sourceRoot/"tempo.json",tempo.dump(2));checkpoint("beat_tracking",27);
+    timings["beat_tracking_seconds"] = elapsed(started);
+    Json tempo = Json::object();
+    tempo["format"] = "jamtaster-tempo-v1";
+    tempo["revision"] = kTempoRevision;
+    tempo["raw_beat_count"] = beatResult.beats.size();
+    tempo["action"] = "detect_bpm";
+    tempo["input_path"] = std::filesystem::absolute(options.input).generic_string();
+    tempo["source_sha256"] = sourceHash;
+    tempo["device"] = acceleration.device(Network::Beat);
+    tempo["bpm"] = result.analysis.detectedBpm;
+    tempo["project_bpm"] = result.analysis.bpm;
+    tempo["beats_per_bar"] = result.analysis.beatsPerBar;
+    tempo["beats"] = jsonNumbers(result.analysis.beats);
+    tempo["downbeats"] = jsonNumbers(result.analysis.downbeats);
+    tempo["elapsed_seconds"] = timings["beat_tracking_seconds"];
+    writeText(sourceRoot / "tempo.json", tempo.dump(2));
+    checkpoint("beat_tracking", 27);
 
     started=Clock::now();const auto chordSource=mixMono(stems.at("other"),stems.at("bass"));const auto chordPath=sourceRoot/"chord-source.wav";writeWavPcm16(chordPath,chordSource);timings["chord_source_preparation_seconds"]=elapsed(started);checkpoint("chord_source_preparation",36);
     started=Clock::now();ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads, &acceleration);result.analysis.chords=convert(chordModel.analyze(chordSource));

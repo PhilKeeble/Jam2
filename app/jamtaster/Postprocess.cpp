@@ -120,6 +120,54 @@ double barRmsDb(const AudioBuffer& audio, double start, double end)
 
 } // namespace
 
+void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats)
+{
+    // Only collapse a partial triplet grid when the bar starts and every
+    // main pulse are already present. Preserve their actual played times.
+    if (downbeats.size() < 5 || beats.empty() || beats.front() != downbeats.front() ||
+        beats.back() != downbeats.back()) return;
+    const double bar = (downbeats.back() - downbeats.front()) / (downbeats.size() - 1);
+    if (bar <= 0) return;
+    for (int pulses : {2, 3, 4}) {
+        const double pulse = bar / pulses;
+        if (pulse < .36 || pulse > 1.1) continue;
+        std::vector<double> main;
+        std::size_t first = 0;
+        int partialBars = 0;
+        std::size_t initialCount = 0;
+        bool varyingCount = false;
+        for (std::size_t i = 1; i < downbeats.size(); ++i) {
+            const double start = downbeats[i - 1], end = downbeats[i];
+            if (std::abs(end - start - bar) > .08 * bar) return;
+            const double unit = (end - start) / (3 * pulses);
+            const auto before = main.size();
+            const auto begin = first;
+            int last = -1;
+            while (first < beats.size() && beats[first] < end) {
+                const double position = (beats[first] - start) / unit;
+                const int slot = static_cast<int>(std::lround(position));
+                if (slot <= last || slot >= 3 * pulses || std::abs(position - slot) > .20) break;
+                last = slot;
+                if (slot % 3 == 0) main.push_back(beats[first]);
+                ++first;
+            }
+            if (first == beats.size() || beats[first] != end || main.size() - before != pulses)
+                break;
+            const int count = static_cast<int>(first - begin);
+            if (count > pulses && count < 3 * pulses) ++partialBars;
+            if (i == 1) initialCount = first;
+            else varyingCount |= first - begin != initialCount;
+        }
+        // A consistent subdivision count could be a deliberate fast meter.
+        if (varyingCount && first == beats.size() - 1 && main.size() == pulses * (downbeats.size() - 1) &&
+            partialBars * 2 >= int(downbeats.size() - 1) && beats.size() >= 2 * main.size()) {
+            main.push_back(beats.back());
+            beats = std::move(main);
+            return;
+        }
+    }
+}
+
 double estimateBpm(const std::vector<double>& beats)
 {
     std::vector<double> intervals;
@@ -128,7 +176,30 @@ double estimateBpm(const std::vector<double>& beats)
         if (value >= 0.2 && value <= 2.0) intervals.push_back(value);
     }
     if (intervals.empty()) throw std::runtime_error("beat tracker returned no regular intervals");
-    return 60.0 / median(std::move(intervals));
+    // The tracker samples at 50 Hz. Taking a median of adjacent spacings
+    // quantizes the tempo even on a perfect click. Fit time versus beat index
+    // over locally continuous runs, then take the typical fitted period.
+    const double period = median(std::move(intervals));
+    std::vector<double> slopes;
+    std::size_t start = 0;
+    for (std::size_t i = 1; i < beats.size(); ++i) {
+        const double delta = beats[i] - beats[i - 1];
+        if (!std::isfinite(delta) || std::abs(delta - period) > .20 * period) {
+            start = i;
+            continue;
+        }
+        const std::size_t span = std::min<std::size_t>(32, i - start);
+        if (span < 3) continue;
+        const double midpoint = .5 * span;
+        double numerator = 0, denominator = 0;
+        for (std::size_t j = 0; j <= span; ++j) {
+            const double x = j - midpoint;
+            numerator += x * (beats[i - span + j] - beats[i - span]);
+            denominator += x * x;
+        }
+        slopes.push_back(numerator / denominator);
+    }
+    return 60.0 / (slopes.empty() ? period : median(std::move(slopes)));
 }
 
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback)

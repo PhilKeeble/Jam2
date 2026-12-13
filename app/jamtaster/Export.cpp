@@ -106,6 +106,14 @@ std::string midiName(int midi)
     return std::string(names[static_cast<std::size_t>((midi%12+12)%12)])+std::to_string(midi/12-1);
 }
 
+bool hasBeatAnchors(const Analysis& analysis, const SectionChoice& section)
+{
+    return section.firstBeat >= 0 && section.beats > 0 &&
+        static_cast<std::size_t>(section.firstBeat) + section.beats < analysis.beats.size() &&
+        analysis.beats[section.firstBeat] == section.start &&
+        analysis.beats[section.firstBeat + section.beats] == section.end;
+}
+
 std::tuple<Json,Json,Json> musicalPatterns(const Analysis& analysis, const SectionChoice& section)
 {
     constexpr int division=4;
@@ -114,11 +122,10 @@ std::tuple<Json,Json,Json> musicalPatterns(const Analysis& analysis, const Secti
     std::vector<const NoteEvent*> bass(static_cast<std::size_t>(total),nullptr);
     std::set<int> chordOnsets,bassOnsets;
     std::vector<double> sourceBeats;
-    const double fixed=60.0/analysis.bpm;
+    const bool anchored = hasBeatAnchors(analysis, section);
     for(int offset=0;offset<=section.beats;++offset) {
-        const int index=section.firstBeat+offset;
-        sourceBeats.push_back(index>=0&&index<static_cast<int>(analysis.beats.size())?analysis.beats[index]:
-            (sourceBeats.empty()?section.start:sourceBeats.back()+fixed));
+        sourceBeats.push_back(anchored ? analysis.beats[section.firstBeat + offset] :
+            section.start + (section.end - section.start) * offset / section.beats);
     }
     sourceBeats.front()=section.start; sourceBeats.back()=section.end;
     auto position=[&](double time) {
@@ -228,6 +235,9 @@ AudioBuffer renderSection(const AudioBuffer& source,const Analysis& analysis,
     const auto target=static_cast<std::size_t>(std::lround(section.beats*60.0*source.sampleRate/analysis.bpm));
     auto cropped=cropAudio(source,section.start,section.end);
     if(!stretch)return cropped;
+    // A full-sample fallback can have more project beats than detected
+    // anchors. Use the two actual endpoints, as for the note grid above.
+    if (!hasBeatAnchors(analysis, section)) return stretchAudio(cropped, target);
 
     const double idealBeat=60.0/analysis.bpm;
     const double sourceDuration=section.end-section.start;
@@ -235,7 +245,6 @@ AudioBuffer renderSection(const AudioBuffer& source,const Analysis& analysis,
     double maximumResidualMs=0.0;
     for(int offset=0;offset<=section.beats;++offset) {
         const int beatIndex=section.firstBeat+offset;
-        if(beatIndex>=static_cast<int>(analysis.beats.size()))break;
         const double mapped=(analysis.beats[static_cast<std::size_t>(beatIndex)]-
             section.start)*globalFactor;
         maximumResidualMs=std::max(maximumResidualMs,
@@ -256,8 +265,6 @@ AudioBuffer renderSection(const AudioBuffer& source,const Analysis& analysis,
     inputBoundaries.reserve(beatOffsets.size());outputBoundaries.reserve(beatOffsets.size());
     for(const int offset:beatOffsets) {
         const int beatIndex=section.firstBeat+offset;
-        if(beatIndex>=static_cast<int>(analysis.beats.size()))
-            throw std::runtime_error("phrase stretch beat boundary is unavailable");
         inputBoundaries.push_back(std::min(cropped.frames(),static_cast<std::size_t>(
             std::max(0.0,std::round((analysis.beats[static_cast<std::size_t>(beatIndex)]-
                 section.start)*source.sampleRate)))));
@@ -354,6 +361,7 @@ JamJarExport exportJamJar(const std::filesystem::path& stagingRoot,
             const double sourceSeconds=representativeRate>0?representativeInputFrames/static_cast<double>(representativeRate):0.0;
             const double outputSeconds=representativeRate>0?representativeOutputFrames/static_cast<double>(representativeRate):0.0;
             Json bankQuantization=Json::object();bankQuantization["role"]=choice.role;bankQuantization["drum_hits"]=drumDiagnostics;bankQuantization["chords"]=musicDiagnostics;
+            bankQuantization["complete_beat_anchors"] = hasBeatAnchors(analysis, choice);
             bankQuantization["fixed_grid_seconds"]=fixedSeconds;bankQuantization["source_audio_seconds"]=sourceSeconds;bankQuantization["output_audio_seconds"]=outputSeconds;
             bankQuantization["source_drift_ms"]=std::round((sourceSeconds-fixedSeconds)*1000000.0)/1000.0;bankQuantization["drift_ms"]=std::round((outputSeconds-fixedSeconds)*1000000.0)/1000.0;
             bankQuantization["time_stretch_enabled"]=timeStretch;bankQuantization["time_factor"]=representativeOutputFrames>0?static_cast<double>(representativeInputFrames)/representativeOutputFrames:1.0;

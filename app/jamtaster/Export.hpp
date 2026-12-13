@@ -11,7 +11,7 @@
 
 namespace jamtaster::native {
 
-inline constexpr std::string_view kAnalysisFormat = "jamtaster-analysis-v2";
+inline constexpr std::string_view kAnalysisFormat = "jamtaster-analysis-v3";
 
 struct JamJarExport {
     std::filesystem::path path;

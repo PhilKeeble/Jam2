@@ -215,6 +215,44 @@ void testPipelineUtilities()
         "bass-root chord fusion");
 }
 
+void testOfflinePulseTiming()
+{
+    using namespace jamtaster::native;
+    for (const double bpm : {68., 88., 105., 128., 131., 187., 214.}) {
+        std::vector<double> beats;
+        for (int i = 0; i <= 64; ++i) {
+            if (i == 24) continue;
+            beats.push_back(std::round(3000 * i / bpm) / 50);
+        }
+        require(std::abs(estimateBpm(beats) - bpm) < .20,
+            "multi-beat fit tolerates tracker quantization and an omitted beat");
+    }
+    requireThrows([] { (void)estimateBpm({0, .05, 4}); }, "no usable beat intervals");
+    require(estimateBpm({1., 1.5}) == 120., "two pulses suffice for a short excerpt");
+
+    std::vector<double> subdivisions, bars, main;
+    for (int i = 0; i <= 48; ++i) {
+        const double time = std::round(1000 * i / 88.) / 50;
+        if (i % 6 == 0) bars.push_back(time);
+        if (i % 3 == 0) main.push_back(time);
+        if (i % 6 != 2 && i % 12 != 5) subdivisions.push_back(time);
+    }
+    auto incomplete = subdivisions;
+    incomplete.erase(incomplete.begin() + 2);
+    const auto original = incomplete;
+    refineCompoundPulse(incomplete, bars);
+    require(incomplete == original, "absent main pulse prevents a speculative compound reading");
+    refineCompoundPulse(subdivisions, bars);
+    require(subdivisions == main && inferMeter(subdivisions, bars) == 2 &&
+            std::abs(estimateBpm(subdivisions) - 88.) < .2,
+        "partial triplet detections preserve the observed dotted-quarter pulse");
+    std::vector<double> straight;
+    for (int i = 0; i <= 24; ++i) straight.push_back(i * .25);
+    const auto unmodified = straight;
+    refineCompoundPulse(straight, {0, 1.5, 3., 4.5, 6.});
+    require(straight == unmodified, "steady six-pulse bars retain their original pulse");
+}
+
 void testPostprocessBoundaries()
 {
     using namespace jamtaster::native;
@@ -445,6 +483,18 @@ void testNativeAnalysisAndJamJarExport()
                 std::string::npos,
         "nonuniform eight-beat export anchors all four stems and reports stretching");
 
+    warped.beats.erase(warped.beats.begin() + 1);
+    warped.downbeats = {0};
+    const auto fallback = chooseSections(warped, 3.6);
+    require(fallback.size() == 1 && fallback.front().beats == 8,
+        "missing downbeats retain the complete excerpt");
+    const auto recovered = exportJamJar(
+        root, "Incomplete", "missing-pulse", stems, warped, fallback, false, true);
+    require(!recovered.quantization.get("A").get("complete_beat_anchors").boolValue(true) &&
+            stretched.quantization.get("A").get("complete_beat_anchors").boolValue() &&
+            recovered.quantization.get("A").get("output_audio_seconds").numberValue() == 4.,
+        "incomplete grid stretches from actual endpoints to exact project length");
+
     std::vector<SectionChoice> tooMany(13, choice);
     requireThrows([&] {
         (void)exportJamJar(root, "Too Many", "source-hash", stems,
@@ -616,6 +666,7 @@ int main()
         testWavRoundTrip();
         testWavMixAndCrop();
         testPipelineUtilities();
+        testOfflinePulseTiming();
         testPostprocessBoundaries();
         testNativeAnalysisAndJamJarExport();
         testNativeStretchLength();

@@ -10,6 +10,8 @@
 
 namespace jamtaster::native {
 
+inline constexpr int kTempoRevision = 2;
+void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& downbeats);
 double estimateBpm(const std::vector<double>& beats);
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback = 4);
 std::string normalizeChord(const std::string& raw);

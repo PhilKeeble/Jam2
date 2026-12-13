@@ -26,6 +26,12 @@ worker log, stem set and report locally. The scorer writes `scores.json`.
 An unset run directory skips the optional corpus CTest. A pass means the
 measurements completed. No minimum musical accuracy is asserted.
 
+Use `--short` for six eight-bar GuitarSet excerpts. Pass
+`--reuse-stems-from artifacts/jamtasting/run-01` to reuse the four stem
+WAVs of a previous run for the same corpus. The script checks the input
+hash in the stem manifest and separation model hashes first. Compare
+downstream times separately from full cold runs.
+
 The runner reports any worker failure as a nonzero exit. On the specific
 missing beat boundary error during phrase stretching it also retries once
 without stretching. If that succeeds, score the run as usual and inspect

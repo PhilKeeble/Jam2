@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import wave
@@ -102,7 +103,30 @@ def guitar(track):
                 chords=chords)
 
 
+def eight_bars(track, output):
+    """Crop by the accompaniment grid, never by predictions from the worker."""
+    case = guitar(track)
+    name = case["id"] + "-8bars"
+    stop = case["downbeats"][8]
+    audio = output / (name + ".wav")
+    with wave.open(str(case["audio"])) as source, wave.open(str(audio), "wb") as dest:
+        count = round(stop * source.getframerate())
+        if case["beats"][0] != 0 or count > source.getnframes():
+            raise ValueError(f"Invalid excerpt bounds for {track}")
+        dest.setparams(source.getparams())
+        dest.writeframes(source.readframes(count))
+    return dict(case, id=name, audio=audio, sections=[],
+                beats=[t for t in case["beats"] if t < stop],
+                downbeats=case["downbeats"][:8],
+                chords=[dict(c, end=min(c["end"], stop)) for c in case["chords"] if c["start"] < stop])
+
+
 def references(args, output):
+    if args.short:
+        for track in ["01_Rock1-130-A", "02_SS1-68-E", "03_Funk2-108-Eb",
+                      "04_Jazz1-130-D", "02_BN2-131-B", "01_Jazz2-187-F#"]:
+            yield eight_bars(track, output)
+        return
     if args.private:
         for item in json.loads(args.private.read_bytes()):
             audio = (args.private.parent / item["audio"]).resolve()
@@ -150,14 +174,35 @@ def retry_export(output, i):
     return analyse(output, f"{i}-unstretched", request) == 0
 
 
+def reuse_stems(previous, output, run):
+    old = json.loads((previous / "references.json").read_bytes())
+    for index in range(4):
+        key = f"htdemucs_ft_{index}.onnx"
+        if old["models"][key] != run["models"][key]:
+            raise ValueError(f"Changed separation model: {key}")
+    for item in run["cases"]:
+        path = Path("analysis/sources") / item["sha256"]
+        info = json.loads((previous / path / "stems.json").read_bytes())
+        if info["source_sha256"] != item["sha256"]:
+            raise ValueError(f"Wrong stems for {item['id']}")
+        dest = output / path / "stems"
+        dest.mkdir(parents=True)
+        for name in ["drums.wav", "bass.wav", "other.wav", "vocals.wav"]:
+            shutil.copyfile(previous / path / "stems" / name, dest / name)
+    run["options"]["reuse_stems"] = True
+    run["stems_from"] = str(previous.resolve())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory for this run")
     parser.add_argument("--corpus", type=Path, default=ROOT / "artifacts/articulation-all-profiles-audio")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--holdout", action="store_true")
+    group.add_argument("--short", action="store_true", help="Eight-bar solo guitar excerpts")
     group.add_argument("--private", type=Path, help="Local aligned reference JSON")
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--reuse-stems-from", type=Path, help="Copy matching separation outputs for iteration")
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -171,6 +216,8 @@ def main():
     settings = dict(threads=4, directml=not args.cpu, seed=0)
     run = dict(cases=cases, options=settings, worker=digest(WORKER),
                models={f.name: digest(f) for f in sorted((COMPONENT / "models").glob("*.onnx"))})
+    if args.reuse_stems_from:
+        reuse_stems(args.reuse_stems_from, output, run)
     (output / "references.json").write_text(json.dumps(run, indent=2), encoding="utf-8")
     if args.prepare_only:
         return
