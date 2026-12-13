@@ -147,6 +147,33 @@ def references(args, output):
     def render(form):
         return jam2(renders[form], args.corpus)
 
+    if args.round4:
+        evaluation = args.round4 == "evaluation"
+        # Freeze these choices before inspecting scores. GuitarSet may repeat
+        # compositions across performers, so count distinct recordings only.
+        forms = (["punk-16", "jpop-rock-18", "bossa-abac-32", "minor-blues-12-8",
+                  "jazz-blues-12", "country-pop-16"] if evaluation else
+                 ["rock-blues-12-8", "punk-8", "country-12", "soul-12-8",
+                  "bebop-blues-12", "modal-atmospheric-20"])
+        pairs = ([("house-32", "country-16"), ("modal-atmospheric-12", "modal-atmospheric-16"),
+                  ("trap-24", "trap-24")] if evaluation else
+                 [("jpop-idol-16", "jpop-rock-24"), ("modal-groove-8", "bossa-aaba-32"),
+                  ("boombap-12", "boombap-12")])
+        for form in forms:
+            yield render(form)
+        for first, second in pairs:
+            yield arrangement(render(first), render(second), output, first + "_" + second)
+        for name in (["SpeedMetal", "CoolJazz"] if evaluation else ["Grunge", "LatinJazz"]):
+            yield mdb(name)
+        return
+    if args.guitar4:
+        tracks = (["04_SS3-84-Bb", "05_Funk3-98-A", "04_Rock3-117-Bb", "05_Jazz2-110-Bb",
+                   "04_BN2-166-Ab", "05_Rock1-90-C#"] if args.guitar4 == "evaluation" else
+                  ["00_Rock2-85-F", "01_Jazz3-137-Eb", "00_SS2-107-Ab", "01_BN1-147-Gb",
+                   "00_Funk2-119-G", "01_Rock3-148-C"])
+        for track in tracks:
+            yield eight_bars(track, output)
+        return
     if args.changes or args.unseen_changes:
         # The joins are changes of material, irrespective of song form.
         # Include a repeated performance with no change and a change of
@@ -279,6 +306,8 @@ def main():
     group.add_argument("--changes", action="store_true", help="Abrupt musical contrast and repetition")
     group.add_argument("--unseen-changes", action="store_true", help="Reserved contrasts and guitar tracks")
     group.add_argument("--transitions", action="store_true", help="Meter change and no-change controls")
+    group.add_argument("--round4", choices=("development", "evaluation"), help="Fresh arrangements and styles")
+    group.add_argument("--guitar4", choices=("development", "evaluation"), help="Additional eight-bar performances")
     group.add_argument("--short", action="store_true", help="Eight-bar solo guitar excerpts")
     group.add_argument("--private", type=Path, help="Local aligned reference JSON")
     group.add_argument("--quick-from", type=Path, help="Measure quick chords against a scored run")

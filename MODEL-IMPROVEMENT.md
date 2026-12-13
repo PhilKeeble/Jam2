@@ -1108,3 +1108,63 @@ returned four instead of two. Bebop had the right pulse count and
   `models-91739b69827fd918`. The model ZIP is 486,933,559 bytes and
   contains ten verified ONNX graphs, their sidecars and the notice.
   No upload. Publish the matching model release with the app rollout.
+
+## Round four ? harmony, musical timing and integrated validation
+
+Approved scope on `jamtasting`, starting at `5a4e7d9`. Retain the existing
+models, procedural voicing choices and live clock. The target for riffs is
+the implied chord, including meaningful bass changes. Do not infer exact
+fingerings or store individual strings. Keep audio and transcriptions local.
+
+- [ ] Freeze matched development and evaluation baselines, including
+  isolated and separated performances. Keep old results as regression data.
+- [ ] Share the quality vocabulary across analysis and Jam2. Test
+  contextual riff and quick recognition on distinct performances.
+- [ ] Compare local pulse speeds, beat phase, bar starts and subdivisions.
+- [ ] Represent discrete meter, grouping and tempo changes independently
+  of musical cuts. Edit in the metronome and retain through JamJar conversion.
+- [ ] Verify sample continuity and grid integrity for seeks, loops, recording,
+  arrangement, timing transitions and exactly four peers including impaired
+  networks and late joins. Discuss any fundamental sync redesign first.
+- [ ] Test conservative musical boundaries with repeats, breaks and returns.
+- [ ] Tune bass note onset, octave and overlap decisions.
+- [ ] Tune percussion attacks, lane decisions and dynamics.
+- [ ] Evaluate retained settings on reserved recordings and report accuracy,
+  speed, resource cost, export behaviour, regressions and remaining limits.
+
+### Frozen split
+
+Use `--round4 development` and `--round4 evaluation` for six Jam2 forms,
+two A?B?A arrangements, one repeated control and two MDB mixes per split.
+Use `--guitar4` with the same split names for six separate eight-bar
+performances each. The backing repertoire can recur. Use the corresponding
+`instruments.py --round4` for two FiloBass, two Groove and the two matching
+MDB drum-only performances per split. Only labelled kick/snare events
+are compared between MDB mixes and stems. Never count the paired recordings
+as independent songs. These split names distinguish tuning use within
+round four, and imply nothing about upstream training. Reserve evaluation
+scores until candidate settings are locked. Recheck the previous private
+Spiritbox and Polyphia alignments for beat, grouping and boundary regressions.
+Avoid using guitar tabs as full-mix chord truth.
+
+### Baseline checks
+
+The 11 new development mixes (`r4-dev0`) took 211.2 s of worker time
+with separation. Beat/downbeat F1 was 88.82/74.73%. Three of four musical
+joins were proposed, all correct within 500 ms. One of four changes in
+pulse speed or grouping matched. Across nine chord-labelled mixes exact
+agreement was 47.97% and root agreement was 63.27%. The 60 BPM five-pulse
+piece was counted in two at 120.1 BPM. Six short performances (`r4-gtr0`)
+scored 98.97/96.00% beat/downbeat F1, 66.19% strict, 71.75% identity,
+95.00% root and zero cuts. Quick original-audio results (`r4-quick0`)
+were 64.44%, 68.26% and 93.94%. The rock excerpt with seven single-note
+reference labels is useful for root tracking but says little about quality.
+
+On two development FiloBass performances (`r4-inst0`) raw and final
+pitch/onset F1 were 63.78% and 72.20%. On the two Groove recordings
+drum F1 fell from 78.64% raw to 77.85% final. The slow performance had
+65 spurious tom predictions, including 27 added by repetition repair.
+The matched MDB recordings scored 98.02% kick and 85.04% snare on
+isolated drums, 98.01% and 81.28% after separation. The isolated runs
+used CPU and the full mixes used DirectML, so repeat with the same
+provider before assigning the difference solely to separation.

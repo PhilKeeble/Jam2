@@ -137,6 +137,16 @@ python tools/jamtaster/benchmark.py artifacts/jamtasting/voices --private artifa
 Set `JAM2_TASTE_RUN` to the prepared folder and use the quick preview
 commands above. Use different output folders on subsequent passes.
 
+## Round four
+
+Use `--round4 development` or `--round4 evaluation` on benchmark.py for
+the matched Jam2 and MDB runs, and `--guitar4` with the same split names
+for short recordings. Run instruments.py with the same `--round4` choice
+to prepare separate FiloBass, Groove and drum-only MDB controls. Use the
+resulting instruments.json with `--private`. Match MDB pairs by id and
+verify that the mix digest matches the isolated case's `mix_sha256`.
+Keep the evaluation results sealed during tuning.
+
 ## Instrument studies
 
 Use the research environment above with mido 1.3.3 to prepare the following
