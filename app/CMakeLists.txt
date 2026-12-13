@@ -733,6 +733,9 @@ if(APPLE)
         platform/Jam2MacPermissions.mm
         "${JAM2_GUI_MACOS_ICON}"
     )
+    # Qt expands @...@ before CMake fills in the bundle properties. Keep
+    # ${...} in the template and re-stage the app on plist-only changes.
+    set_property(TARGET jam2 APPEND PROPERTY LINK_DEPENDS "$<TARGET_BUNDLE_CONTENT_DIR:jam2>/Info.plist")
     set_target_properties(jam2 PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/platform/Info.plist.in"
         MACOSX_BUNDLE_BUNDLE_NAME "Jam2"

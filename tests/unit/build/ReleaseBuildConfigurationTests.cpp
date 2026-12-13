@@ -65,6 +65,21 @@ int main(int argc, char** argv) {
         QFile plist(QDir(QFileInfo(executable).absolutePath()).filePath(QStringLiteral("../Info.plist")));
         require(plist.open(QIODevice::ReadOnly) && plist.readAll().contains("<key>NSCameraUsageDescription</key>"),
             "the public app declares why it requests camera access");
+        const auto bundleValue = [&](const QString& key) {
+            const auto result = run(QStringLiteral("/usr/bin/plutil"),
+                {QStringLiteral("-extract"), key, QStringLiteral("raw"), plist.fileName()}, source);
+            require(result.exitCode == 0, "the public app has readable bundle metadata");
+            return result.output.trimmed();
+        };
+        require(bundleValue("CFBundleIdentifier") == "com.jam2.app",
+            "native open and save panels need the Jam2 bundle identifier for their preferences domain");
+        require(bundleValue("CFBundleExecutable") == QFileInfo(executable).fileName() &&
+                bundleValue("CFBundleName") == "Jam2" && bundleValue("CFBundleIconFile") == "jam2.icns",
+            "the public app declares its executable, name and icon");
+        const QString version = cacheValue(cache, "CMAKE_PROJECT_VERSION");
+        require(!version.isEmpty() && bundleValue("CFBundleVersion") == version &&
+                bundleValue("CFBundleShortVersionString") == version,
+            "the public app declares its configured release version");
         // Qt hides the registration function in optimized macOS builds.
         const auto symbols = run(QStringLiteral("/usr/bin/nm"), {QStringLiteral("-U"), executable}, source);
         require(symbols.exitCode == 0 &&
