@@ -1,0 +1,162 @@
+# JamTaster accuracy benchmark
+
+Use this benchmark before changing inference, post-processing or export. It runs
+the staged Release worker on real WAVs. Python 3.11+ handles corpus formats and
+job submission. The native CTest computes the scores. Neither step trains a
+model or sends data to a service.
+
+## Reproduce a run on Windows
+
+Run from the repository root in PowerShell. The first command builds the
+staged worker. The second builds the native scorer and checks its metrics.
+
+```powershell
+cmd.exe /d /c "call compile.cmd --in-dev-shell"
+cmd.exe /d /c "call compile.cmd --in-dev-shell --tests unit --test-name jamtaster_accuracy_metrics"
+python tools/jamtaster/benchmark.py artifacts/jamtasting/run-01
+$env:JAM2_TASTE_RUN = (Resolve-Path artifacts/jamtasting/run-01).Path
+$ctest = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_CTEST_COMMAND:INTERNAL=').Line.Split('=')[1]
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+Remove-Item Env:JAM2_TASTE_RUN
+```
+
+Use a new output directory each time. The runner pins input, worker and model
+SHA-256s in `references.json`, forces a fresh analysis and saves each request,
+worker log, stem set and report locally. The scorer writes `scores.json`.
+An unset run directory skips the optional corpus CTest. A pass means the
+measurements completed. No minimum musical accuracy is asserted.
+
+The runner reports any worker failure as a nonzero exit. On the specific
+missing beat boundary error during phrase stretching it also retries once
+without stretching. If that succeeds, score the run as usual and inspect
+`retried_without_stretch`. Count this as a failed normal export. Other missing
+reports fail scoring. Keep the worker logs.
+
+Use `--cpu` to disable DirectML or `--prepare-only` to inspect references
+without inference. Use `--holdout` only after fixing the approach and
+thresholds. This reserves a fusion track, a country waltz, a swing recording
+and a different guitarist playing funk. These are held out from Jam2 tuning.
+We cannot establish what the pretrained models saw during training.
+
+## Local inputs
+
+* The frozen Jam2 renders come from
+  `artifacts/articulation-all-profiles-audio/full-form-corpus.json` and its WAVs.
+  Use the recipe's final chord plan, including substitutions. A bar has
+  `beats_per_bar / tempo_pulse_units` tempo pulses. Check the computed length
+  against the rendered audio. For the 40-bar section test, concatenate
+  16 bars of pop, 8 of funk and the pop again at 102 BPM. Score only the two
+  splice positions. Other changes inside each render may also be audible.
+* [MDB Drums](https://github.com/CarlSouthall/MDBDrums) under
+  `datasets/mdb-drums/MDB Drums` supplies full mixes, beat positions and
+  kick/snare onsets. Preserve the dataset's attribution and terms.
+* [GuitarSet](https://guitarset.weebly.com/) under
+  `datasets/guitarset/extracted/GuitarSet` supplies microphone recordings of
+  accompaniment, beat positions and the manually verified performed chord
+  annotation. Nominal grid times can differ from a player's attack times.
+
+To generate a separate Jam2 corpus on a new checkout, run
+`release\jam2.exe debug run tools\scenarios\jamtaster-reference-corpus.json`
+and wait for the completed `artifacts/jamtasting/generated/native-manifest.json`.
+Pass `--corpus artifacts/jamtasting/generated` to the runner. The scenario
+uses the historical seed namespace. Renderer changes can change the audio.
+Check the hashes before comparing two runs. Keep one render set fixed for
+each experiment.
+
+### Private recordings
+
+Use `--private path/to/reference.json` with a local JSON array. Each entry
+requires a unique `id`, an `audio` WAV path relative to the JSON, its
+`sha256`, and increasing `beats` and `downbeats` arrays in seconds. Optional
+fields are `bpm`, `signature`, `pulses` per bar, `sections` (internal transition
+times only), `kick`, `snare` and `chords` (objects with `start`, `end` and
+`label`). Omit a single BPM or pulse count on changing material. Omit any
+unverified annotations. Keep purchased sources, conversions, references and
+results in local ignored directories.
+
+For a score, expand repeats, alternate endings and jumps, then apply the
+tempo and meter map. Check alignment against transients and printed time
+markers near both ends and after tempo changes, independently of JamTaster.
+A guitar part alone rarely establishes the full harmony. Keep score-based
+boundaries separate from hand-verified audio boundaries. For commercial
+recordings even two masters of the same song can differ in offset and speed.
+
+## Interpreting scores
+
+* Event matching maximizes one-to-one matches and then minimizes absolute
+  timing error. Tolerances are 70 ms for beats and downbeats, 50 ms for kicks
+  and snares, 200 ms for chord changes and 500 ms for section boundaries.
+  F1 is twice the matches divided by reference plus predicted count. Mean
+  absolute error covers matched events only. Missing annotations are unscored.
+* BPM uses the unrounded estimate. Pulse count tests bar grouping. It cannot
+  distinguish a written 6/8 from 2/4 on pulse count alone.
+* Chord scores measure the fraction of labelled seconds with the correct root
+  and with both root and quality. Gaps count as misses. Enharmonic spellings
+  and common quality aliases are equivalent. Ignore inversions for these two
+  metrics. Preserve other extensions and alterations literally. This strict
+  score penalizes unsupported labels and some equivalent voicings. Exclude
+  no-chord and unknown reference spans. Chord changes ignore inversions.
+* `btc_vocabulary_fraction` reports the share of reference time whose literal
+  quality matches one of the original 14 BTC qualities after alias handling.
+  `btc_vocabulary_accuracy` measures root and quality over just that subset.
+  The vocabulary stays fixed when comparing a future model.
+* Replay the production ChordMini adapter on the saved other + bass stems
+  using the worker's chord device when available. This includes the adapter's
+  smoothing. Check both device fields. Compare with the worker's final
+  labels after all context and grid processing. Replaying with changed code
+  can change the adapter result, so save each run's scores before editing.
+* Compare inferred structures and exported section starts separately. Ignore
+  the first section start and the end of the file. This test measures boundary
+  placement only. It does not grade section names or repeated-section identity.
+
+## First development baseline
+
+Release at `70a0911`, DirectML on RTX 4090, four worker threads, seed 0.
+Both chord passes used DirectML. Values below are percentages except BPM.
+The final two columns measure root and quality together.
+
+| Input | Reference → detected BPM | Beat F1 | Downbeat F1 | ChordMini | Final |
+|---|---:|---:|---:|---:|---:|
+| Jam2 house | 128 → 130.43 | 99.2 | 97.0 | 84.0 | 82.9 |
+| Jam2 pop 6/8 | 88 → 250.00 | 59.3 | 94.1 | 94.2 | 93.4 |
+| Jam2 riff 5/4 | 132 → 130.43 | 99.0 | 32.4 | 57.0 | 31.9 |
+| Jam2 jazz waltz | 82 → 81.08 | 98.0 | 88.9 | 76.6 | 80.3 |
+| Jam2 jazz AABA | 110 → 111.11 | 99.6 | 98.5 | 70.2 | 68.6 |
+| Jam2 pop–funk–pop | 102 → 103.45 | 100.0 | 98.8 | 64.6 | 63.6 |
+| MDB reggae | — → 111.11 | 100.0 | 100.0 | — | — |
+| MDB bebop | — → 111.11 | 68.3 | 85.9 | — | — |
+| MDB fusion | — → 111.11 | 98.2 | 95.1 | — | — |
+| GuitarSet Jazz2 110 | 110 → 111.11 | 99.2 | 97.0 | 34.4 | 23.4 |
+| GuitarSet Jazz3 150 | 150 → 150.00 | 99.2 | 97.0 | 26.9 | 26.7 |
+| GuitarSet BN1 129 | 129 → 130.43 | 90.9 | 96.0 | 19.8 | 18.7 |
+
+Eleven of twelve normal exports completed. The 6/8 case required the
+unstretched retry. The 40-bar arrangement produced seven internal boundaries,
+one of which matched the two known splices. Treat this small development set
+as a collection of failure cases. It cannot establish accuracy across genres.
+
+All six generated chord plans fit the original quality vocabulary after
+ignoring inversions. Only 60.7% of the annotated seconds in the three guitar
+performances fit. An omitted fifth or an added colour tone can put a label
+outside the strict vocabulary even if a simpler chord is musically useful.
+On GuitarSet Jazz2, the adapter matched 55.0% of the supported seconds and the
+final analysis matched 37.5%. Both vocabulary and downstream choices matter.
+
+## Material for further comparisons
+
+The local [Harmonix Set](https://github.com/urinieto/harmonixset) contains
+beat, downbeat and section annotations for 912 songs. Rush's Limelight and
+The Camera Eye are useful changing-meter candidates once matching recordings
+are aligned. [Isophonics](https://isophonics.net/content/reference-annotations-beatles)
+offers chord, beat and structure references for the Beatles. Check the issue
+and annotation confidence on each track. The local
+[FiloBass study](https://zenodo.org/records/10265335/files/000059.pdf)
+includes score and performance timing material for a separate bass test.
+
+For larger chord vocabularies, trial the pretrained
+[Jiang et al. model](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition)
+with an explicit extended chord dictionary and compare it with
+[ChordFormer](https://github.com/mwaseemrandhawa/ChordFormer).
+Both represent chord components. Check the decoder vocabulary, inversion
+handling, size, latency, weight redistribution terms and ONNX compatibility
+separately before considering integration. The baseline uses neither model.

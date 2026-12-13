@@ -110,6 +110,9 @@ two derivative partitions carry the same restriction.
 
 ## Validation
 
+For beat, meter, chord, drum and section measurements, see the
+[accuracy benchmark and baseline](../../tools/jamtaster/README.md).
+
 The normal Jam2 build compiles the worker and stages it with the application.
 Use the Release build and the JamTaster model, Demucs, pipeline and worker
 protocol CTests. On a Windows DirectML test machine set

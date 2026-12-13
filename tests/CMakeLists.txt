@@ -1373,6 +1373,21 @@ if(WIN32)
             "PATH=path_list_prepend:${JAM2_TEST_ONNXRUNTIME_DIR}")
 endif()
 
+add_executable(jam2_jamtaster_accuracy EXCLUDE_FROM_ALL unit/jamtaster/AccuracyTests.cpp)
+jam2_configure_test_target(jam2_jamtaster_accuracy)
+target_link_libraries(jam2_jamtaster_accuracy PRIVATE jamtaster_core Qt6::Core)
+add_test(NAME jamtaster_accuracy_metrics COMMAND jam2_jamtaster_accuracy)
+add_test(NAME jamtaster_accuracy_corpus COMMAND jam2_jamtaster_accuracy
+    "${JAM2_TEST_JAMTASTER_MODELS_DIR}")
+set_tests_properties(jamtaster_accuracy_metrics PROPERTIES LABELS "unit;jamtaster" TIMEOUT 30)
+set_tests_properties(jamtaster_accuracy_corpus PROPERTIES
+    LABELS "integration;jamtaster;benchmark" SKIP_RETURN_CODE 77 TIMEOUT 600)
+if(WIN32)
+    set_tests_properties(jamtaster_accuracy_metrics jamtaster_accuracy_corpus PROPERTIES
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:${JAM2_TEST_ONNXRUNTIME_DIR}")
+endif()
+
 add_executable(jam2_jamtaster_model_tests EXCLUDE_FROM_ALL
     unit/jamtaster/ModelBoundaryTests.cpp)
 jam2_configure_test_target(jam2_jamtaster_model_tests)
@@ -2191,6 +2206,7 @@ add_custom_target(jam2_tests_unit
         jam2_detail_section_edit_tests
         jam2_plugin_bridge_tests
         jamtaster_tests
+        jam2_jamtaster_accuracy
         jam2_jamtaster_model_tests
         jam2_jamtaster_demucs_tests
         jam2_jamtaster_pipeline_tests

@@ -1,0 +1,14 @@
+{
+  "schema": "jam2-debug-scenario",
+  "run_id": "articulation-all-profiles-audio",
+  "operation": "validate.music-full-form-corpus",
+  "profile": "fast",
+  "artifacts": {
+    "root": "../../artifacts/jamtasting/generated"
+  },
+  "corpus": {
+    "render_audio": true,
+    "matched_complexity_seeds": true,
+    "samples_per_cell": 2
+  }
+}

@@ -1,0 +1,347 @@
+#include "Acceleration.hpp"
+#include "ChordMini.hpp"
+#include "Hash.hpp"
+#include "Wav.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
+#include <QSaveFile>
+#include <QStringList>
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using Times = std::vector<double>;
+using namespace jamtaster::native;
+
+void check(bool ok, const char* message)
+{
+    if (!ok) throw std::runtime_error(message);
+}
+
+QJsonObject readObject(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        throw std::runtime_error("Cannot open " + path.toStdString());
+    const auto document = QJsonDocument::fromJson(file.readAll());
+    check(document.isObject(), "Expected JSON object");
+    return document.object();
+}
+
+Times times(const QJsonValue& value, double duration)
+{
+    check(value.isArray(), "Missing event array");
+    Times result;
+    for (const auto entry : value.toArray()) {
+        const double t = entry.toDouble(-1);
+        check(t >= 0 && t <= duration && (result.empty() || t > result.back()),
+              "Invalid, duplicate or unsorted timestamp");
+        result.push_back(t);
+    }
+    return result;
+}
+
+// One-to-one matching. Among maximum-cardinality matches, minimize timing error.
+struct Match {
+    int count = 0;
+    double error = 0;
+};
+
+Match better(Match a, Match b)
+{
+    if (a.count != b.count) return a.count > b.count ? a : b;
+    return a.error < b.error ? a : b;
+}
+
+QJsonObject events(const Times& reference, const Times& prediction, double tolerance)
+{
+    std::vector<Match> row(prediction.size() + 1);
+    for (double expected : reference) {
+        Match diagonal;
+        for (std::size_t i = 1; i < row.size(); ++i) {
+            const Match previous = row[i];
+            row[i] = better(row[i], row[i - 1]);
+            const double delta = std::abs(expected - prediction[i - 1]);
+            if (delta <= tolerance + 1e-9)
+                row[i] = better(row[i], {diagonal.count + 1, diagonal.error + delta});
+            diagonal = previous;
+        }
+    }
+    const auto [matches, error] = row.back();
+    QJsonObject result{{"expected", int(reference.size())}, {"predicted", int(prediction.size())},
+                       {"matched", matches}, {"tolerance_ms", tolerance * 1000}};
+    if (!reference.empty()) result["recall"] = double(matches) / reference.size();
+    if (!prediction.empty()) result["precision"] = double(matches) / prediction.size();
+    if (!reference.empty() || !prediction.empty())
+        result["f1"] = 2.0 * matches / (reference.size() + prediction.size());
+    if (matches) result["mae_ms"] = 1000 * error / matches;
+    return result;
+}
+
+struct Harmony {
+    int root;
+    QString quality;
+    bool operator==(const Harmony&) const = default;
+};
+
+// Keep the reference vocabulary independent of JamTaster's own normalizer.
+// Inversions are excluded from quality. Unrecognized extensions remain distinct.
+Harmony chord(QString label)
+{
+    if (label == "N" || label == "X" || label == "-") return {-1, {}};
+    label = label.section('/', 0, 0);
+    static const QMap<QChar, int> roots{{'C', 0}, {'D', 2}, {'E', 4}, {'F', 5},
+                                        {'G', 7}, {'A', 9}, {'B', 11}};
+    check(!label.isEmpty() && roots.contains(label[0]), "Invalid chord root");
+    const int letter = roots.value(label[0]);
+    label.remove(0, 1);
+    const int accidental = label.startsWith('#') ? 1 : label.startsWith('b') ? -1 : 0;
+    if (accidental) label.remove(0, 1);
+    if (label.startsWith(':')) label.remove(0, 1);
+    static const QMap<QString, QString> aliases{
+        {"maj", ""}, {"min", "m"}, {"maj6", "6"}, {"min6", "m6"}, {"min7", "m7"},
+        {"hdim7", "m7b5"}, {"minmaj7", "mMaj7"}, {"min9", "m9"}, {"7(#9)", "7#9"},
+        {"7(b9)", "7b9"}, {"maj(9)", "add9"}, {"min(9)", "madd9"}};
+    return {(letter + accidental + 12) % 12, aliases.value(label, label)};
+}
+
+struct Span {
+    double start;
+    double end;
+    Harmony harmony;
+};
+using Spans = std::vector<Span>;
+
+Spans spans(const QJsonValue& value, double duration)
+{
+    check(value.isArray(), "Missing chords");
+    Spans result;
+    for (const auto item : value.toArray()) {
+        const auto o = item.toObject();
+        const double start = o["start"].toDouble(-1);
+        const double end = o["end"].toDouble(-1);
+        check(start >= 0 && end > start && end <= duration + .001 &&
+              (result.empty() || start >= result.back().end - 1e-7), "Invalid chord interval");
+        result.push_back({start, end, chord(o["label"].toString())});
+    }
+    return result;
+}
+
+Times changes(const Spans& spans)
+{
+    Times result;
+    for (std::size_t i = 1; i < spans.size(); ++i) {
+        if (spans[i].harmony.root >= 0 && spans[i-1].harmony.root >= 0 &&
+            spans[i].harmony != spans[i-1].harmony)
+            result.push_back(spans[i].start);
+    }
+    return result;
+}
+
+QJsonObject harmonyScore(const Spans& reference, const Spans& predicted)
+{
+    // Fix the comparison vocabulary at the 14 qualities of the original BTC adapter.
+    static const QStringList btc{"m", "", "dim", "aug", "m6", "6", "m7", "mMaj7",
+                                 "maj7", "7", "dim7", "m7b5", "sus2", "sus4"};
+    double duration = 0, root = 0, quality = 0, supported = 0, supportedCorrect = 0;
+    for (const auto& ref : reference) {
+        if (ref.harmony.root < 0) continue;
+        duration += ref.end - ref.start;
+        const bool inVocabulary = btc.contains(ref.harmony.quality);
+        if (inVocabulary) supported += ref.end - ref.start;
+        for (const auto& p : predicted) {
+            const double dt = std::min(p.end, ref.end) - std::max(p.start, ref.start);
+            if (dt <= 0 || p.harmony.root != ref.harmony.root) continue;
+            root += dt;
+            if (p.harmony == ref.harmony) {
+                quality += dt;
+                if (inVocabulary) supportedCorrect += dt;
+            }
+        }
+    }
+    check(duration > 0, "No labelled harmony");
+    QJsonObject result{{"seconds", duration}, {"root", root / duration},
+                       {"root_and_quality", quality / duration},
+                       {"btc_vocabulary_fraction", supported / duration},
+                       {"changes", events(changes(reference), changes(predicted), .200)}};
+    if (supported > 0) result["btc_vocabulary_accuracy"] = supportedCorrect / supported;
+    return result;
+}
+
+QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QString& directory,
+                  const QString& models)
+{
+    const auto input = report["input"].toObject();
+    check(input["sha256"] == ref["sha256"], "Reference and worker audio differ");
+    const double duration = input["duration_seconds"].toDouble();
+    const auto a = report["analysis"].toObject();
+    check(duration > 0 && report["detected_bpm"].toDouble() > 0 && a["beats_per_bar"].toInt() > 0,
+          "Incomplete analysis");
+    QJsonObject result{{"id", ref["id"]}, {"source", ref["source"]}, {"sha256", ref["sha256"]},
+                       {"seconds", duration}, {"device", report["configuration"].toObject()["device"]},
+                       {"pipeline_seconds", report["timings"].toObject()["total_seconds"]},
+                       {"detected_bpm", report["detected_bpm"]}, {"project_bpm", a["bpm"]},
+                       {"detected_pulses", a["beats_per_bar"]}};
+    for (const auto key : {"beats", "downbeats"}) {
+        const auto expected = times(ref[key], duration);
+        check(!expected.empty(), "No reference beats or downbeats");
+        result[key] = events(expected, times(a[key], duration), .070);
+    }
+    if (ref.contains("bpm")) {
+        const double bpm = ref["bpm"].toDouble();
+        check(bpm > 0, "Invalid reference BPM");
+        result["reference_bpm"] = bpm;
+        result["bpm_absolute_error"] = std::abs(report["detected_bpm"].toDouble() - bpm);
+    }
+    if (ref.contains("pulses")) {
+        check(ref["pulses"].toInt() > 0, "Invalid reference pulses");
+        result["reference_pulses"] = ref["pulses"];
+        result["pulse_count_correct"] = ref["pulses"] == a["beats_per_bar"];
+        result["written_signature"] = ref["signature"];
+    }
+    if (ref.contains("sections")) {
+        const auto expected = times(ref["sections"], duration);
+        for (const QString key : {"structures", "selected_sections"}) {
+            const auto sections = key == "structures" ? a[key] : report[key];
+            check(sections.isArray(), "Missing sections");
+            QJsonArray starts;
+            const auto entries = sections.toArray();
+            for (int i = 1; i < entries.size(); ++i) starts.append(entries[i].toObject()["start"]);
+            result[key] = events(expected, times(starts, duration), .5);
+        }
+    }
+    for (const auto key : {"kick", "snare"}) {
+        if (!ref.contains(key)) continue;
+        check(a["drums"].isArray(), "Missing drums");
+        Times hits;
+        for (const auto item : a["drums"].toArray()) {
+            const auto hit = item.toObject();
+            if (hit["lane"].toString().toLower() == key) hits.push_back(hit["time"].toDouble());
+        }
+        std::sort(hits.begin(), hits.end());
+        result[key] = events(times(ref[key], duration), hits, .050);
+    }
+    if (ref.contains("chords")) {
+        const auto reference = spans(ref["chords"], duration);
+        result["final_chords"] = harmonyScore(reference, spans(a["chords"], duration));
+        // Repeat the adapter on the identical stem mix, before bass fusion and grid snapping.
+        const auto stems = QFileInfo(directory).filesystemFilePath() / "stems";
+        const auto mix = mixMono(readWav(stems / "other.wav"), readWav(stems / "bass.wav"));
+        const auto root = QFileInfo(models).filesystemFilePath();
+        const auto devices = report["inference"].toObject()["models"].toObject();
+        const auto device = devices["chordmini_btc"].toObject()["device"].toString("cpu");
+        Acceleration acceleration(root, Workload::AnalysisWithStems,
+            1 + std::llround(duration * 44100) / 441, {.directML = device == "directml"});
+        ChordMini model(root / "chordmini_btc.onnx", 4, &acceleration);
+        Spans raw;
+        const auto adapter = model.analyze(mix);
+        for (const auto& c : adapter.chords)
+            raw.push_back({c.start, c.end, chord(QString::fromStdString(c.label))});
+        result["chordmini_worker_device"] = device;
+        result["chordmini_replay_device"] = acceleration.device(Network::Chord);
+        result["chordmini"] = harmonyScore(reference, raw);
+    }
+    return result;
+}
+
+void benchmark(const QString& directory, const QString& models)
+{
+    const QDir root(directory);
+    const auto run = readObject(root.filePath("references.json"));
+    const auto cases = run["cases"].toArray();
+    check(!cases.isEmpty(), "Empty benchmark");
+    const auto model = QFileInfo(models).filesystemFilePath() / "chordmini_btc.onnx";
+    check(QString::fromStdString(sha256File(model)) == run["models"].toObject()["chordmini_btc.onnx"].toString(),
+          "ChordMini weights differ from analysis");
+    QJsonArray rows;
+    for (qsizetype i = 0; i < cases.size(); ++i) {
+        const auto ref = cases.at(i).toObject();
+        std::cout << "Scoring " << ref["id"].toString().toStdString() << std::endl;
+        const QString hash = ref["sha256"].toString();
+        check(hash.size() == 64 && hash == QString::fromStdString(
+            sha256File(QFileInfo(ref["audio"].toString()).filesystemFilePath())), "Changed reference audio");
+        const auto folder = root.filePath("analysis/sources/" + hash);
+        auto row = score(ref, readObject(folder + "/analysis.json"), folder, models);
+        row["retried_without_stretch"] = root.exists(QString("request-%1-unstretched.json").arg(i));
+        rows.append(row);
+    }
+    QSaveFile output(root.filePath("scores.json"));
+    const auto bytes = QJsonDocument(QJsonObject{{"cases", rows}, {"worker", run["worker"]},
+        {"models", run["models"]}, {"options", run["options"]}}).toJson();
+    check(output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit(),
+          "Cannot write benchmark scores");
+}
+
+void metricTests()
+{
+    const auto e = events({0, .5, 1}, {.02, .46, .51, 1.08}, .070);
+    check(e["matched"].toInt() == 2 && std::abs(e["mae_ms"].toDouble() - 15) < 1e-8 &&
+          std::abs(e["f1"].toDouble() - 4.0 / 7) < 1e-8, "One-to-one assignment");
+    check(events({0, .1}, {.06, .17}, .070)["matched"].toInt() == 2, "Tolerance boundary");
+    check(events({1}, {}, .5)["f1"].toDouble(-1) == 0 && !events({}, {}, .5).contains("f1"),
+          "Empty detections");
+    check(chord("Bb:maj6/3") == chord("A#6") && chord("D:hdim7") == chord("Dm7b5") &&
+          chord("C:9") != chord("C7") && chord("C:maj6") != chord("Cm"), "Quality aliases");
+    const auto h = harmonyScore({{0, 3, chord("C")}, {3, 4, chord("Fm")}, {4, 5, chord("N")}},
+                                {{0, 1, chord("C")}, {1, 3, chord("C7")}});
+    check(h["root"].toDouble() == .75 && h["root_and_quality"].toDouble() == .25,
+          "Duration weighting and missing predictions");
+    check(changes({{0, 1, chord("C")}, {1, 2, chord("C/E")}, {2, 3, chord("C7")}}) == Times{2},
+          "A repeated chord or changed inversion alone is not a quality change");
+    const auto limited = harmonyScore({{0, 1, chord("C:maj6")}, {1, 4, chord("C9")}},
+                                      {{0, 1, chord("C6")}, {1, 4, chord("C7")}});
+    check(limited["btc_vocabulary_fraction"].toDouble() == .25 &&
+          limited["btc_vocabulary_accuracy"].toDouble() == 1 &&
+          limited["root_and_quality"].toDouble() == .25 &&
+          !harmonyScore({{0, 1, chord("Cm9")}}, {}).contains("btc_vocabulary_accuracy"),
+          "Unsupported extensions must stay visible in the full score");
+    auto rejects = [](auto operation) {
+        try { operation(); } catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("Accepted invalid reference");
+    };
+    rejects([] { times(QJsonArray{.4, .3}, 1); });
+    rejects([] { times(QJsonArray{0, 4}, 2); });
+    rejects([] { spans(QJsonArray{QJsonObject{{"start", 1}, {"end", .5}, {"label", "F"}}}, 2); });
+    rejects([] { chord("?"); });
+
+    const QJsonObject reference{{"sha256", "fixture"}, {"beats", QJsonArray{0, .5, 1}},
+        {"downbeats", QJsonArray{0}}, {"sections", QJsonArray{1}}, {"bpm", 120}, {"pulses", 3}};
+    const QJsonArray boundaries{QJsonObject{{"start", 0}}, QJsonObject{{"start", 1.4}}};
+    const QJsonObject analysis{{"beats", QJsonArray{0, .52}}, {"downbeats", QJsonArray{0}},
+        {"beats_per_bar", 4}, {"bpm", 121}, {"structures", boundaries}};
+    const QJsonObject report{{"input", QJsonObject{{"sha256", "fixture"}, {"duration_seconds", 2}}},
+        {"detected_bpm", 120.75}, {"analysis", analysis}, {"selected_sections", QJsonArray{boundaries.first()}}};
+    const auto row = score(reference, report, {}, {});
+    check(row["bpm_absolute_error"].toDouble() == .75 && !row["pulse_count_correct"].toBool(true) &&
+          row["beats"].toObject()["matched"].toInt() == 2 && !row.contains("final_chords") &&
+          row["structures"].toObject()["matched"].toInt() == 1 &&
+          row["selected_sections"].toObject()["matched"].toInt(-1) == 0, "Worker report scoring");
+    rejects([&] { score(reference, {}, {}, {}); });
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try {
+        metricTests();
+        if (argc == 2) {
+            const auto directory = qEnvironmentVariable("JAM2_TASTE_RUN");
+            if (directory.isEmpty()) return 77;
+            benchmark(directory, QString::fromLocal8Bit(argv[1]));
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
