@@ -8,6 +8,7 @@
 #include <QThread>
 #include <QSet>
 #include <QColor>
+#include <cmath>
 #include <iostream>
 #include <future>
 #include <vector>
@@ -227,13 +228,56 @@ void codec(Acceleration mode) {
         require(rejoined.decode(*refresh,error).size()==image.size(),"new decoder could not start at the requested keyframe");
     }
 }
+void nv12Ranges() {
+    constexpr int width=258,height=6,yPitch=267,uvPitch=271;
+    const QSize size(width,height);
+    for (auto range : {QVideoFrameFormat::ColorRange_Full,QVideoFrameFormat::ColorRange_Video,
+                       QVideoFrameFormat::ColorRange_Unknown}) {
+        QVideoFrameFormat format(size,QVideoFrameFormat::Format_NV12);
+        format.setColorRange(range);
+        QVideoFrame source(format);
+        require(source.map(QVideoFrame::WriteOnly),"map NV12 range test input");
+        for (int plane=0;plane<2;++plane)
+            for (int row=0;row<height/(plane+1);++row)
+                for (int x=0;x<width;++x)
+                    source.bits(plane)[row*source.bytesPerLine(plane)+x]=uchar(x+row+plane);
+        source.unmap();
+        std::array<uchar,yPitch*height> y;
+        std::array<uchar,uvPitch*height/2> uv;
+        const bool full=range==QVideoFrameFormat::ColorRange_Full;
+        for (bool destinationFull : {false,true}) {
+            y.fill(42); uv.fill(42);
+            const bool copied=copyNv12(source,size,y.data(),yPitch,uv.data(),uvPitch,destinationFull);
+            require(copied==(!destinationFull || full) && !source.isMapped(),"unexpected NV12 range or mapping");
+            for (int plane=0;plane<2;++plane) {
+                const auto* data=plane ? uv.data() : y.data();
+                const auto pitch=plane ? uvPitch : yPitch;
+                for (int row=0;row<height/(plane+1);++row) for (int x=0;x<pitch;++x) {
+                    const int sample=(x+row+plane)%256;
+                    int expected=sample;
+                    if (!copied || x>=width) expected=42;
+                    else if (full && !destinationFull)
+                        expected=plane ? 128+std::lround((sample-128)*224./255.) : 16+std::lround(sample*219./255.);
+                    require(data[row*pitch+x]==expected,"incorrect NV12 sample or overwritten row padding");
+                }
+            }
+        }
+        require(!copyNv12(source,size,y.data(),width-1,uv.data(),uvPitch),"accepted short luma pitch");
+        require(!copyNv12(source,size,y.data(),yPitch,uv.data(),width-1),"accepted short chroma pitch");
+        require(!copyNv12(source,{width-2,height},y.data(),yPitch,uv.data(),uvPitch),"bypassed NV12 resize");
+        source.setMirrored(true);
+        require(!copyNv12(source,size,y.data(),yPitch,uv.data(),uvPitch),"bypassed NV12 mirroring");
+    }
+}
 // Hold a native frame across codec teardown and remap it on the consumer
 // thread. Distinct chroma bands catch misplaced UV after padded luma rows.
 QVideoFrame retainedPicture(Quality quality,Acceleration mode) {
     Encoder encoder(mode);
     Decoder decoder(mode);
     const auto size=resolution(quality);
-    QVideoFrame source(QVideoFrameFormat(size,QVideoFrameFormat::Format_NV12));
+    QVideoFrameFormat format(size,QVideoFrameFormat::Format_NV12);
+    format.setColorRange(quality==Quality::P1080 ? QVideoFrameFormat::ColorRange_Full : QVideoFrameFormat::ColorRange_Video);
+    QVideoFrame source(format);
     require(source.map(QVideoFrame::WriteOnly),"map native input");
     for (int y=0;y<size.height();++y)
         std::memset(source.bits(0)+y*source.bytesPerLine(0),126,size.width());
@@ -386,7 +430,7 @@ double cpuSeconds() {
     return seconds(usage.ru_utime)+seconds(usage.ru_stime);
 #endif
 }
-void participant(Acceleration mode) {
+void participant(Acceleration mode,bool fullRange) {
 #if defined(_WIN32)
     // Match the multiplex timer scope while sending video. With no multiplex
     // in this isolated workload, a 1 ms wait can otherwise last a full tick.
@@ -397,7 +441,9 @@ void participant(Acceleration mode) {
     const auto size=resolution(Quality::P1080);
     std::array<QVideoFrame,8> pictures;
     for (int index=0;auto& image : pictures) {
-        image=QVideoFrame(QVideoFrameFormat(size,QVideoFrameFormat::Format_NV12));
+        QVideoFrameFormat format(size,QVideoFrameFormat::Format_NV12);
+        format.setColorRange(fullRange ? QVideoFrameFormat::ColorRange_Full : QVideoFrameFormat::ColorRange_Video);
+        image=QVideoFrame(format);
         require(image.map(QVideoFrame::WriteOnly),"Could not allocate NV12 input");
         for (int y=0;y<size.height();++y) {
             auto* row=image.bits(0)+y*image.bytesPerLine(0);
@@ -447,7 +493,7 @@ void participant(Acceleration mode) {
         <<" rate_retries="<<result.encoderStats.rateRetries<<" fallback="<<result.encoderStats.fallback.toStdString()<<'\n';
     require(result.encoderStats.poolCreations==1,"steady NV12 input recreated its buffer pool");
 #endif
-    std::cout<<"1080p NV12 hw_encode="<<result.encoderStats.hardware<<" encode_fps="<<result.encodedFrames/seconds
+    std::cout<<"1080p NV12 full_range="<<fullRange<<" hw_encode="<<result.encoderStats.hardware<<" encode_fps="<<result.encodedFrames/seconds
         <<" process_cpu_cores="<<(cpuSeconds()-cpu)/seconds<<" conversion_mean_us="<<double(result.conversionUs)/result.encodedFrames
         <<" encode_mean_us="<<double(result.encodeUs)/result.encodedFrames<<" decode_mean_us="<<double(result.decodeUs)/result.decodedFrames<<'\n';
     for (const auto& output : result.decoded) {
@@ -490,13 +536,15 @@ int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
     try {
         if (app.arguments().contains("--participant")) {
-            participant(app.arguments().contains("--software") ? Acceleration::Software : Acceleration::Automatic);
+            participant(app.arguments().contains("--software") ? Acceleration::Software : Acceleration::Automatic,
+                        app.arguments().contains("--full-range"));
             return 0;
         }
 #ifdef Q_OS_MACOS
         for (auto mode : {Acceleration::Automatic,Acceleration::Software})
             std::async(std::launch::async,videoToolboxBuffers,mode).get();
 #endif
+        nv12Ranges();
         wire(); nativeLayout(); orderedFrames(); quality(); cadence(); std::async(std::launch::async,codec,Acceleration::Automatic).get(); std::async(std::launch::async,codec,Acceleration::Software).get(); std::async(std::launch::async,detailedCodecBudget).get(); worker(); workerBurst(); std::cout<<"video wire, ordered reference queues, expiry, recovery, bounded native H264 and worker passed\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }
 }

@@ -14,10 +14,6 @@ look into what python is left, cpp might still be calling some like the fuzzer
 
 user preference schema keeps growing to account for odler profiles, make sure removed before release
 
-maybe look at bringing track seeking back in
-
-jamtaster didnt use GPU when it was avaialble
-
 trimming in track view restarts track, seeking?, more daw like? 
 
 in the 3 pooper jam, jacks wifi network caused me and james to have higher latency between eachother when it shouldnt have needed too. It should have only increased latency between jack and me for example.
@@ -28,13 +24,10 @@ Look into improving the models for accuracy around beats / sections / signature 
 
 ## Bugs Global
 
-robbie recorded bars 5 but i heard bar 1, only of first - fixed
-record shortcut - fixed
+
 
 ## Bugs - Windows
 
-look into media foundation for hardware acceleration for the CPU models
-sometimes webcam drops between windows and mac but not sure why
 
 
 ## Bugs - MacOS

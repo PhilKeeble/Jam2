@@ -36,17 +36,39 @@ inline bool nativeNv12Layout(const QVideoFrame& frame,QSize size) {
 #endif
         !frame.mirrored() && !format.isMirrored();
 }
-// Copy only visible pixels from padded planes.
-inline bool copyNv12(QVideoFrame frame,QSize size,uchar* y,int yPitch,uchar* uv,int uvPitch,bool fullRange=false) {
-    if (!nativeNv12Layout(frame,size) ||
-        (frame.surfaceFormat().colorRange()==QVideoFrameFormat::ColorRange_Full)!=fullRange ||
+// Write visible samples straight into the encoder buffer. VideoToolbox can
+// match either input range. Media Foundation uses video range for both.
+inline bool copyNv12(QVideoFrame frame,QSize size,uchar* y,int yPitch,uchar* uv,int uvPitch,bool destinationFull=false) {
+    const bool sourceFull=frame.surfaceFormat().colorRange()==QVideoFrameFormat::ColorRange_Full;
+    if (!nativeNv12Layout(frame,size) || (destinationFull && !sourceFull) ||
         yPitch<size.width() || uvPitch<size.width() || !frame.map(QVideoFrame::ReadOnly)) return false;
     const bool valid=frame.planeCount()==2 && frame.bytesPerLine(0)>=size.width() && frame.bytesPerLine(1)>=size.width()
         && frame.mappedBytes(0)>=qsizetype(frame.bytesPerLine(0))*size.height()
         && frame.mappedBytes(1)>=qsizetype(frame.bytesPerLine(1))*size.height()/2;
     if (valid) {
-        for (int i=0;i<size.height();++i) std::memcpy(y+i*yPitch,frame.bits(0)+i*frame.bytesPerLine(0),size.width());
-        for (int i=0;i<size.height()/2;++i) std::memcpy(uv+i*uvPitch,frame.bits(1)+i*frame.bytesPerLine(1),size.width());
+        const bool reduce=sourceFull && !destinationFull;
+        const auto copyPlane=[&](int plane,uchar* dst,int pitch,int rows) {
+            const auto* src=frame.bits(plane);
+            const int stride=frame.bytesPerLine(plane), width=size.width();
+            // Y maps to 16..235. UV maps to 16..240 about neutral 128.
+            const unsigned scale=plane==0 ? 219u : 224u;
+            const unsigned offset=plane==0 ? 16u*255u : 128u*(255u-224u);
+            for (int row=0;row<rows;++row) {
+                auto* out=dst+row*pitch;
+                const auto* in=src+row*stride;
+                if (!reduce) {
+                    std::memcpy(out,in,width);
+                } else {
+                    for (int x=0;x<width;++x) {
+                        // Exact rounded division by 255 using 16-bit intermediates.
+                        const auto value=quint16(scale*in[x]+offset+128u);
+                        out[x]=uchar((value+(value>>8))>>8);
+                    }
+                }
+            }
+        };
+        copyPlane(0,y,yPitch,size.height());
+        copyPlane(1,uv,uvPitch,size.height()/2);
     }
     frame.unmap();
     return valid;

@@ -26,7 +26,7 @@ void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam
     std::array<std::array<qint64,4>,4> lastDecoded{},maxGap{},firstPicture{};
     qint64 phaseStart=0;
     Quality expected=Quality::P720;
-    std::array<quint64,4> encodedCount{},maxBytes{},maxEncodeUs{},maxDecodeUs{},captureDrops{},decodeDrops{};
+    std::array<quint64,4> encodedCount{},nativeCount{},maxBytes{},maxEncodeUs{},maxDecodeUs{},captureDrops{},decodeDrops{};
     std::array<Settings,4> settings;
     for (int i=0;i<4;++i) {
         workers[i]=std::make_shared<Worker>();
@@ -74,6 +74,7 @@ void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam
             captureDrops[i]+=result.droppedCapture; decodeDrops[i]+=result.decodeQueueDrops;
             maxEncodeUs[i]=std::max(maxEncodeUs[i],result.encodeMaxUs); maxDecodeUs[i]=std::max(maxDecodeUs[i],result.decodeMaxUs);
             encodedCount[i]+=result.encodedFrames; maxBytes[i]=std::max(maxBytes[i],result.maxBytes);
+            if (result.encoderStats.nativeInput) nativeCount[i]+=result.encodedFrames;
             if (result.encodedFrames && i==0 && encodedCount[i]%30==0)
                 std::cout<<"hardware encode="<<result.encoderStats.hardware<<" fallback="<<result.encoderStats.fallback.toStdString()<<'\n';
             for (auto it=result.decoded.begin();it!=result.decoded.end();++it) {
@@ -228,6 +229,17 @@ void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam
     workers[0]->configure(settings[0]);
     std::array<QVideoFrame,4> cameras;
     for (int i=0;i<4;++i) {
+        // Exercise both NV12 ranges alongside two RGB cameras in the same jam.
+        if (i==0 || i==2) {
+            QVideoFrameFormat format(resolution(settings[i].quality),QVideoFrameFormat::Format_NV12);
+            format.setColorRange(i==0 ? QVideoFrameFormat::ColorRange_Full : QVideoFrameFormat::ColorRange_Video);
+            cameras[i]=QVideoFrame(format);
+            require(cameras[i].map(QVideoFrame::WriteOnly),"map four-peer NV12 input");
+            std::memset(cameras[i].bits(0),90+i*20,cameras[i].mappedBytes(0));
+            std::memset(cameras[i].bits(1),128,cameras[i].mappedBytes(1));
+            cameras[i].unmap();
+            continue;
+        }
         QImage pixels(resolution(settings[i].quality),QImage::Format_RGB32);
         pixels.fill(QColor(60,110,140+i*20));
         cameras[i]=picture(pixels);
@@ -262,6 +274,7 @@ void runWebcamCodecMesh(CandidateNetwork& network,std::array<std::unique_ptr<jam
         }
     }
     network.datagramForwarder={};
+    require(nativeCount[0]>=30 && nativeCount[2]>=30,"full or limited NV12 camera failed to stay on the native path");
     require(losses[0] && losses[2] && reduced,"sustained selective video loss did not trigger a targeted reduction");
     for (auto& peer : peers) { peer->setVideoEndpoint({}); peer->stopVideo(); }
     const auto drainStart=time.elapsed(); while (time.elapsed()-drainStart<300) { pump(); QThread::msleep(1); }
