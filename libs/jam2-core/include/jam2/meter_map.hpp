@@ -31,6 +31,7 @@ struct MeterSegment {
     int beat = 0;
     double seconds = 0;
     PatternSnapshot pattern{};
+    int step = 0;
 
     double secondsPerBeat() const noexcept {
         return 60.0 / (pattern.bpm * pattern.tempo_pulse_units);
@@ -80,7 +81,8 @@ public:
             p.tempo_pulse_units = item.pulse;
             p.play_mask_low = (1ULL << item.beats) - 1;
             p.accent_mask_low = item.accents;
-            segments_.push_back({item.bar, beat, last.timeAtBeat(beat), sanitize(p)});
+            const int step = last.step + (beat - last.beat) * last.pattern.division;
+            segments_.push_back({item.bar, beat, last.timeAtBeat(beat), sanitize(p), step});
         }
     }
 
@@ -112,6 +114,27 @@ public:
         int i = std::max(s.beat,static_cast<int>(beat));
         if (frameAtBeat(i+1,rate) <= frame) ++i;
         return i;
+    }
+
+    struct ClickStep {
+        const PatternSnapshot* pattern = nullptr;
+        std::int64_t start = 0, end = 0;
+        std::uint64_t index = 0;
+        int step = 0;
+    };
+
+    ClickStep clickAtFrame(std::int64_t frame, int rate) const noexcept {
+        const auto& s = atFrame(frame, rate);
+        const auto& p = s.pattern;
+        const double stepSeconds = s.secondsPerBeat() / p.division;
+        const auto boundary = [&](std::int64_t i) {
+            return std::llround((s.seconds + i * stepSeconds) * rate);
+        };
+        const auto estimate = (double(frame) / rate - s.seconds) / stepSeconds;
+        auto local = static_cast<std::int64_t>(std::max(0.0, estimate));
+        if (boundary(local + 1) <= frame) ++local;
+        const auto index = std::uint64_t(s.step) + local;
+        return {&p, boundary(local), boundary(local + 1), index, int(local % p.step_count)};
     }
 
     int beatsForEnd(std::int64_t end, int rate) const noexcept {

@@ -568,6 +568,8 @@ add_executable(jam2 MACOSX_BUNDLE
     cli/CliStats.hpp
     cli/CliEntrypoint.hpp
     cli/NetworkRuntime.cpp
+    gui/SectionTimingDialog.cpp
+    gui/SectionTimingDialog.hpp
     gui/ArrangementEditorDialog.cpp
     gui/ArrangementEditorDialog.hpp
     gui/AudioDeviceUiSupport.cpp

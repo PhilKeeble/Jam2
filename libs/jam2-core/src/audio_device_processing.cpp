@@ -947,6 +947,9 @@ void mix_metronome_click(
     const auto sourceSpans = control->prepared_source
         ? control->prepared_source->playbackSpans(engineFrame, output.size())
         : std::span<const PreparedTrackSource::PlaybackSpan>{};
+    const auto& timing = control->section_timing.beginBlock();
+    const metronome::MeterMap* previousMap = nullptr;
+    metronome::MeterMap::ClickStep mappedStep;
     std::size_t sourceSpan = 0;
     auto lastPatternFrame = control->metronome_pattern_source_frame.load(std::memory_order_relaxed);
     std::uint32_t clickPeak = 0;
@@ -1036,12 +1039,24 @@ void mix_metronome_click(
                 previousInCountIn == inCountIn &&
                 previousPosition != (std::numeric_limits<std::uint64_t>::max)() &&
                 position == previousPosition + 1ULL;
-            if (tempo.rate_ppm != 1000000) {
+            const auto* map = inCountIn ? nullptr : timing.at(rawFrame);
+            const auto* stepPattern = &pattern;
+            if (map) {
+                const auto frameInMap = static_cast<std::int64_t>(
+                    (std::min)(position, std::uint64_t{1} << 52));
+                if (previousMap != map || frameInMap < mappedStep.start || frameInMap >= mappedStep.end)
+                    mappedStep = map->clickAtFrame(frameInMap, static_cast<int>(sampleRate));
+                stepPattern = mappedStep.pattern;
+                stepIndex = mappedStep.index;
+                patternStep = mappedStep.step;
+                stepOffset = tempo.rate_ppm == 1000000 ? frameInMap - mappedStep.start :
+                    static_cast<std::uint64_t>(std::max(0.0, (sourcePosition - mappedStep.start) / tempo.rate()));
+            } else if (tempo.rate_ppm != 1000000) {
                 stepIndex = position / interval;
                 stepOffset = static_cast<std::uint64_t>(std::max(0.0,
                     (sourcePosition - static_cast<double>(stepIndex) * interval) / tempo.rate()));
                 patternStep = static_cast<int>(stepIndex % static_cast<std::uint64_t>(pattern.step_count));
-            } else if (sequential) {
+            } else if (sequential && !previousMap) {
                 ++stepOffset;
                 if (stepOffset == interval) {
                     stepOffset = 0;
@@ -1057,14 +1072,15 @@ void mix_metronome_click(
                 patternStep = static_cast<int>(
                     stepIndex % static_cast<std::uint64_t>(pattern.step_count));
             }
+            previousMap = map;
             const auto voice = inCountIn
                 ? metronome::ClickVoice::CountIn
                 : metronome::ClickVoice::Normal;
             rendered = waveBank != nullptr && waveBank->preparedFor(sampleRate)
                 ? waveBank->render(
-                    pattern, patternStep, stepOffset, level, voice, clickSound)
+                    *stepPattern, patternStep, stepOffset, level, voice, clickSound)
                 : metronome::render_pattern_step_sample(
-                    pattern,
+                    *stepPattern,
                     patternStep,
                     stepOffset,
                     sampleRate,

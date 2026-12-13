@@ -2225,6 +2225,11 @@ QWidget* MainWindowPages::buildMetronomePage(MainWindow& w)
     timingForm->addRow(QStringLiteral("Meter"), meterEditor);
     timingForm->addRow(QStringLiteral("Tempo counts"), w.metronomeTempoPulseBox_);
     timingForm->addRow(QStringLiteral("Division"), w.metronomeDivisionBox_);
+    w.timingMapButton_ = new QPushButton(QStringLiteral("Timing map"), timingCard);
+    w.timingMapButton_->setToolTip(QStringLiteral("Change tempo, meter or accents by bar in the active section"));
+    registerMetronomeControl(*w.timingMapButton_, "timing-map", "metronome.pattern");
+    timingForm->addRow(w.timingMapButton_);
+    QObject::connect(w.timingMapButton_, &QPushButton::clicked, &w, [&w] { w.editSectionTiming(); });
     settings->addWidget(timingCard, 1);
 
     auto* clickCard = new QGroupBox(QStringLiteral("Click"), content);

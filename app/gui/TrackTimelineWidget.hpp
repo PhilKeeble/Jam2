@@ -1,5 +1,6 @@
 #pragma once
 #include "TrackWidgets.hpp"
+#include "meter_map.hpp"
 #include "TrackEditController.hpp"
 #include "TrackRecordingOptions.hpp"
 #include <QSet>
@@ -72,6 +73,7 @@ public:
         return playheadMs_;
     }
     QVector<jam2::gui::GuiVirtualControl> guiVirtualControls() const override;
+    void setMeterMap(std::shared_ptr<const jam2::metronome::MeterMap> map);
     void setGridPosition(qint64, bool, double, int, int);
     void setLiveRecordingEndFrame(qint64);
     void setRemoteRecordingStates(QMap<QString, QString>, bool);
@@ -283,6 +285,9 @@ private:
     Gesture gesture_;
     qint64 extent() const;
     qint64 frameAt(int x, bool snap) const;
+    std::shared_ptr<const jam2::metronome::MeterMap> meterMap_;
+    int closestBeat(qint64 frame) const;
+    QString barBeatLabel(int beat) const;
     qint64 snapSeekFrame(qint64 frame) const;
     int xAt(qint64 frame) const;
     int rowAt(int y) const;

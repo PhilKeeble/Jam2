@@ -1254,11 +1254,35 @@ void TrackTimelineWidget::setGridLockEnabled(bool enabled)
     snapButton_->setChecked(enabled);
 }
 
+void TrackTimelineWidget::setMeterMap(std::shared_ptr<const jam2::metronome::MeterMap> map)
+{
+    if (meterMap_ == map) return;
+    gesture_ = {};
+    meterMap_ = std::move(map);
+    update();
+}
+
+int TrackTimelineWidget::closestBeat(qint64 frame) const
+{
+    if (!meterMap_) return static_cast<int>(std::llround(frame / (rate_ * 60.0 / bpm_ / pulses_)));
+    const int beat = meterMap_->beatAtFrame(frame, rate_);
+    return frame - meterMap_->frameAtBeat(beat, rate_) < meterMap_->frameAtBeat(beat + 1, rate_) - frame
+        ? beat : beat + 1;
+}
+
+QString TrackTimelineWidget::barBeatLabel(int beat) const
+{
+    const int bar = meterMap_ ? meterMap_->barAtBeat(beat) : beat / beats_;
+    const int start = meterMap_ ? meterMap_->beatAtBar(bar) : bar * beats_;
+    return QStringLiteral("%1.%2").arg(bar + 1).arg(beat - start + 1);
+}
+
 qint64 TrackTimelineWidget::snapSeekFrame(qint64 frame) const
 {
     if (snap_ && !(QApplication::keyboardModifiers() & Qt::AltModifier) && bpm_ > 0 && pulses_ > 0 && rate_ > 0) {
         const double beat = rate_ * 60.0 / bpm_ / pulses_;
-        frame = static_cast<qint64>(std::llround(std::floor((frame + 0.5) / beat) * beat));
+        frame = meterMap_ ? meterMap_->frameAtBeat(meterMap_->beatAtFrame(frame, rate_), rate_) :
+            static_cast<qint64>(std::llround(std::floor((frame + 0.5) / beat) * beat));
     }
     return qBound<qint64>(0, frame, extent());
 }
@@ -1271,7 +1295,8 @@ qint64 TrackTimelineWidget::frameAt(int x, bool snap) const
     if (snap && snap_ && !(QApplication::keyboardModifiers() & Qt::AltModifier))
     {
         const double beat = rate_ * 60.0 / bpm_ / pulses_;
-        frame = static_cast<qint64>(std::llround(std::round(frame / beat) * beat));
+        frame = meterMap_ ? meterMap_->frameAtBeat(closestBeat(frame), rate_) :
+            static_cast<qint64>(std::llround(std::round(frame / beat) * beat));
     }
     return qBound<qint64>(0, frame, extent());
 }
@@ -2124,11 +2149,9 @@ void TrackTimelineWidget::drawPinnedHeader(QPainter& p)
         p.fillRect(r, theme::withAlpha(theme::success, loopEnabled_ || punch_ ? 95 : 28));
         p.setPen(loopEnabled_ || punch_ ? theme::success : theme::textMuted);
         p.drawRect(r);
-        const double beatLength = rate_ * 60.0 / bpm_ / pulses_;
         const auto position = [&](qint64 f)
         {
-            const auto beat = static_cast<qint64>(std::llround(f / beatLength));
-            return QStringLiteral("%1.%2").arg(beat / beats_ + 1).arg(beat % beats_ + 1);
+            return barBeatLabel(closestBeat(f));
         };
         if (r.width() > 100)
             p.drawText(r, Qt::AlignCenter,
@@ -2144,17 +2167,20 @@ void TrackTimelineWidget::drawPinnedHeader(QPainter& p)
     const double beatFrames = rate_ * 60.0 / bpm_ / pulses_;
     int previousGridX = -100;
     int previousLabelRight = header - 20;
-    for (int beat = 0; beat < 4096 && beat * beatFrames < extent(); ++beat)
+    for (int beat = 0; beat < 4096; ++beat)
     {
-        const int x = xAt(static_cast<qint64>(std::llround(beat * beatFrames)));
-        const bool bar = beat % beats_ == 0;
+        const auto frame = meterMap_ ? meterMap_->frameAtBeat(beat, rate_) : std::llround(beat * beatFrames);
+        if (frame >= extent()) break;
+        const int x = xAt(frame);
+        const int barIndex = meterMap_ ? meterMap_->barAtBeat(beat) : beat / beats_;
+        const bool bar = meterMap_ ? meterMap_->beatAtBar(barIndex) == beat : beat % beats_ == 0;
         if (!bar && x - previousGridX < 5)
             continue;
         p.setPen(theme::withAlpha(bar ? theme::gridBar : theme::gridBeat, bar ? 95 : 35));
         p.drawLine(x, rulerGeometry().top(), x, rulerGeometry().bottom());
         previousGridX = x;
         if (!bar) continue;
-        const auto label = QString::number(beat / beats_ + 1);
+        const auto label = QString::number(barIndex + 1);
         const int labelWidth = p.fontMetrics().horizontalAdvance(label);
         if (x - labelWidth / 2 > previousLabelRight + 8)
         {
@@ -2202,16 +2228,19 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
     const double beatFrames = rate_ * 60.0 / bpm_ / pulses_;
     int previousGridX = -100;
     int previousLabelRight = header - 20;
-    for (int beat = 0; beat < 4096 && beat * beatFrames < extent(); ++beat)
+    for (int beat = 0; beat < 4096; ++beat)
     {
-        const int x = xAt(static_cast<qint64>(std::llround(beat * beatFrames)));
+        const auto frame = meterMap_ ? meterMap_->frameAtBeat(beat, rate_) : std::llround(beat * beatFrames);
+        if (frame >= extent()) break;
+        const int x = xAt(frame);
+        const int barIndex = meterMap_ ? meterMap_->barAtBeat(beat) : beat / beats_;
         if (x - previousGridX < 5)
             continue;
-        const bool bar = beat % beats_ == 0;
+        const bool bar = meterMap_ ? meterMap_->beatAtBar(barIndex) == beat : beat % beats_ == 0;
         p.setPen(theme::withAlpha(bar ? theme::gridBar : theme::gridBeat, bar ? 95 : 35));
         p.drawLine(x, rulerGeometry().top(), x, height() - footerHeight);
-        const auto label = bar ? QString::number(beat / beats_ + 1)
-                               : QStringLiteral("%1.%2").arg(beat / beats_ + 1).arg(beat % beats_ + 1);
+        const auto label = bar ? QString::number(barIndex + 1)
+                               : barBeatLabel(beat);
         const int labelWidth = p.fontMetrics().horizontalAdvance(label);
         if (x - labelWidth / 2 > previousLabelRight + 8)
         {
@@ -2470,9 +2499,7 @@ void TrackTimelineWidget::paintEvent(QPaintEvent*)
                 p.setPen(theme::record);
                 const auto barBeat = [this](qint64 frame)
                 {
-                    const auto beat =
-                        static_cast<qint64>(std::llround(frame / (rate_ * 60.0 / bpm_ / pulses_)));
-                    return QStringLiteral("%1.%2").arg(beat / beats_ + 1).arg(beat % beats_ + 1);
+                    return barBeatLabel(closestBeat(frame));
                 };
                 p.drawText(destination.adjusted(10, 6, -10, -6), Qt::AlignTop | Qt::AlignLeft,
                            QStringLiteral("PUNCH IN %1  \u2192  OUT %2")

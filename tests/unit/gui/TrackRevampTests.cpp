@@ -1880,6 +1880,12 @@ void barOnlyRuler()
     const auto ruler = widget.rulerGeometry();
     click(widget, QPoint(ruler.left() + qRound(42000.0 / eightBars * ruler.width()), ruler.center().y()));
     require(sought == beatFrames, "bar-only ruler retains preceding-beat snapping and real mouse seeking");
+    const jam2::metronome::MeterChange changes[]{{1, 180, 7, 8, 1, 21}};
+    widget.setMeterMap(std::make_shared<const jam2::metronome::MeterMap>(
+        jam2::metronome::PatternSnapshot{}, changes));
+    click(widget, QPoint(ruler.left() + qRound(121000.0 / eightBars * ruler.width()), ruler.center().y()));
+    require(sought == 112000, "mapped ruler seeks to the preceding eighth note at the new tempo");
+    widget.setMeterMap({});
     TrackRecordingPlan plan;
     for (const qint64 frames : {eightBars, eightBars + beatFrames, 48 * beatFrames}) {
         widget.setRecordingPreview(TrackTimelineWidget::capturePreview(lane.id, plan, frames, 700000, true));

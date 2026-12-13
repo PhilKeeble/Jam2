@@ -1,4 +1,7 @@
 #include "BeatGridWidget.hpp"
+#include "SectionTimingDialog.hpp"
+#include <QTableWidget>
+#include <QDialogButtonBox>
 #include "MusicTheory.hpp"
 #include "ActionTileRow.hpp"
 #include "IdeaHeaderRow.hpp"
@@ -965,6 +968,43 @@ void testConnectionGuidance()
         "joiner diagnostics distinguish coordinator and local firewall checks");
 }
 
+void testTimingDialog()
+{
+    SectionTimingDialog dialog("A", 32, {}, {});
+    QTimer::singleShot(0, &dialog, [&] {
+        auto* add = dialog.findChild<QPushButton*>("AddTimingChange");
+        auto* table = dialog.findChild<QTableWidget*>("TimingChanges");
+        auto* buttons = dialog.findChild<QDialogButtonBox*>();
+        expect(add && buttons && table && dialog.isVisible(), "timing map is a real modal editor");
+        if (!add || !buttons || !table) { dialog.reject(); return; }
+        add->click();
+        static_cast<QSpinBox*>(table->cellWidget(0, 0))->setValue(3);
+        static_cast<QSpinBox*>(table->cellWidget(0, 1))->setValue(185);
+        static_cast<QSpinBox*>(table->cellWidget(0, 2))->setValue(7);
+        static_cast<QComboBox*>(table->cellWidget(0, 3))->setCurrentText("8");
+        auto* group = static_cast<QLineEdit*>(table->cellWidget(0, 5));
+        group->setText("3+3");
+        buttons->button(QDialogButtonBox::Save)->click();
+        expect(dialog.isVisible() && dialog.changes().empty(), "invalid grouping keeps edit open");
+        group->setText("2+2+3");
+        add->click();
+        dialog.findChild<QPushButton*>("RemoveTimingChange")->click();
+        buttons->button(QDialogButtonBox::Save)->click();
+        if (dialog.isVisible()) dialog.reject();
+    });
+    expect(dialog.exec() == QDialog::Accepted && dialog.changes().size() == 1 &&
+        dialog.changes().front() == jam2::metronome::MeterChange{2,185,7,8,1,21},
+        "save returns the requested typed bar, tempo, meter and grouping");
+    SectionTimingDialog again("A", 32, {}, dialog.changes());
+    QTimer::singleShot(0, &again, [&] {
+        auto* table = again.findChild<QTableWidget*>();
+        expect(table->rowCount() == 1 && static_cast<QLineEdit*>(table->cellWidget(0, 5))->text() == "2+2+3",
+            "reopening retains the accent groups");
+        again.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();
+    });
+    expect(again.exec() == QDialog::Rejected && again.changes().empty(), "cancel publishes no edit");
+}
+
 void testMeterWidget()
 {
     LevelMeterWidget meter;
@@ -1525,6 +1565,15 @@ void testBeatGridWidgets()
         "practice generated section matches chord focus alias");
     chord.focusGeneratedSection(QStringLiteral("missing"));
     chord.setSelectedSectionIndex(0);
+    const jam2::metronome::MeterChange grouped[]{{1, 180, 7, 8, 1, 21}};
+    chord.setMeterMap(std::make_shared<const jam2::metronome::MeterMap>(
+        jam2::metronome::PatternSnapshot{}, grouped));
+    chord.setGridPosition(11, 0, true);
+    processPaint(chord);
+    expect(clickControl(chord, QStringLiteral("grid.chord.section.expand")) &&
+        resizedBeats == 139, "mapped chord editor adds one bar of the current meter");
+    model.resizeSection(0, 132);
+    chord.setMeterMap({});
     chord.setBeatsPerBar(0);
     chord.setBeatsPerBar(4);
     chord.setFocusCurrentBar(true);
@@ -2379,6 +2428,7 @@ int main(int argc, char** argv)
     testSessionDefaultsAndPriorityControls();
     testAudioDeviceUiSupport();
     testConnectionGuidance();
+    testTimingDialog();
     testMeterWidget();
     testLooperLaneWidget();
     testPendingWavWidget();

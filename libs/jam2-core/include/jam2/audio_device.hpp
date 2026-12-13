@@ -17,6 +17,7 @@
 #include "input_source.hpp"
 #include "secondary_input.hpp"
 #include "metronome.hpp"
+#include "section_timing.hpp"
 #include "playback_tempo.hpp"
 #include "output_recorder.hpp"
 #include "prepared_track_source.hpp"
@@ -408,6 +409,7 @@ inline constexpr int kPlaybackReleaseReturnRampMs = 50;
 class RecordingCalibrationCapture;
 
 struct StreamControl {
+    metronome::SectionTimingExchange section_timing;
     SecondaryInputBuffer* secondary_input = nullptr; // Engine-owned; primary callback is the sole reader.
     std::atomic<bool> metronome_enabled{false};
     std::atomic<bool> metronome_transport_gated{false};

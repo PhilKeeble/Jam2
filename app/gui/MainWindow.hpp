@@ -423,6 +423,8 @@ private:
     void tapTrackMetronomeTempo();
     void applyTapTrackMetronomeTempoAt(std::int64_t elapsedMs);
     void updateTrackMetronomeInterval();
+    void editSectionTiming();
+    void publishSectionTiming(int nextBank = -1, quint64 frame = 0);
     void rebuildMetronomePattern(bool resetToDivisionDefault = false);
     jam2::metronome::PatternSnapshot currentMetronomePattern() const;
     jam2::metronome::PatternSnapshot bankMetronomePattern(int bankIndex) const;
@@ -668,6 +670,8 @@ private:
     QSpinBox* trackPitchSpin_ = nullptr;
     QSlider* trackSpeedSlider_ = nullptr;
     QSlider* trackPitchSlider_ = nullptr;
+    QPushButton* timingMapButton_ = nullptr;
+    bool sectionTimingPublished_ = false;
     QSpinBox* metronomeBpmSpin_ = nullptr;
     QComboBox* metronomeBeatsSpin_ = nullptr;
     QComboBox* metronomeBeatUnitBox_ = nullptr;

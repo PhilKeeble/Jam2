@@ -1484,6 +1484,38 @@ void testMetronomeSeekPhase()
         "a seek within an audio callback switches directly to the destination beat's tone instead of a downbeat");
 }
 
+void testSectionTiming()
+{
+    using namespace jam2::metronome;
+    const MeterChange changes[]{{1, 180, 7, 8, 1, 21}, {2, 80, 6, 8, 3, 9}};
+    const auto map = std::make_shared<const MeterMap>(PatternSnapshot{}, changes);
+    SectionTimingExchange exchange;
+    exchange.publish({map});
+    const auto& held = exchange.beginBlock();
+    for (int i = 0; i < 20; ++i) exchange.publish({});
+    expect(held.at(0) == map.get() && !exchange.beginBlock().at(0),
+        "edits cannot retire a timing map while its audio block still holds it");
+    jam2::audio::StreamControl control;
+    control.metronome_enabled.store(true);
+    control.metronome_epoch_valid.store(true);
+    control.section_timing.publish({{}, map, 96000});
+    std::vector<std::int32_t> output(290000), stem(output.size());
+    std::uint64_t beat = 0;
+    processing::mix_metronome_click(&control, 48000, 0, beat, output, stem);
+    const auto energy = [&](int frame) {
+        return std::any_of(stem.begin() + frame, stem.begin() + frame + 512, [](auto x){ return x != 0; });
+    };
+    expect(energy(72000) && energy(96000) && energy(112000) && !energy(120000) &&
+        energy(192000) && energy(208000) && energy(220000) && !energy(224000) && energy(280000),
+        "audio switches exactly inside the block through grouped seven and dotted-quarter six");
+    expect(map->clickAtFrame(128000, 48000).step == 2 && map->clickAtFrame(208000, 48000).step == 0 &&
+        control.metronome_epoch_sample_time.load() == 0, "mapped accents and the unchanged shared epoch");
+    control.section_timing.publish({});
+    std::array<std::int32_t, 128> after{};
+    processing::mix_metronome_click(&control, 48000, 312000, beat, after, {});
+    expect(anyNonzero(after), "clearing a map resumes uniform clicks");
+}
+
 void testLoopedPunchMetronomePhase()
 {
     using Source = jam2::audio::PreparedTrackSource;
@@ -1503,6 +1535,14 @@ void testLoopedPunchMetronomePhase()
         expect(source.enqueueBatch(std::array{swap, loop, seek, play}), "schedule offset three-beat loop");
         jam2::audio::StreamControl control, reference;
         configureMetronome(control); configureMetronome(reference);
+        if (rate != 1000000) {
+            const jam2::metronome::MeterChange changes[]{{1, 180, 7, 8, 1, 21}};
+            jam2::metronome::PatternSnapshot base;
+            base.beats_per_bar = 2;
+            const auto map = std::make_shared<const jam2::metronome::MeterMap>(base, changes);
+            control.section_timing.publish({map});
+            reference.section_timing.publish({map});
+        }
         control.prepared_source = &source;
         control.musical_rate_ppm.store(rate); reference.musical_rate_ppm.store(rate);
         jam2::audio::schedule_metronome_pattern_origin(control, 1000, first);
@@ -1873,6 +1913,7 @@ int main()
     testInjectedInput();
     testMetronomeOutput();
     testMetronomeSeekPhase();
+    testSectionTiming();
     testLoopedPunchMetronomePhase();
     testRecordingIntoSilentLoopTail();
     testRecordingMetronomePriority();

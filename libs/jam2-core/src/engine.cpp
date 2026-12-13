@@ -671,6 +671,9 @@ struct Engine::Impl {
             control->metronome_transport_gated.store(
                 command.enabled, std::memory_order_relaxed);
             return true;
+        case EngineCommandType::SetSectionTiming:
+            control->section_timing.publish(command.section_timing);
+            return true;
         case EngineCommandType::SetMetronomePattern: {
             const auto pattern = metronome::sanitize(command.pattern);
             control->metronome_bpm.store(pattern.bpm, std::memory_order_relaxed);

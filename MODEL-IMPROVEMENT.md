@@ -1205,3 +1205,20 @@ Tested rollback, clearing, inheritance, shared metadata, source padding,
 44.1/48/96 kHz frame inverses across 512 beats and compound/grouped bars.
 Release looper project, prepared mix lifecycle, JamTaster reference and
 arrangement editor CTests passed. Playback and UI integration follow.
+
+### Mapped playback and editing
+
+Metronome Timing map edits later bars in the active section while stopped.
+A three-slot exchange publishes immutable timing to the output callback.
+Source frames drive the clicks, including in-block changes, seeks, listening
+speed and wrapped punches. Count-in retains the opening pattern. No shared
+epoch or network timebase change. The editor grids and waveform ruler now
+use the same bar indices. The audio waveform itself stays at its existing
+position on a manual edit. Track Sync carries the map with the song.
+
+Release tests passed for actual modal save/cancel and grouping errors,
+seven-beat grid expansion, waveform mouse seeking, the mapped audio stem,
+half/1.5-speed looped punches, recording workflow, project and listening
+tools. Multi-peer validation and cross-bank arrangement checks follow.
+The earlier four arrangement pairs retained all 6 labelled boundaries and
+no extras. Only 2/4 grouping/tempo changes matched in those four pairs.

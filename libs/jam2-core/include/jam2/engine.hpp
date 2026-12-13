@@ -155,6 +155,7 @@ enum class EngineCommandType : std::uint8_t {
     SetRecordingMetronome,
     SetRecordingMetronomeClick,
     ScheduleMetronomeSeek,
+    SetSectionTiming,
 };
 
 inline constexpr std::size_t kEngineCommandTextBytes = 1024;
@@ -195,6 +196,7 @@ struct EngineCommand {
     std::uint64_t prepared_timeline_end_frame = 0;
     std::array<char, kEngineCommandTextBytes> text{};
     std::array<char, kEngineCommandIdBytes> id{};
+    metronome::SectionTiming section_timing{};
 };
 
 enum class EngineEventType : std::uint8_t {

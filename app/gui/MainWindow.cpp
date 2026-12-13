@@ -2,6 +2,7 @@
 #include "MainWindow.hpp"
 #include "MainWindowPages.hpp"
 #include "ArrangementEditorDialog.hpp"
+#include "SectionTimingDialog.hpp"
 #include "AudioDeviceUiSupport.hpp"
 #include "TrackWidgets.hpp"
 #include "TrackTimelineWidget.hpp"
@@ -7059,6 +7060,7 @@ void MainWindow::schedulePreparedBankLaunch(
         return;
     }
     pendingBankIndex_ = bankIndex;
+    publishSectionTiming(bankIndex, targetFrame);
     pendingBankAbsoluteBeat_ = targetBeat;
     pendingBankRequestedTargetBeat_.reset();
     refreshBankPresentation();
@@ -7645,7 +7647,10 @@ void MainWindow::refreshLooperLanes()
         : qMax(1, chordModel_.section(qBound(
             0, viewedBankIndex_, chordModel_.sections().size() - 1)).beats);
     const int tempoPulseUnits = viewedPattern.tempo_pulse_units;
-    const qint64 sectionFrames = static_cast<qint64>(std::llround(
+    const auto& viewedMap = looperProject_.banks().at(viewedBankIndex_).meterMap;
+    looperStack_->setMeterMap(viewedMap);
+    const qint64 sectionFrames = viewedMap ? viewedMap->frameAtBeat(sectionBeats, markerRate) :
+        static_cast<qint64>(std::llround(
         static_cast<double>(markerRate) * 60.0 /
         qMax(1.0, static_cast<double>(viewedPattern.bpm)) *
         (1.0 / static_cast<double>(tempoPulseUnits)) *
@@ -12316,6 +12321,7 @@ void MainWindow::applyMetronomePatternForBank(int bankIndex, bool transmit)
         bpmSpin_->setValue(pattern.bpm);
     }
     if (transmit) sendMetronomePatternToJam();
+    else publishSectionTiming();
 }
 
 void MainWindow::initializeLegacyBankTiming()
@@ -12490,6 +12496,66 @@ void MainWindow::updateMetronomeCompensationVisibility()
     }
 }
 
+void MainWindow::editSectionTiming()
+{
+    const auto busy = [this] {
+        return sharedRecordingProtected() || trackRecordingWorkflow_.globalTransportPlaying() ||
+            trackRecordingWorkflow_.globalTransportRequestedPlaying() || pendingBankIndex_ >= 0;
+    };
+    if (busy()) {
+        QMessageBox::information(this, tr("Timing map"), tr("Stop playback and recording to edit section timing."));
+        return;
+    }
+    const int bank = looperProject_.activeBankIndex();
+    if (bank >= chordModel_.sections().size()) return;
+    const auto id = chordModel_.section(bank).id;
+    const auto beats = chordModel_.section(bank).beats;
+    const auto old = looperProject_.banks().at(bank).meterMap;
+    const auto before = bankMetronomePattern(bank);
+    SectionTimingDialog dialog(chordModel_.section(bank).label, beats, before,
+        old ? old->changes() : std::span<const jam2::metronome::MeterChange>{}, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    // Remote snapshots may arrive while the dialog runs its event loop.
+    if (busy() || bank != looperProject_.activeBankIndex() || bank >= chordModel_.sections().size() ||
+        chordModel_.section(bank).id != id || chordModel_.section(bank).beats != beats ||
+        looperProject_.banks().at(bank).meterMap != old || bankGridTimingDiffers(bank) ||
+        before.bpm != bankMetronomePattern(bank).bpm ||
+        before.beats_per_bar != bankMetronomePattern(bank).beats_per_bar) {
+        QMessageBox::information(this, tr("Timing map"), tr("The section changed. Reopen the timing map to edit it."));
+        return;
+    }
+    if (!old && dialog.changes().empty()) return;
+    auto timing = looperProject_.resolvedTiming(bank);
+    timing.inheritsBankA = false;
+    if (!looperProject_.setTimingMap(bank, timing, dialog.changes())) return;
+    (void)trackWorkspace_.updateSectionPlaybackTiming(bank, activeTrackSampleRate());
+    publishSectionTiming();
+    refreshLooperLanes();
+    updateTrackControls();
+    syncLooperArrangement();
+}
+
+void MainWindow::publishSectionTiming(int nextBank, quint64 frame)
+{
+    const auto& banks = looperProject_.banks();
+    const auto& live = banks.at(looperProject_.activeBankIndex()).meterMap;
+    if (timingMapButton_) timingMapButton_->setText(live
+        ? tr("Timing map (%1)").arg(static_cast<int>(live->changes().size())) : tr("Timing map"));
+    if (!jam2_.isRunning()) return;
+    jam2::EngineCommand command;
+    command.type = jam2::EngineCommandType::SetSectionTiming;
+    command.section_timing.current = live;
+    if (nextBank >= 0 && nextBank < banks.size() && frame) {
+        command.section_timing.next = banks.at(nextBank).meterMap;
+        command.section_timing.switchFrame = frame;
+    }
+    if (live || command.section_timing.next || sectionTimingPublished_) {
+        const bool active = live || command.section_timing.next;
+        if (submitEngineCommand(std::move(command), QStringLiteral("section timing")))
+            sectionTimingPublished_ = active;
+    }
+}
+
 void MainWindow::sendMetronomePatternToJam()
 {
     if (applyingBankTiming_) return;
@@ -12508,6 +12574,7 @@ void MainWindow::sendMetronomePatternToJam()
         previous.beat_unit != pattern.beat_unit ||
         previous.tempo_pulse_units != pattern.tempo_pulse_units;
     storeCurrentMetronomePatternForBank(activeBank);
+    publishSectionTiming();
     if (gridTimingChanged) {
         for (int bank = 0; bank < looperProject_.banks().size(); ++bank) {
             if (bank == activeBank || (activeBank == 0 && looperProject_.banks().at(bank).timing.inheritsBankA))
@@ -15456,7 +15523,7 @@ bool MainWindow::loadSongJson(const QJsonObject& object, SongLoadOrigin origin)
 void MainWindow::updatePlaybackGrid()
 {
     const int liveBank = looperProject_.activeBankIndex();
-    const auto livePattern = bankMetronomePattern(liveBank);
+    auto livePattern = bankMetronomePattern(liveBank);
     const bool jamGrid = jam2_.isRunning();
     if (!jamGrid) {
         metronomeTransport_.grid().setPattern(
@@ -15468,10 +15535,10 @@ void MainWindow::updatePlaybackGrid()
     }
     const PlaybackGrid::Position position = metronomeTransport_.grid().position();
     updateArrangementPlayback(position);
-    const int beatsPerBar = livePattern.beats_per_bar;
+    int beatsPerBar = livePattern.beats_per_bar;
     const double backingBpm = qMax(1.0, trackController_.model().acceptedBpm);
-    const int tempoPulseUnits = livePattern.tempo_pulse_units;
-    const int visualDivision = qMax(1, livePattern.division);
+    int tempoPulseUnits = livePattern.tempo_pulse_units;
+    int visualDivision = qMax(1, livePattern.division);
     const qint64 transportPositionMs =
         trackRecordingWorkflow_.currentTransportPositionMs(
             position, trackController_.model().durationMs);
@@ -15483,6 +15550,8 @@ void MainWindow::updatePlaybackGrid()
         static_cast<int>(std::floor(stoppedTrackBeat * visualDivision)) % visualDivision;
     double beatPhase = stoppedTrackBeat - std::floor(stoppedTrackBeat);
     bool visualRunning = false;
+    qint64 mappedFrame = -1;
+    const auto& map = looperProject_.banks().at(liveBank).meterMap;
     // The UDP epoch remains continuous. Song/track markers use a separate
     // relative origin so source frame zero can be shown as 1.1 without ever
     // replacing that session epoch.
@@ -15499,6 +15568,7 @@ void MainWindow::updatePlaybackGrid()
                position.sampleRate > 0 && position.secondsPerBeat > 0.0) {
         const auto frame = trackRecordingWorkflow_.recordingPlan().timelineFrame(
             static_cast<qint64>(position.rawCurrentFrame - recordingStart));
+        mappedFrame = frame;
         const double trackBeat = static_cast<double>(frame) /
             (position.secondsPerBeat * static_cast<double>(position.sampleRate));
         visualAbsoluteBeat = static_cast<quint64>(std::floor(trackBeat));
@@ -15510,6 +15580,7 @@ void MainWindow::updatePlaybackGrid()
                loopbackRecordingPreviewClock_.isValid()) {
         const auto frame = trackRecordingWorkflow_.recordingPlan().timelineFrame(
             loopbackRecordingPreviewClock_.elapsed() * qMax(1, position.sampleRate) / 1000);
+        mappedFrame = frame;
         const double trackBeat = static_cast<double>(frame) *
             qMax(1.0, static_cast<double>(livePattern.bpm)) * qMax(1, tempoPulseUnits) /
             (60.0 * qMax(1, position.sampleRate));
@@ -15531,12 +15602,33 @@ void MainWindow::updatePlaybackGrid()
         beatPhase = trackBeat - std::floor(trackBeat);
         visualRunning = true;
     }
+    auto beatInPattern = visualAbsoluteBeat;
+    if (map && position.sampleRate > 0 && (visualRunning || recordingStart == 0)) {
+        if (mappedFrame < 0) {
+            const auto ms = currentAudibleTrackPositionMs();
+            const double speed = trackRecordingWorkflow_.preparedSampleRate() > 0
+                && !preparedMixLifecycle_.active().path.isEmpty() ? position.tempo.rate() : 1.0;
+            mappedFrame = qRound64(ms * speed * position.sampleRate / 1000.0);
+        }
+        const int beat = map->beatAtFrame(mappedFrame, position.sampleRate);
+        const auto& segment = map->atBeat(beat);
+        livePattern = segment.pattern;
+        beatsPerBar = livePattern.beats_per_bar;
+        tempoPulseUnits = livePattern.tempo_pulse_units;
+        visualDivision = livePattern.division;
+        visualAbsoluteBeat = beat;
+        beatInPattern = beat - segment.beat;
+        const auto first = map->frameAtBeat(beat, position.sampleRate);
+        const auto last = map->frameAtBeat(beat + 1, position.sampleRate);
+        beatPhase = double(mappedFrame - first) / qMax<qint64>(1, last - first);
+        visualSubdivision = static_cast<int>(beatPhase * visualDivision);
+    }
     const int patternStepCount = qMax(
         1, livePattern.beats_per_bar * visualDivision);
     const bool metronomeVisualRunning = visualRunning;
     const int metronomeVisualStep = visualRunning
         ? static_cast<int>((
-            (visualAbsoluteBeat % static_cast<std::uint64_t>(qMax(1, beatsPerBar))) *
+            (beatInPattern % static_cast<std::uint64_t>(qMax(1, beatsPerBar))) *
                 static_cast<std::uint64_t>(visualDivision) +
             static_cast<std::uint64_t>(visualSubdivision)) %
             static_cast<std::uint64_t>(patternStepCount))
@@ -15637,7 +15729,9 @@ void MainWindow::updatePlaybackGrid()
     }
     updateRecordingCountdown(position);
     const int viewedBeatsPerBar = sectionBeatsPerBar(viewedBankIndex_);
+    const auto& viewedMap = looperProject_.banks().at(qBound(0, viewedBankIndex_, looperProject_.banks().size()-1)).meterMap;
     if (chordGrid_) {
+        chordGrid_->setMeterMap(viewedMap);
         chordGrid_->setBeatsPerBar(viewedBeatsPerBar);
         chordGrid_->setGridPosition(
             visualAbsoluteBeat % sectionBeatCount(chordModel_, viewedBankIndex_),
@@ -15654,6 +15748,7 @@ void MainWindow::updatePlaybackGrid()
             arrangementArmed_);
     }
     if (beatGrid_) {
+        beatGrid_->setMeterMap(viewedMap);
         beatGrid_->setBeatsPerBar(viewedBeatsPerBar);
         beatGrid_->setGridPosition(
             visualAbsoluteBeat % sectionBeatCount(beatModel_, viewedBankIndex_),
@@ -15670,6 +15765,7 @@ void MainWindow::updatePlaybackGrid()
             arrangementArmed_);
     }
     if (lyricGrid_) {
+        lyricGrid_->setMeterMap(viewedMap);
         lyricGrid_->setBeatsPerBar(viewedBeatsPerBar);
         lyricGrid_->setGridPosition(
             visualAbsoluteBeat % sectionBeatCount(lyricModel_, viewedBankIndex_),
@@ -15772,7 +15868,8 @@ void MainWindow::updatePlaybackGrid()
         }
     }
     if (looperStack_) {
-        qint64 gridPositionMs = qMax<qint64>(0, transportPositionMs);
+        qint64 gridPositionMs = map && mappedFrame >= 0 && position.sampleRate > 0
+            ? mappedFrame * 1000 / position.sampleRate : qMax<qint64>(0, transportPositionMs);
         if (loopbackRecorder_.isRunning() &&
             loopbackRecordingPreviewClock_.isValid()) {
             gridPositionMs = trackRecordingWorkflow_.recordingPlan().timelineFrame(

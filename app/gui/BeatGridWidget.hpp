@@ -7,6 +7,9 @@
 #include <QVector>
 
 #include <functional>
+#include <memory>
+
+namespace jam2::metronome { class MeterMap; }
 
 class QResizeEvent;
 class QCheckBox;
@@ -78,6 +81,7 @@ public:
     void refresh();
     void focusGeneratedSection(const QString& kind);
     void setBeatsPerBar(int beatsPerBar);
+    void setMeterMap(std::shared_ptr<const jam2::metronome::MeterMap> map);
     void setGridPosition(quint64 absoluteBeat, int subdivision, bool running, double beatPhase = 0.0);
     void setUpcomingSection(
         int section,
@@ -173,6 +177,10 @@ private:
     int gridSubdivision_ = 0;
     double gridBeatPhase_ = 0.0;
     bool gridRunning_ = false;
+    int barOf(int beat) const;
+    int barStart(int bar) const;
+    int barWidth(int bar) const;
+    std::shared_ptr<const jam2::metronome::MeterMap> meterMap_;
     int beatsPerBar_ = 4;
     int upcomingSection_ = -1;
     quint64 upcomingBeatsRemaining_ = 0;

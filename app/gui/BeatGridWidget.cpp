@@ -1,4 +1,5 @@
 #include "BeatGridWidget.hpp"
+#include "meter_map.hpp"
 #include "../ChordVocabulary.hpp"
 #include <QShowEvent>
 #include "MusicTheory.hpp"
@@ -137,12 +138,11 @@ struct ChordOverviewData {
 
 ChordOverviewData chordOverviewData(
     const SongSection& section,
-    int bar,
+    int firstBeat,
     int beatsPerBar)
 {
     ChordOverviewData data;
     beatsPerBar = qMax(1, beatsPerBar);
-    const int firstBeat = bar * beatsPerBar;
     const int endBeat = qMin(section.beats, firstBeat + beatsPerBar);
     QString activeChord;
 
@@ -1051,7 +1051,7 @@ QWidget* BeatGridWidget::createOverviewPagination(QWidget* parent)
         if (model_->sections().isEmpty()) return;
         const SongSection& section = model_->section(
             qBound(0, selectedSection_, model_->sections().size() - 1));
-        const int bars = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+        const int bars = 1 + barOf(qMax(0, section.beats - 1));
         setOverviewPage(jam2::gui::sectionOverviewPageCount(bars) - 1);
     });
     QObject::connect(focusCurrentBarCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
@@ -1061,7 +1061,7 @@ QWidget* BeatGridWidget::createOverviewPagination(QWidget* parent)
         if (sectionIndex < 0 || sectionIndex >= model_->sections().size()) return;
         const int beats = qMax(1, model_->section(sectionIndex).beats);
         const int liveBeat = static_cast<int>(gridBeat_ % static_cast<quint64>(beats));
-        focusLivePosition(liveBeat / beatsPerBar_, liveBeat, beats);
+        focusLivePosition(barOf(liveBeat), liveBeat, beats);
     });
     layout->addWidget(overviewPageControls_);
     updateOverviewPagination();
@@ -1085,7 +1085,7 @@ void BeatGridWidget::setOverviewPage(int page)
     if (model_->sections().isEmpty()) return;
     const SongSection& section = model_->section(
         qBound(0, selectedSection_, model_->sections().size() - 1));
-    const int bars = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int bars = 1 + barOf(qMax(0, section.beats - 1));
     const int bounded = qBound(0, page, jam2::gui::sectionOverviewPageCount(bars) - 1);
     if (overviewPage_ == bounded) {
         updateOverviewPagination();
@@ -1094,7 +1094,7 @@ void BeatGridWidget::setOverviewPage(int page)
     overviewPage_ = bounded;
     selectedBar_ = qMin(bars - 1, overviewPage_ * jam2::gui::kSectionOverviewBarsPerPage);
     selectedChordBeat_ = qMin(
-        qMax(0, section.beats - 1), selectedBar_ * beatsPerBar_);
+        qMax(0, section.beats - 1), barStart(selectedBar_));
     rebuildAuthoringView();
 }
 
@@ -1108,7 +1108,7 @@ void BeatGridWidget::updateOverviewPagination()
     overviewPagination_->show();
     const SongSection& section = model_->section(
         qBound(0, selectedSection_, model_->sections().size() - 1));
-    const int bars = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int bars = 1 + barOf(qMax(0, section.beats - 1));
     const int pages = jam2::gui::sectionOverviewPageCount(bars);
     overviewPage_ = qBound(0, overviewPage_, pages - 1);
     const bool paginated = bars > jam2::gui::kSectionOverviewBarsPerPage;
@@ -1313,6 +1313,28 @@ void BeatGridWidget::updateUpcomingPreview()
     upcomingPreview_->show();
 }
 
+void BeatGridWidget::setMeterMap(std::shared_ptr<const jam2::metronome::MeterMap> map)
+{
+    if (meterMap_ == map) return;
+    meterMap_ = std::move(map);
+    refresh();
+}
+
+int BeatGridWidget::barOf(int beat) const
+{
+    return meterMap_ ? meterMap_->barAtBeat(beat) : beat / beatsPerBar_;
+}
+
+int BeatGridWidget::barStart(int bar) const
+{
+    return meterMap_ ? meterMap_->beatAtBar(bar) : bar * beatsPerBar_;
+}
+
+int BeatGridWidget::barWidth(int bar) const
+{
+    return meterMap_ ? meterMap_->atBeat(barStart(bar)).pattern.beats_per_bar : beatsPerBar_;
+}
+
 void BeatGridWidget::setBeatsPerBar(int beatsPerBar)
 {
     const int bounded = qMax(1, beatsPerBar);
@@ -1331,14 +1353,14 @@ QVector<int> BeatGridWidget::chordDetailBarWidths(const SongSection& section) co
     QFont stepFont(QStringLiteral("Bahnschrift"));
     stepFont.setPixelSize(13);
     const QFontMetrics stepMetrics(stepFont);
-    const int barCount = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, section.beats - 1));
     QVector<int> widths;
     widths.reserve(barCount);
     for (int bar = 0; bar < barCount; ++bar) {
         int chordWidth = 0;
         int generatedWidth = 0;
-        const int firstBeat = bar * beatsPerBar_;
-        const int endBeat = qMin(section.beats, firstBeat + beatsPerBar_);
+        const int firstBeat = barStart(bar);
+        const int endBeat = qMin(section.beats, firstBeat + barWidth(bar));
         for (int beat = firstBeat; beat < endBeat; ++beat) {
             QString chord = section.chords.value(beat).trimmed();
             if (chord.isEmpty()) chord = QStringLiteral("Chord");
@@ -1433,7 +1455,7 @@ void BeatGridWidget::setGridPosition(quint64 absoluteBeat, int subdivision, bool
 
     const int beats = qMax(1, model_->section(sectionIndex).beats);
     const int sectionBeat = static_cast<int>(absoluteBeat % static_cast<quint64>(beats));
-    const int nextLiveBar = running ? sectionBeat / beatsPerBar_ : -1;
+    const int nextLiveBar = running ? barOf(sectionBeat) : -1;
     const int nextLiveBeat = running ? sectionBeat : -1;
     if (nextLiveBar == authoringLiveBar_ && nextLiveBeat == authoringLiveBeat_) return;
 
@@ -1473,7 +1495,7 @@ void BeatGridWidget::setGridPosition(quint64 absoluteBeat, int subdivision, bool
 void BeatGridWidget::focusLivePosition(int liveBar, int liveBeat, int beats)
 {
     if (!focusCurrentBar_ || liveBar < 0 || mode() == Mode::Lyrics) return;
-    const int barCount = qMax(1, (qMax(1, beats) + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, beats - 1));
     const int boundedBar = qBound(0, liveBar, barCount - 1);
     const int livePage = jam2::gui::sectionOverviewPageForBar(boundedBar, barCount);
     if (selectedBar_ != boundedBar || overviewPage_ != livePage) {
@@ -1545,7 +1567,7 @@ void BeatGridWidget::rebuildAuthoringView()
     }
     if (model_->sections().isEmpty()) return;
     const SongSection& section = model_->section(qBound(0, selectedSection_, model_->sections().size() - 1));
-    const int barCount = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, section.beats - 1));
     selectedBar_ = qBound(0, selectedBar_, barCount - 1);
     overviewPage_ = qBound(
         0,
@@ -1566,7 +1588,7 @@ QWidget* BeatGridWidget::buildAuthoringOverview(bool chords)
     grid->setVerticalSpacing(6);
     const int sectionIndex = qBound(0, selectedSection_, model_->sections().size() - 1);
     const SongSection& section = model_->section(sectionIndex);
-    const int barCount = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, section.beats - 1));
     const int firstOverviewBar = overviewPage_ * jam2::gui::kSectionOverviewBarsPerPage;
     const int lastOverviewBar = qMin(
         barCount,
@@ -1592,17 +1614,17 @@ QWidget* BeatGridWidget::buildAuthoringOverview(bool chords)
             chords && bar >= visibleChordGroupStart_ &&
                 bar < visibleChordGroupStart_ + visibleChordGroupCount_);
         button->setProperty("live", gridRunning_ && section.beats > 0 &&
-            static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats)) / beatsPerBar_ == bar);
+            barOf(static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats))) == bar);
         button->setCheckable(true);
         button->setChecked(bar == selectedBar_);
         button->setMinimumHeight(54);
         QString baseText;
-        const int firstBeat = bar * beatsPerBar_;
-        const int endBeat = qMin(section.beats, firstBeat + beatsPerBar_);
+        const int firstBeat = barStart(bar);
+        const int endBeat = qMin(section.beats, firstBeat + barWidth(bar));
         if (chords) {
             chordButton->setTimeline(
-                beatsPerBar_,
-                chordOverviewData(section, bar, beatsPerBar_));
+                barWidth(bar),
+                chordOverviewData(section, firstBeat, barWidth(bar)));
             baseText = QStringLiteral("BAR %1").arg(bar + 1);
         } else {
             QVector<GrooveOverviewHit> hits;
@@ -1619,14 +1641,14 @@ QWidget* BeatGridWidget::buildAuthoringOverview(bool chords)
                                 beat - firstBeat,
                                 step,
                                 pattern.division,
-                                beatsPerBar_),
+                                barWidth(bar)),
                             lane,
                             state,
                         });
                     }
                 }
             }
-            grooveButton->setGroove(beatsPerBar_, std::move(hits));
+            grooveButton->setGroove(barWidth(bar), std::move(hits));
             baseText = QStringLiteral("BAR %1").arg(bar + 1);
         }
         button->setProperty("barBaseText", baseText);
@@ -1648,8 +1670,8 @@ QWidget* BeatGridWidget::buildAuthoringOverview(bool chords)
             if (chords) {
                 const int sectionIndex = qBound(0, selectedSection_, model_->sections().size() - 1);
                 const SongSection& section = model_->section(sectionIndex);
-                const int firstBeat = bar * beatsPerBar_;
-                const int endBeat = qMin(section.beats, firstBeat + beatsPerBar_);
+                const int firstBeat = barStart(bar);
+                const int endBeat = qMin(section.beats, firstBeat + barWidth(bar));
                 selectedChordBeat_ = firstBeat;
                 for (int beat = firstBeat; beat < endBeat; ++beat) {
                     const QString chord = section.chords.value(beat).trimmed();
@@ -1673,14 +1695,14 @@ void BeatGridWidget::selectFocusedChordBar(int bar, int chordBeat)
     if (mode() != Mode::Chord || model_->sections().isEmpty()) return;
     const int sectionIndex = qBound(0, selectedSection_, model_->sections().size() - 1);
     const SongSection& section = model_->section(sectionIndex);
-    const int barCount = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, section.beats - 1));
     selectedBar_ = qBound(0, bar, barCount - 1);
     overviewPage_ = jam2::gui::sectionOverviewPageForBar(selectedBar_, barCount);
     if (chordBeat >= 0 && chordBeat < section.beats) {
         selectedChordBeat_ = chordBeat;
     } else {
-        const int firstBeat = selectedBar_ * beatsPerBar_;
-        const int endBeat = qMin(section.beats, firstBeat + beatsPerBar_);
+        const int firstBeat = barStart(selectedBar_);
+        const int endBeat = qMin(section.beats, firstBeat + barWidth(selectedBar_));
         selectedChordBeat_ = firstBeat;
         for (int beat = firstBeat; beat < endBeat; ++beat) {
             const QString chord = section.chords.value(beat).trimmed();
@@ -1716,7 +1738,7 @@ void BeatGridWidget::rebuildChordCards()
     if (!model_ || model_->sections().isEmpty()) return;
     const int sectionIndex = qBound(0, selectedSection_, model_->sections().size() - 1);
     const SongSection& section = model_->section(sectionIndex);
-    const int barCount = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, section.beats - 1));
     const QVector<int> barWidths = chordDetailBarWidths(section);
     const jam2::gui::ChordDetailGroup group =
         jam2::gui::chordDetailGroupForWidths(
@@ -1726,8 +1748,8 @@ void BeatGridWidget::rebuildChordCards()
     const int groupStartBar = group.start;
     const int groupEndBar = qMin(barCount, group.start + group.count);
     authoringLayout_->addWidget(buildAuthoringOverview(true));
-    const int selectedBarFirstBeat = selectedBar_ * beatsPerBar_;
-    const int selectedBarEndBeat = qMin(section.beats, selectedBarFirstBeat + beatsPerBar_);
+    const int selectedBarFirstBeat = barStart(selectedBar_);
+    const int selectedBarEndBeat = qMin(section.beats, selectedBarFirstBeat + barWidth(selectedBar_));
     selectedChordBeat_ = selectedBarFirstBeat;
     for (int beat = selectedBarFirstBeat; beat < selectedBarEndBeat; ++beat) {
         const QString chord = section.chords.value(beat).trimmed();
@@ -1758,7 +1780,7 @@ void BeatGridWidget::rebuildChordCards()
         card->setProperty("authoringBar", bar);
         card->setProperty("chordBarCard", true);
         card->setProperty("live", gridRunning_ && section.beats > 0 &&
-            static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats)) / beatsPerBar_ == bar);
+            barOf(static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats))) == bar);
         card->setMinimumWidth(0);
         card->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         card->setFixedHeight(142);
@@ -1793,8 +1815,8 @@ void BeatGridWidget::rebuildChordCards()
         auto* beatLayout = new QHBoxLayout(beatRow);
         beatLayout->setContentsMargins(0, 0, 0, 0);
         beatLayout->setSpacing(0);
-        for (int localBeat = 0; localBeat < beatsPerBar_; ++localBeat) {
-            const int beat = bar * beatsPerBar_ + localBeat;
+        for (int localBeat = 0; localBeat < barWidth(bar); ++localBeat) {
+            const int beat = barStart(bar) + localBeat;
             if (beat >= section.beats) break;
             const MusicalBeatPattern& pattern = section.musicalPatterns[beat];
             auto* beatBox = new QWidget(beatRow);
@@ -1853,7 +1875,7 @@ void BeatGridWidget::rebuildChordCards()
                     beat >= model_->section(sectionIndex).beats) {
                     return;
                 }
-                const int bar = beat / beatsPerBar_;
+                const int bar = barOf(beat);
                 const SongSection& updatedSection = model_->section(sectionIndex);
                 for (QPushButton* button : authoringContent_->findChildren<QPushButton*>()) {
                     if (button->property("authoringBar").toInt() == bar &&
@@ -1863,8 +1885,8 @@ void BeatGridWidget::rebuildChordCards()
                         button->setText(baseText);
                         if (auto* chordOverview = dynamic_cast<ChordBarOverviewButton*>(button)) {
                             chordOverview->setTimeline(
-                                beatsPerBar_,
-                                chordOverviewData(updatedSection, bar, beatsPerBar_));
+                                barWidth(bar),
+                                chordOverviewData(updatedSection, barStart(bar), barWidth(bar)));
                         }
                     }
                 }
@@ -1950,7 +1972,7 @@ void BeatGridWidget::rebuildChordCards()
                 "QPushButton { border:0;border-top:1px solid #2a3538;background:#0d1314;color:#ddd7e8;font:10px Bahnschrift;min-height:24px; }"
                 "QPushButton:hover { color:#ffd68a;background:#211a12; }"));
             QObject::connect(division, &QPushButton::clicked, this, [this, sectionIndex, beat] {
-                selectedBar_ = beat / beatsPerBar_;
+                selectedBar_ = barOf(beat);
                 const QList<int> values = BeatGridModel::musicalDivisionValues();
                 const int current = model_->section(sectionIndex).musicalPatterns[beat].division;
                 const int next = values[(values.indexOf(current) + 1) % values.size()];
@@ -2021,8 +2043,8 @@ void BeatGridWidget::rebuildChordCards()
             auto* beatTrackLayout = new QHBoxLayout(beatTrack);
             beatTrackLayout->setContentsMargins(0, 0, 0, 0);
             beatTrackLayout->setSpacing(1);
-            for (int localBeat = 0; localBeat < beatsPerBar_; ++localBeat) {
-                const int beat = bar * beatsPerBar_ + localBeat;
+            for (int localBeat = 0; localBeat < barWidth(bar); ++localBeat) {
+                const int beat = barStart(bar) + localBeat;
                 if (beat >= section.beats) break;
                 const MusicalBeatPattern& pattern = section.musicalPatterns[beat];
                 const QVector<MusicalStep>& steps = lane.second == QStringLiteral("melody") ? pattern.melody
@@ -2178,11 +2200,11 @@ void BeatGridWidget::rebuildBeatSequencer()
     authoringLayout_->addWidget(buildAuthoringOverview(false));
     const int sectionIndex = qBound(0, selectedSection_, model_->sections().size() - 1);
     const SongSection& section = model_->section(sectionIndex);
-    const int firstBeat = selectedBar_ * beatsPerBar_;
+    const int firstBeat = barStart(selectedBar_);
     auto* panel = new QFrame(authoringContent_);
     panel->setProperty("authoringBar", selectedBar_);
     panel->setProperty("live", gridRunning_ && section.beats > 0 &&
-        static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats)) / beatsPerBar_ == selectedBar_);
+        barOf(static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats))) == selectedBar_);
     panel->setStyleSheet(QStringLiteral(
         "QFrame { border:1px solid #344145;border-radius:4px;background:#0c1213; }"
         "QFrame[live='true'] { border:2px solid #66d4cf;background:#101d1f; }"));
@@ -2197,7 +2219,7 @@ void BeatGridWidget::rebuildBeatSequencer()
     divisionLabel->setFixedWidth(116);
     divisionLabel->setStyleSheet(QStringLiteral("border:1px solid #334044;background:#111719;color:#ddd7e8;font:11px Bahnschrift;padding:7px;"));
     divisionLayout->addWidget(divisionLabel);
-    for (int localBeat = 0; localBeat < beatsPerBar_; ++localBeat) {
+    for (int localBeat = 0; localBeat < barWidth(selectedBar_); ++localBeat) {
         const int beat = firstBeat + localBeat;
         if (beat >= section.beats) break;
         auto* button = new QPushButton(
@@ -2236,7 +2258,7 @@ void BeatGridWidget::rebuildBeatSequencer()
         label->setFixedWidth(116);
         label->setStyleSheet(QStringLiteral("border:1px solid #334044;background:#111719;color:#ddd7e8;font:11px Bahnschrift;padding:8px;"));
         rowLayout->addWidget(label);
-        for (int localBeat = 0; localBeat < beatsPerBar_; ++localBeat) {
+        for (int localBeat = 0; localBeat < barWidth(selectedBar_); ++localBeat) {
             const int beat = firstBeat + localBeat;
             if (beat >= section.beats) break;
             const BeatPattern& pattern = section.beatPatterns[beat];
@@ -2326,18 +2348,18 @@ void BeatGridWidget::rebuildLyricRows()
 {
     const int sectionIndex = qBound(0, selectedSection_, model_->sections().size() - 1);
     const SongSection& section = model_->section(sectionIndex);
-    const int barCount = qMax(1, (section.beats + beatsPerBar_ - 1) / beatsPerBar_);
+    const int barCount = 1 + barOf(qMax(0, section.beats - 1));
     auto* cueSheet = new QWidget(authoringContent_);
     cueSheet->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto* cueLayout = new QVBoxLayout(cueSheet);
     cueLayout->setContentsMargins(0, 0, 0, 0);
     cueLayout->setSpacing(5);
     for (int bar = 0; bar < barCount; ++bar) {
-        const int beat = qMin(bar * beatsPerBar_, section.beats - 1);
+        const int beat = qMin(barStart(bar), section.beats - 1);
         auto* row = new QFrame(cueSheet);
         row->setProperty("authoringBar", bar);
         row->setProperty("live", gridRunning_ && section.beats > 0 &&
-            static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats)) / beatsPerBar_ == bar);
+            barOf(static_cast<int>(gridBeat_ % static_cast<quint64>(section.beats))) == bar);
         row->setStyleSheet(QStringLiteral(
             "QFrame { border:1px solid #303c3f;border-radius:3px;background:#0d1314; }"
             "QFrame[live='true'] { border:2px solid #66d4cf;background:#112022; }"));
@@ -2371,7 +2393,7 @@ void BeatGridWidget::rebuildLyricRows()
         edit->onLinesPasted = [this, sectionIndex, bar, barCount](const QStringList& lines) {
             const int count = qMin(lines.size(), barCount - bar);
             for (int offset = 0; offset < count; ++offset) {
-                const int beat = (bar + offset) * beatsPerBar_;
+                const int beat = barStart(bar + offset);
                 model_->setCell(sectionIndex, QStringLiteral("lyric"), beat, lines[offset].trimmed());
                 if (onCellEdited) onCellEdited(
                     sectionIndex, QStringLiteral("lyric"), beat, lines[offset].trimmed(), model_->revision());
@@ -2425,7 +2447,7 @@ void BeatGridWidget::expandCurrent()
     if (section < 0 || section >= model_->sections().size()) {
         return;
     }
-    const int beats = model_->section(section).beats + beatsPerBar_;
+    const int beats = model_->section(section).beats + barWidth(barOf(model_->section(section).beats));
     model_->resizeSection(section, beats);
     refresh();
     if (onGridResized) {

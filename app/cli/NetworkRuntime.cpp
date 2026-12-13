@@ -1653,6 +1653,7 @@ int run_network_session(Options options, Jam2RuntimeHost& runtime_host)
             }
             const jam2::EngineCommand& command = *next;
             switch (command.type) {
+            case jam2::EngineCommandType::SetSectionTiming:
             case jam2::EngineCommandType::SetMetronomeTransportGated:
                 if (audio.engine != nullptr) {
                     (void)audio.engine->submit(command);
