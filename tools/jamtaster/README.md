@@ -72,49 +72,74 @@ the following and set the experiment folder to `research`. Omit `--original`
 to use the worker's saved PCM16 chord-source mix. The optional `--export`
 compares fixed-window graph probabilities with PyTorch and records timing
 and provider profiles. Musical scores always use whole-recording PyTorch.
-Keep input length bounded since full attention memory grows quadratically.
+Keep input length bounded when using the whole-recording Python baseline.
 
 ```powershell
 artifacts\jamtasting\venv\Scripts\python.exe tools/jamtaster/compare_chords.py $env:JAM2_TASTE_RUN artifacts/jamtasting/research --original --export
 ```
 
-The research helper performs no downloads. Under
-`artifacts/jamtasting/upstream`, use `jiang` for
-[Jiang et al.](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/tree/481f4ce703f8822b99f4037e9104ba1760e21ea3)
-and `chordformer` for
-[ChordFormer](https://github.com/mwaseemrandhawa/ChordFormer/tree/0d1071a130c3afbcc757d6d4b136d342d3746ea0).
-Keep each tree's five original best checkpoints under its `cache_data`.
-The helper checks the source hashes before executing inference definitions.
-Tested with Python 3.10, torch 2.8.0, librosa 0.11.0, numpy 1.26.4,
-scipy 1.15.3, soundfile 0.13.1, onnx 1.17.0 and onnxruntime-directml
-1.22.0. Keep code, weights, recordings and exports in the private experiment
-area. See [the tracking document](../../MODEL-IMPROVEMENT.md) for limitations.
+The research helper performs no downloads. Place the pinned
+[Jiang repository](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition/tree/481f4ce703f8822b99f4037e9104ba1760e21ea3)
+under `artifacts/jamtasting/upstream/jiang` with the five original best
+checkpoints under `cache_data`. The helper verifies source hashes before
+loading inference definitions. Tested with Python 3.10, torch 2.8.0,
+librosa 0.11.0, numpy 1.26.4, scipy 1.15.3, soundfile 0.13.1, onnx 1.17.0
+and onnxruntime-directml 1.22.0. The offline experiments also use numba.
+Only the averaged Jiang graph, its metadata and native code are needed
+to run this recognizer in Jam2.
 
-## Three-model chord experiment
+## Native Jiang and ChordMini comparison
 
-Use a completed benchmark run and a completed research comparison on its
-stem mix (omit `--original`). This local experiment uses the worker's final
-contextual ChordMini result, Jiang and ChordFormer. The full native path
-has access to bass, chroma and beat data, so it is the relevant baseline.
-Raw CPU ChordMini is reported separately. This does not measure Find Chords.
+Use a fresh destination for each run. Export only when rebuilding the
+graph. Check the recorded CPU and DirectML probability errors and graph
+hash before staging it. The exporter uses the same pinned source tree.
 
 ```powershell
-python tools/jamtaster/ensemble.py $env:JAM2_TASTE_RUN artifacts/jamtasting/research artifacts/jamtasting/ensemble
-$env:JAM2_TASTE_EXPERIMENT = (Resolve-Path artifacts/jamtasting/ensemble).Path
+$py = 'artifacts/jamtasting/venv/Scripts/python.exe'
+& $py tools/jamtaster/export_jiang.py artifacts/jamtasting/upstream app/jamtaster/models
+```
+
+The optional capture mode of the Release corpus test runs both adapters
+on identical audio with four CPU threads. It records cold adapter times,
+chord events and six Jiang probability distributions per frame. Set
+`JAM2_TASTE_ORIGINAL=1` for original WAVs. By default the test reads
+the saved PCM16 other + bass mix. Use the same `JAM2_TASTE_RUN` throughout.
+
+```powershell
+$cap = 'artifacts/jamtasting/capture'
+$env:JAM2_TASTE_CAPTURE = (New-Item -ItemType Directory $cap).FullName
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+Remove-Item Env:JAM2_TASTE_CAPTURE
+& $py tools/jamtaster/ensemble.py tools/jamtaster/chord_experiments.json trials- $cap
+$env:JAM2_TASTE_EXPERIMENT = (Resolve-Path artifacts/jamtasting/trials-capture).Path
 & $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
 Remove-Item Env:JAM2_TASTE_EXPERIMENT
 ```
 
-The output keeps each input prediction and adds `vote`, `context` and
-`sequence` for one, three and five research folds. Plain voting uses one
-vote per family, resolving three-way ties with the native result. Context
-favours confident native labels and measures bass and chroma support.
-Sequence decoding reduces this bias and scores neighbouring intervals
-together, reducing the cost of changes near beats. Each method chooses
-only among labels present at that instant. Inversions follow the first
-supporting label, starting with the native stream. `seconds` for a combined
-prediction measures the combination step alone. Account for all three
-inference paths when comparing runtime. No ensemble dependencies ship.
+`fixed` uses the original constant change cost of 30. `sequence` adds
+adaptive change costs and reduces the preference for ambiguous silence.
+`solo` adds the recording-level seventh preference. Compare it to the
+native `jiang` capture before later voicing, beat and bass processing.
+`light` rewards ChordMini agreement. `confident` weights it by ChordMini's
+margin. `conditional` and `strong` also weight it by Jiang's uncertainty.
+The decoder reads no reference labels. The C++ scorer checks the input
+hashes. For the two-model cost, count both adapters and the combination.
+Keep all WAVs, captures and predictions in ignored local storage.
+
+## Voicing controls
+
+Use these alongside the recorded guitar tests. The first four clips use
+controlled decays. The last four vary tuning, string order, level, root
+and sample rate. Each has eight known voicings. Do not pool their scores
+with real recordings.
+
+```powershell
+& $py tools/jamtaster/voicings.py artifacts/jamtasting/voice-refs
+python tools/jamtaster/benchmark.py artifacts/jamtasting/voices --private artifacts/jamtasting/voice-refs/reference.json --prepare-only
+```
+
+Set `JAM2_TASTE_RUN` to the prepared folder and use the quick preview
+commands above. Use different output folders on subsequent passes.
 
 ## Instrument studies
 
@@ -212,8 +237,7 @@ recordings even two masters of the same song can differ in offset and speed.
   `btc_vocabulary_accuracy` measures root and quality over just that subset.
   The vocabulary stays fixed when comparing a future model.
 * Replay the production ChordMini adapter on the saved other + bass stems
-  using the worker's chord device when available. This includes the adapter's
-  smoothing. Check both device fields. Compare with the worker's final
+  on CPU, including the adapter's smoothing. Compare with the worker's final
   labels after all context and grid processing. Replaying with changed code
   can change the adapter result, so save each run's scores before editing.
 * Compare inferred structures and exported section starts separately. Ignore

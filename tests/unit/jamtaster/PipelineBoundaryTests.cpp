@@ -168,6 +168,9 @@ int main(int argc, char** argv)
         const Json analysisReport = Json::parse(readText(result.analysisReport));
         const Json complete = Json::parse(readText(sourceRoot / "progress.json"));
         const Json manifest = Json::parse(readText(sourceRoot / "manifest.json"));
+        require(manifest.get("models").get("chord").stringValue()=="jiang" &&
+                analysisReport.get("configuration").get("settings").get("chord_model").stringValue()=="jiang",
+            "full analysis uses Jiang and keys the cache to its chord recognizer");
         require(stemsReport.get("cached").boolValue() &&
                 analysisReport.get("format").stringValue() == kAnalysisFormat &&
                 analysisReport.get("inference").get("reason").stringValue() == "CPU requested" &&

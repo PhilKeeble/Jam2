@@ -1,4 +1,4 @@
-"""Local research only. Run against the pinned source trees and five folds per family."""
+"""Local research only. Run against the pinned Jiang source and its five folds."""
 import argparse
 import ast
 import hashlib
@@ -15,12 +15,8 @@ import soundfile as sf
 import torch
 from scipy.special import softmax
 
-# These research repositories include training-only dependencies and set
+# The research repository includes training-only dependencies and sets
 # a hardcoded CUDA device at import. Load just the original inference classes.
-SOURCES = {
-    "jiang": ("chordnet_ismir_naive.py", "cee1234c989ca299294b8b014be579c98a61dc343af079007b6eea6c4c65dee1"),
-    "chordformer": ("confor_head16.py", "08e58b8947e0935b2be92cc2256fe6bc2729a1ada4a50b799533e631816c5e9f"),
-}
 HEADS = ["triad", "bass", "seventh", "ninth", "eleventh", "thirteenth"]
 FRAMES = 1000
 
@@ -33,27 +29,26 @@ def verified(path, digest):
 
 
 def decoder(root):
-    # Identical complex_chord.py and extended dictionary. Use the version
-    # of the shared HMM with the NumPy int alias fix.
-    path = root / "chordformer"
+    path = root / "jiang"
     module = types.ModuleType("complex_chord")
     sys.modules[module.__name__] = module
     exec(verified(path / "complex_chord.py",
                   "c477bdc8e83f2ce8471be35bf673c10cd6082e88ee9a9dfd369682be5ff82bcf"), vars(module))
     hmm = types.ModuleType("xhmm")
     exec(verified(path / "extractors/xhmm_ismir.py",
-                  "7d2590e9be95638d88de2151a2a62ae35148b6a93e94f5d77c2a278028e8db2f"), vars(hmm))
+                  "fbd40cb59ebb9aeeffa68d7612101c817649b399e0c8711aa5faa23001bea0cd").replace(
+                      b"np.int)", b"int)"), vars(hmm))
     template = path / "data/extended_chord_list.txt"
     verified(template, "56d5b023f8ac37fd4d43ef8effeb24ff47b6fa9c5e205643a8a8d50d71c0ed9e")
     return hmm.XHMMDecoder(template_file=str(template))
 
 
-def networks(root, family):
-    path = root / family
-    filename, digest = SOURCES[family]
+def networks(root):
+    path = root / "jiang"
+    filename = "chordnet_ismir_naive.py"
+    digest = "cee1234c989ca299294b8b014be579c98a61dc343af079007b6eea6c4c65dee1"
     tree = ast.parse(verified(path / filename, digest))
-    classes = {"CNNFeatureExtractor", "ChordNet", "ConformerLayer", "ChordConformer",
-               "_ConvolutionModule", "_FeedForwardModule"}
+    classes = {"CNNFeatureExtractor", "ChordNet"}
     tree.body = [n for n in tree.body if
                  (isinstance(n, ast.ImportFrom) and n.module in ("complex_chord", "typing")) or
                  isinstance(n, ast.Assign) or (isinstance(n, ast.ClassDef) and n.name in classes)]
@@ -151,38 +146,33 @@ def main():
         inputs.append((x, row))
     report = dict(original=args.original, cases=[row for _, row in inputs], models={},
                   torch=torch.__version__, ort=ort.__version__, librosa=librosa.__version__)
-    for family in SOURCES:
-        # The two upstream CQTV2 extractors differ here. ChordFormer uses
-        # decibels relative to the recording peak, before the 252-bin crop.
-        batches = [(librosa.amplitude_to_db(x, ref=np.max) if family == "chordformer" else x, row)
-                   for x, row in inputs]
-        nets = []
-        report["models"][family] = []
-        for i, (net, digest) in enumerate(networks(args.upstream, family)):
-            nets.append(net)
-            info = dict(sha256=digest)
-            if args.export:
-                info.update(export(net, args.output / f"{family}-{i}.onnx", batches[0][0], i == 0))
-            print(family, i, info, flush=True)
-            report["models"][family].append(info)
-        for x, row in batches:
-            case_duration = row["seconds"]
-            outputs, elapsed = [], 0.
-            for i, net in enumerate(nets, 1):
-                start = clock()
-                outputs.append(net.inference(torch.from_numpy(x)))
-                elapsed += clock() - start
-                if i not in (1, 3, 5):
-                    continue
-                start = clock()
-                probs = [np.mean(group, axis=0) for group in zip(*outputs)]
-                lab = hmm.decode_to_chordlab(entry, probs, False)
-                row["predictions"][f"{family}-{i}"] = dict(
-                    inference_seconds=elapsed, decode_seconds=clock() - start,
-                    chords=[dict(start=s, end=min(e, case_duration), label=label)
-                            for s, e, label in lab if s < case_duration])
-            print(family, row["id"], elapsed, flush=True)
-            (args.output / "predictions.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    nets = []
+    report["models"]["jiang"] = []
+    for i, (net, digest) in enumerate(networks(args.upstream)):
+        nets.append(net)
+        info = dict(sha256=digest)
+        if args.export:
+            info.update(export(net, args.output / f"jiang-{i}.onnx", inputs[0][0], i == 0))
+        print("jiang", i, info, flush=True)
+        report["models"]["jiang"].append(info)
+    for x, row in inputs:
+        case_duration = row["seconds"]
+        outputs, elapsed = [], 0.
+        for i, net in enumerate(nets, 1):
+            start = clock()
+            outputs.append(net.inference(torch.from_numpy(x)))
+            elapsed += clock() - start
+            if i not in (1, 3, 5):
+                continue
+            start = clock()
+            probs = [np.mean(group, axis=0) for group in zip(*outputs)]
+            lab = hmm.decode_to_chordlab(entry, probs, False)
+            row["predictions"][f"jiang-{i}"] = dict(
+                inference_seconds=elapsed, decode_seconds=clock() - start,
+                chords=[dict(start=s, end=min(e, case_duration), label=label)
+                        for s, e, label in lab if s < case_duration])
+        print("jiang", row["id"], elapsed, flush=True)
+        (args.output / "predictions.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

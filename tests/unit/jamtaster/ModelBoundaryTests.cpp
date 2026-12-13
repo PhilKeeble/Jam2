@@ -4,6 +4,7 @@
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
 #include "ChordMini.hpp"
+#include "Jiang.hpp"
 #include "DemucsAdapter.hpp"
 #include "OnnxModel.hpp"
 #include "Wav.hpp"
@@ -134,9 +135,14 @@ void testProviders(const std::filesystem::path& models)
     BeatThis cpuBeat(models / "beat_this.onnx", 2);
     require(beat.analyze(longMusic).beats == cpuBeat.analyze(longMusic).beats,
         "fixed beat frames preserve beat locations");
-    ChordMini chord(models / "chordmini_btc.onnx", 1, &gpu);
-    require(!chord.analyze(music).chords.empty(), "accelerated chord prediction");
-    for (auto n : {Network::Beat, Network::Chord, Network::Pitch, Network::DrumFeatures})
+    Jiang chord(models / "jiang.onnx", 1, &gpu);
+    auto prediction = chord.predict(music);
+    const auto cpuChords = Jiang(models / "jiang.onnx", 1).predict(music);
+    require(std::equal(prediction.probabilities.values.begin(), prediction.probabilities.values.end(),
+        cpuChords.probabilities.values.begin(), cpuChords.probabilities.values.end(),
+        [](float a, float b){ return std::abs(a-b) < .001F; }), "Jiang CPU/DirectML parity");
+    require(!Jiang::decode(prediction).chords.empty(), "accelerated chord prediction");
+    for (auto n : {Network::Beat, Network::Jiang, Network::Pitch, Network::DrumFeatures})
         require(std::string(gpu.device(n)) == "directml", gpu.diagnostics().dump());
     require(!gpu.run(Network::Pitch, {}, {}) && !gpu.available(Network::Pitch),
         "failed GPU run retires the session");
@@ -251,6 +257,39 @@ void testAdtof(const std::filesystem::path& models)
         "ADTOF emits sorted, classified, bounded drum activations");
 }
 
+void testJiang(const std::filesystem::path& models)
+{
+    using namespace jamtaster::native;
+    Jiang model(models / "jiang.onnx", 4);
+    requireThrows([&]{ (void)model.predict({}); }, "reject empty Jiang input");
+    requireThrows([&]{ (void)Jiang::decode({}); }, "reject empty posteriors");
+    const auto music = syntheticMusic(22050, 24.0);
+    Matrix features;
+    const auto prediction = model.predict(music, &features);
+    const auto result = Jiang::decode(prediction);
+    require(result.featureFrames == 1 + music.frames()/512 && features.columns == 144 &&
+            features.rows == 1 + music.frames()/2048, "Jiang features across overlapping windows");
+    double previous = 0;
+    for (const auto& c : result.chords) {
+        require(c.start == previous && c.end > c.start && !c.label.empty() &&
+                std::isfinite(c.confidenceMargin), "Jiang seam, labels and margins");
+        previous = c.end;
+    }
+    require(previous == 24., "Jiang stops at the source extent");
+    JiangPrediction forced{Matrix{60,100,std::vector<float>(6000)},60*512./22050};
+    for (int t = 0; t<60; ++t) {
+        auto& p = forced.probabilities;
+        p.at(t,1) = p.at(t, t<30 ? 78 : 74) = 1;
+        p.at(t,t<30 ? 86 : 87) = p.at(t,t<30 ? 90 : 91) = 1;
+        p.at(t,94) = p.at(t,97) = 1;
+    }
+    const auto decoded = Jiang::decode(forced).chords;
+    require(decoded.size()==2 && decoded[0].label=="C/E" && decoded[1].label=="Cmaj9" &&
+        decoded[1].start==30*(512./22050), "Jiang separates bass inversions from chord extensions");
+    forced.probabilities.values[0] = std::numeric_limits<float>::quiet_NaN();
+    requireThrows([&]{ (void)Jiang::decode(forced); }, "reject non-finite Jiang output");
+}
+
 void testChordMini(const std::filesystem::path& models)
 {
     using namespace jamtaster::native;
@@ -303,6 +342,7 @@ int main(int argc, char** argv)
         testBasicPitch(models);
         testAdtof(models);
         testChordMini(models);
+        testJiang(models);
         testDemucsLoadBoundary(models);
         std::cout << "JamTaster model boundary tests passed\n";
         return 0;

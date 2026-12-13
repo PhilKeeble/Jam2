@@ -287,6 +287,24 @@ Matrix adtofLogFilterbank(const std::vector<float>& audio)
     return result;
 }
 
+std::vector<float> halfRate(const std::vector<float>& samples)
+{
+    // Symmetric 17-tap Blackman half-band FIR. Even taps other than
+    // the centre vanish. Zero padding keeps the downsampled phase fixed.
+    constexpr double taps[] = {.298638775, -.0588440114, .0109519903, -.000664994465};
+    std::vector<float> next((samples.size() + 1) / 2);
+    for (std::size_t i = 0; i < samples.size(); i += 2) {
+        double sum = .499836481 * samples[i];
+        for (std::size_t k = 0; k < 4; ++k) {
+            const auto offset = 2*k + 1;
+            if (i >= offset) sum += taps[k] * samples[i-offset];
+            if (i+offset < samples.size()) sum += taps[k] * samples[i+offset];
+        }
+        next[i/2] = static_cast<float>(sum);
+    }
+    return next;
+}
+
 Matrix chordMiniLogCqt(const std::vector<float>& audio)
 {
     if (audio.empty()) throw std::runtime_error("audio is empty");
@@ -349,20 +367,7 @@ Matrix chordMiniLogCqt(const std::vector<float>& audio)
             }
         }
         if (octave + 1 == octaves) break;
-        // Symmetric 17-tap Blackman half-band FIR. Even taps other than
-        // the centre vanish. Zero padding keeps the downsampled phase fixed.
-        constexpr double taps[] = {.298638775, -.0588440114, .0109519903, -.000664994465};
-        std::vector<float> next((samples.size() + 1) / 2);
-        for (std::size_t i = 0; i < samples.size(); i += 2) {
-            double sum = .499836481 * samples[i];
-            for (std::size_t k = 0; k < 4; ++k) {
-                const auto offset = 2*k + 1;
-                if (i >= offset) sum += taps[k] * samples[i-offset];
-                if (i+offset < samples.size()) sum += taps[k] * samples[i+offset];
-            }
-            next[i/2] = static_cast<float>(sum);
-        }
-        reduced = std::move(next);
+        reduced = halfRate(samples);
     }
     return result;
 }

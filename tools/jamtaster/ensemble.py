@@ -1,133 +1,129 @@
-"""Offline comparison of three decoded chord streams. No reference labels are used."""
+"""Offline Jiang decoder experiments. Only model outputs go into decoding."""
 import argparse
-from bisect import bisect_right
-from collections import Counter
-from functools import lru_cache
-import hashlib
 import json
 from pathlib import Path
-import time
+
+import numpy as np
+from numba import njit
+
+HOP = 512 / 22050
+NAMES = "C C# D D# E F F# G G# A A# B".split()
 
 
-@lru_cache(None)
-def harmony(label):
-    if label in ("-", "N", "X"):
-        return -1, ""
-    name = label.split("/")[0]
-    accidental = int(len(name) > 1 and name[1] in "b#")
-    key = name[:1+accidental]
-    root = ("C D EF G A B".index(key[0]) + key.count("#") - key.count("b")) % 12
-    suffix = name[len(key):].lstrip(":")
-    return root, {"maj": "", "min": "m", "min7": "m7", "min6": "m6", "maj6": "6",
-                  "hdim7": "m7b5", "min9": "m9", "minmaj7": "mMaj7"}.get(suffix, suffix)
+def vocabulary():
+    # Preserve the pinned upstream dictionary order and map to Jam2 names.
+    from compare_chords import decoder
+    states = decoder(Path("artifacts/jamtasting/upstream")).known_chord_array
+    indices = np.array([row for row, _ in states]) + [0, 74, 86, 90, 94, 97]
+    names = ["N"]
+    aliases = {"min": "m", "maj": "", "maj6": "6", "min6": "m6", "min7": "m7",
+               "min9": "m9", "hdim7": "m7b5", "sus4(b7)": "7sus4"}
+    for (triad, bass, *_), label in states[1:]:
+        root = (triad - 1) % 12
+        quality = label.split(":")[1].split("/")[0]
+        names.append(NAMES[root] + aliases.get(quality, quality) +
+                     ("/" + NAMES[bass] if bass != root else ""))
+    return indices, names
 
 
-def lookup(rows):
-    starts = [r["start"] for r in rows]
-    if starts != sorted(starts):
-        raise ValueError("Unordered evidence")
+@njit(cache=True)
+def path(scores, costs):
+    n, states = scores.shape
+    prev = np.zeros(states, dtype=np.float32)
+    stay = np.empty_like(scores, dtype=np.bool_)
+    best = np.zeros(n, dtype=np.int32)
+    high = 0.
+    for t in range(n):
+        for k in range(states):
+            v = prev[k] - high
+            stay[t, k] = v > -costs[t]
+            prev[k] = max(v, -costs[t]) + scores[t, k]
+        best[t] = prev.argmax()
+        high = prev[best[t]]
+    for t in range(n-1, 0, -1):
+        if stay[t, best[t]]:
+            best[t-1] = best[t]
+    return best
 
-    def at(t):
-        i = bisect_right(starts, t) - 1
-        return rows[i] if i >= 0 and t < rows[i]["end"] else {}
-    return at
 
+def experiment(folder, item, indices, names, cases):
+    probs = np.fromfile(folder / (item["input_sha256"] + ".f32"), dtype=np.float32).reshape(-1, 100)
+    p = np.log(np.maximum(1.e-12, probs))
+    triad, bass, seventh, ninth, eleventh, thirteenth = indices.T
+    extensions = p[:, seventh] + p[:, ninth] + p[:, eleventh] + p[:, thirteenth]
+    extensions[:, 0] = 0
+    triads = p[:, triad]
+    bass_scores = p[:, bass]
+    # Support the actual ChordMini quality, giving partial credit for its root.
+    roots = (triad-1) % 12
+    roots[0] = -1
+    support = np.zeros_like(triads)
+    confidence = np.zeros((len(p), 1), dtype=np.float32)
+    labels = np.array([name.split("/")[0] for name in names])
+    for chord in item["predictions"]["btc"]["chords"]:
+        raw = chord["label"]
+        note, _, q = raw.partition(":")
+        if note not in NAMES:
+            continue
+        quality = {"min": "m", "min7": "m7", "maj6": "6", "min6": "m6",
+                   "hdim7": "m7b5"}.get(q, q)
+        span = slice(round(chord["start"]/HOP), round(chord["end"]/HOP))
+        confidence[span] = min(1., max(0., chord["margin"]/2))
+        support[span] = .35*(roots == NAMES.index(note)) + .65*(labels == note+quality)
 
-def combine(report, predictions, folds, method):
-    native = report["analysis"]
-    streams = [native["chords"]] + [predictions[f"{name}-{folds}"]["chords"]
-                                    for name in ("jiang", "chordformer")]
-    reads = [lookup(stream) for stream in streams]
-    chroma = lookup(report["chroma_chords"])
-    bass = lookup(native["bass"])
-    beats = native["beats"]
-    duration = report["input"]["duration_seconds"]
-    times = sorted({0., duration} | {t for stream in streams for row in stream
-                                     for t in (row["start"], row["end"]) if 0 < t < duration})
-    # Each layer holds only labels actually proposed in this interval.
-    # Backtrack a short list of alternatives instead of smoothing over a
-    # genuine change where all three systems agree.
-    layers = []
-    previous = {None: 0.}
-    for start, end in zip(times, times[1:]):
-        mid = (start + end) / 2
-        source = [read(mid) for read in reads]
-        labels = [row.get("label", "N") for row in source]
-        keys = list(map(harmony, labels))
-        votes = Counter(keys)
-        values = dict(votes)
-        if method != "vote" and len(votes) > 1:
-            # The two research decoders share a dictionary and sequence prior.
-            # Their agreement is useful but not two independent observations.
-            confidence = min(1., max(0., source[0].get("confidence", 0.) / 2))
-            weights = [1 + .65 * confidence, .75, .75] if method == "context" else [
-                1 + .25 * confidence, .9, .9]
-            row = chroma(mid)
-            scores = {harmony(x["label"]): x["score"] for x in row.get("candidates", [])}
-            low = bass(mid)
-
-            def evidence(key):
-                value = sum(w for w, k in zip(weights, keys) if k == key)
-                if key[0] >= 0:
-                    value += .15 * sum(k[0] == key[0] for k in keys)
-                    value += max(-.35, min(.45, scores.get(key, 0.)))
-                    if low and low["midi"] % 12 == key[0]:
-                        value += .35 * low["confidence"]
-                return value
-            values = {key: evidence(key) for key in votes}
-        i = bisect_right(beats, start)
-        near = any(abs(t-start) < .06 for t in beats[max(0, i-1):i+1])
-        penalty = (.055 if near else .12) if method == "sequence" else 0.
-        scores, links = {}, {}
-        for key, value in values.items():
-            def carry(k):
-                return previous[k] - (penalty if k != key else 0.)
-            best = max(previous, key=carry)
-            scores[key] = carry(best) + (end-start)*value
-            links[key] = best, labels[keys.index(key)]
-        layers.append(links)
-        previous = scores
-    winner = max(previous, key=previous.get)
-    sequence = []
-    for links in reversed(layers):
-        winner, label = links[winner]
-        sequence.append(label)
-    spans = []
-    for start, end, label in zip(times, times[1:], reversed(sequence)):
-        if spans and spans[-1]["label"] == label:
-            spans[-1]["end"] = end
-        else:
-            spans.append(dict(start=start, end=end, label=label))
-    return spans
+    for name, config in cases.items():
+        cost = config.get("cost", 30.)
+        scores = triads + config.get("bass", 1.)*bass_scores + config.get("suffix", 1.)*extensions
+        scores[:, 0] -= config.get("silence", 0.)
+        scores[:, seventh > 86] += config.get("seventh", 0.)
+        if "btc" in config:
+            scores += config["btc"] * support * (confidence if config.get("gate") else 1.)
+        if "prior" in config:
+            # Soft recording-level support for recurring triads.
+            prior = np.log(.01 + probs[:, :73].mean(axis=0))
+            scores[:, 1:] += config["prior"] * (prior[triad[1:]] - prior.max())
+        if "uncertain" in config:
+            scores += config["uncertain"]*support*confidence*(1.-probs[:, :73].max(1,keepdims=True))
+        if "adaptive" in config:
+            # Learn a bounded preference for sevenths from voiced frames.
+            voiced = 1. - probs[:, 0]
+            amount = np.dot(voiced, 1.-probs[:,86]) / max(1., voiced.sum())
+            scores[:, seventh>86] += np.clip((amount-.35)*config["adaptive"], -.45, 1.2)
+        if "voicing" in config:
+            tri = probs[:, :73]
+            prior = (tri.T @ probs[:,86:90]+1)/(tri.sum(0)[:,None]+4)
+            scores[:,1:] += config["voicing"]*np.log(prior[triad[1:], seventh[1:]-86])
+        if "dynamic" in config:
+            cost = np.clip(2.*(probs[:, :73].max(1).mean()-.25), .35, 1.25)*config["dynamic"]
+        if "backoff" in config:
+            scores[:,0] -= config["backoff"]*(probs[:,0]<.95)
+        if "root" in config:
+            scores[:,1:] += config["root"] * p[:,74+roots[1:]]
+        best = path(np.ascontiguousarray(scores, dtype=np.float32), np.full(len(p), cost, dtype=np.float32))
+        changes = np.r_[0, np.where(np.diff(best))[0]+1, len(best)]
+        duration = item["duration"]
+        yield name, dict(chords=[dict(start=i*HOP, end=duration if j == len(best) else min(j*HOP, duration),
+                                     label=names[best[i]])
+                                 for i, j in zip(changes, changes[1:]) if i*HOP < duration])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("run", "research", "output"):
-        parser.add_argument(key, type=Path)
+    parser.add_argument("config", type=Path, help="JSON mapping experiment names to decoder parameters")
+    parser.add_argument("prefix", help="Output directory prefix beside each capture")
+    parser.add_argument("captures", nargs="+", type=Path)
     args = parser.parse_args()
-    source = (args.research / "predictions.json").read_bytes()
-    research = json.loads(source)
-    if research["original"]:
-        raise ValueError("Use the research run on the worker's chord-source mix")
-    cases = []
-    for sample in research["cases"]:
-        folder = args.run / "analysis/sources" / sample["sha256"]
-        report = json.loads((folder / "analysis.json").read_bytes())
-        digest = hashlib.sha256((folder / "chord-source.wav").read_bytes()).hexdigest()
-        if report["input"]["sha256"] != sample["sha256"] or digest != sample["input_sha256"]:
-            raise ValueError("Different input to one of the three models")
-        predictions = dict(sample["predictions"])
-        predictions["native"] = dict(chords=report["analysis"]["chords"])
-        for folds in (1, 3, 5):
-            for name in ("vote", "context", "sequence"):
-                t = time.perf_counter()
-                chords = combine(report, predictions, folds, name)
-                predictions[f"{name}-{folds}"] = dict(chords=chords, seconds=time.perf_counter()-t)
-        cases.append(dict(sample, predictions=predictions))
-    args.output.mkdir(parents=True, exist_ok=False)
-    result = dict(original=False, research_sha256=hashlib.sha256(source).hexdigest(), cases=cases)
-    (args.output / "predictions.json").write_text(json.dumps(result), encoding="utf-8")
+    cases = json.loads(args.config.read_bytes())
+    indices, names = vocabulary()
+    for folder in args.captures:
+        result = json.loads((folder / "predictions.json").read_bytes())
+        for item in result["cases"]:
+            item["predictions"].update(experiment(folder, item, indices, names, cases))
+        out = folder.with_name(args.prefix + folder.name)
+        out.mkdir()
+        result["experiments"] = cases
+        (out / "predictions.json").write_text(json.dumps(result))
+        print(out, flush=True)
 
 
 if __name__ == "__main__":

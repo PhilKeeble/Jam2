@@ -337,7 +337,7 @@ void testSavedResultsAndSelections(const BundleFixture& fixture)
     const QString malformedHash = QStringLiteral("malformed-hash");
     const QString malformedRoot = sourceRoot(fixture, malformedHash);
     writeJson(QDir(malformedRoot).filePath("quick-chords.json"), {
-        {"format", "jamtaster-quick-chords-v3"}, {"source_sha256", malformedHash},
+        {"format", "jamtaster-quick-chords-v4"}, {"source_sha256", malformedHash},
         {"chords", QJsonArray{QJsonObject{{"start", 2.}, {"end", 1.}, {"label", "E"}}}}});
     writeFile(QDir(malformedRoot).absoluteFilePath(QStringLiteral("tempo.json")), "[]");
     writeFile(QDir(malformedRoot).absoluteFilePath(QStringLiteral("stems.json")), "not-json");

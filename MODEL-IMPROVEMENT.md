@@ -842,3 +842,210 @@ quality of stretching. The four-peer tests use deterministic fixtures.
   and overlapping bass notes. Use new isolated references and full mixes
   together before considering another model. No new weights downloaded
   beyond the two permitted chord families.
+
+## Round 3 - Native Jiang and the two-model decision
+
+### Decision and scope
+
+Use the five-fold Jiang graph alone for full analysis and Find Chords.
+The worker chooses one chord graph when it creates its sessions. It can
+still use ChordMini for older model packs. A Jiang pack works without a
+BTC file. The development build retains BTC for matched comparisons.
+No changes to metronome timing, network protocols, epochs, section
+thresholds or stem separation. The analysis and quick preview caches
+now include the recognizer and have new format revisions.
+
+Removed 982,531,834 bytes of ChordFormer downloads, checkpoints, exported
+graphs and execution profiles. The historical tables and shared experiment
+reports remain. The current comparison and export tools use only the
+pinned Jiang tree. No recordings, reference transcriptions, individual
+checkpoints or intermediate predictions belong in Git.
+
+### What the benchmark measures
+
+The primary metric is the percentage of labelled chord time with the
+right root **and** quality, excluding reference rests. Spelling aliases
+are normalized, inversions scored separately and omissions left distinct
+in the strict score. A second identity measure tolerates some omitted
+roots and fifths. A C9 prediction over C9 without a fifth can be useful
+and still miss the strict comparison. Change F1 uses one-to-one matches
+within 200 ms. Neither the references nor the reference beat grid enter
+model inference, voting or decoding.
+
+Used 27 already examined items for development, including earlier
+holdouts. Froze the trial settings in `tools/jamtaster/chord_experiments.json`
+before scoring the remaining ten round-two items and 12 newly reserved
+Jam2 renders. Only the latter 12 were new to the entire project. They
+cover bebop, swing, bossa, fusion, minor blues, funk, R&B, metal, country,
+punk, modal groove and breakbeat. The 49 mixes contain 3,580.55 labelled
+seconds. Each pair uses identical saved PCM16 other + bass audio, with
+the original source and input hashes verified. Direct guitar tests use
+original microphone recordings cropped by the annotated eight-bar grid.
+Do not add their durations to the mix totals. No precise chord scores
+were assigned to the purchased tab recordings without an independently
+aligned reference for the harmony actually heard in the mix.
+
+### Development iterations
+
+* Exported the mean of five sets of six softmax distributions into a
+  single 9,446,130-byte ONNX graph. The largest absolute differences
+  from PyTorch on the deterministic export input were 0.00000358 on CPU
+  and 0.00000114 on DirectML. Native inference uses a 252-bin hybrid
+  constant-Q approximation, 512-sample hop at 22,050 Hz, 1,000-frame
+  windows with context at seams and reflected short clips. It is a
+  different frontend and context length from the earlier whole-song
+  Python experiment. Compare the native rows within this round.
+* The same decoder scored 55.33% on original development mixes and
+  56.61% using the existing stem mix. A spectral tuning correction helped
+  Blues For Alice by 8.2 points but reduced the pooled result to 56.38%
+  and hurt short guitar. Removed it. The baseline allows a chord on frame
+  zero so a short attack does not have to follow an artificial rest.
+* Tested fixed change costs from 8 to 60, bass and suffix weights,
+  recording-wide triad and voicing priors, no-chord costs and seventh
+  preferences. Fixed penalties and unconditional priors traded gains
+  across tracks. A lower change cost in uncertain passages plus a reduced
+  preference for ambiguous silence reached 57.62%. Weighting seventh
+  support by its prevalence in voiced frames reached 58.89%. The decoder
+  keeps high-confidence silence and backtracks across window boundaries.
+  It reports a second voicing and mean log-score margin for each event.
+* Evaluated ChordMini as a soft vote before sequence decoding. Exact
+  quality agreement gets full support and root-only agreement gets 35%.
+  Compared constant support, weighting by BTC's margin and weighting by
+  both that margin and Jiang's uncertainty. The two conditional strengths
+  use factors 2 and 3. These are actual decoded predictions. No oracle
+  selection using the target label was allowed.
+
+| Matched input | Items | BTC | Fixed Jiang | Tuned Jiang | Conditional pair | Stronger pair |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Development mixes | 27 | 53.24 | 56.61 | 58.89 | 59.87 | 59.65 |
+| Reserved round-two mixes | 10 | 60.89 | 69.68 | 70.41 | 69.55 | 69.85 |
+| New Jam2 forms | 12 | 51.75 | 54.78 | 55.63 | 57.51 | 57.84 |
+| Both evaluation groups | 22 | 59.04 | 66.66 | 67.42 | 67.11 | 67.42 |
+| All mixes including development | 49 | 55.83 | 61.11 | 62.71 | 63.11 | 63.13 |
+| Reserved eight-bar microphone clips | 18 | 39.62 | 45.31 | 45.19 | 45.18 | 45.31 |
+
+The additional model helped on some shorter arrangements. On the 22
+evaluation mixes, the stronger pair raised the per-track mean from
+60.91% to 62.17% and change F1 from 73.68% to 75.00%. Its duration-weighted
+root score fell from 79.09% to 78.97%. The simpler conditional pair gained
+on 11 items and lost on four by more than 100 ms, including a 12.43 s loss
+on the techno contrast. Neither constant nor confidence-only support
+improved duration-weighted quality (both 67.03%). The mixed result and
+the extra runtime argue against enabling a second model.
+
+Cold four-thread CPU adapter totals on 3,608.56 s of mix audio were
+70.33 s for Jiang plus 48.91 s for BTC, about 70% additional serial work
+before combining. The median across the 18 reserved guitar recordings
+was 0.289 s for Jiang and 0.330 s for BTC. These measurements include
+graph initialization, preprocessing, inference and decoding. They exclude
+process startup, audio loading and the later Jam2 context pass.
+
+### Native worker results
+
+The full path follows decoding with voicing checks, beat alignment,
+local chord context, repeated qualities and bass support. Find Chords
+skips stem separation and beat tracking. The quick path recognizes an
+unmetered A minor arpeggio and returns no chords on the silence test.
+Round-trip JSON precision preserves the exact end of the final partial
+phrase. Jam2 now parses dominant elevenths and suspended sevenths.
+Black-key dominant elevenths use flat roots, preserving Jam2's existing
+meaning of C#11 as C with a raised eleventh.
+
+| Matched full analysis | Exact % | Root % | Identity % | Change F1 % |
+| --- | ---: | ---: | ---: | ---: |
+| Previous ChordMini pipeline, 37 | 56.71 | 72.14 | 57.37 | 64.64 |
+| Jiang pipeline, same 37 | 63.71 | 75.80 | 64.23 | 69.83 |
+| Jiang pipeline, 12 new Jam2 renders | 56.48 | 64.85 | 56.48 | 79.63 |
+| Jiang pipeline, 22 evaluation mixes | 67.89 | 79.09 | 68.13 | 73.68 |
+| Jiang pipeline, all 49 | 63.06 | 74.80 | 63.53 | 70.76 |
+
+Exact quality improved on 24 of the original 37. Come Together rose from
+50.07% to 85.23% and Blues For Alice from 15.34% to 23.47%. Giant Steps
+fell from 25.70% to 18.02%. The 14-bar fusion render also lost 11.55
+points. ChordMini has useful independent evidence, especially on some
+jazz and fusion material. The tested agreement and uncertainty rules
+could not select the better source consistently. Only two development
+items had mean maximum triad probability below 0.5, with none in the
+22 evaluation mixes. That leaves little support for an automatic retry
+based on low average confidence.
+
+The 49 chord stages took 162.87 s in total using DirectML with 19.47 s
+in accelerated calls. Median Jiang load time was 3.91 s. Loading overlaps
+other stages, so these timings are not additive. The full worker benefits
+from the existing parallel loader. A new process for a short recording
+defaults to CPU unless the caller asks for a specific device.
+
+### Quick previews and voicings
+
+For Find Chords, a sustained, isolated set of strong spectral peaks can
+correct the quality while preserving Jiang's root and any named inversion.
+Require the defining notes and reject competing peaks. Permit the perfect
+fifth to be omitted from ninth voicings. Full mixes retain the stricter
+existing checks because independent instruments can supply unrelated notes.
+The synthetic tests cover 16 qualities, including suspensions, altered
+dominants and ninths, in eight short clips. On the four initial controls
+exact recognition rose from 50.39% to 99.39%. On four variants with
+different string order, levels, tuning, roots and sample rate it rose from
+44.39% to 92.96%. Treat these as controlled tests of the decision rule.
+
+The 36 GuitarSet eight-bar microphone excerpts are more representative.
+These include six initial clips, 18 comparison clips and 12 additional
+performances. The latter 12 test new performances of related repertoire.
+Across all 36, raw CPU BTC scored 46.74% exact and 80.88% root. The final
+Jiang preview scored **50.72% exact, 87.36% root and 57.75% identity**.
+The stricter voicing check improved identity from 56.54% and left strict
+accuracy unchanged. On the last 12, identity rose from 65.06% to 67.77%.
+Some extra notes were wrong, including a G9 over a rootless G7. Controlled
+chords remain much easier than played voicings. Median worker latency
+including process startup was **364 ms cold and 21 ms cached**, with
+defaults on this machine. No stems or full analysis were generated.
+
+### Section and timing checks
+
+Jiang's chord stream affected the detector's estimate of normal
+variation. The first full pass lost two measured joins on the rock/fusion
+contrast. Collapsing inversions or retaining only roots did not restore
+them. Both joins still had sustained drum, chord and stem-level evidence.
+Use the existing two-deviation margin when both drum and chord contrasts
+reach 0.5 and stem-level change reaches 0.24. The ordinary three-deviation
+margin, absolute tests, spacing and short-recording exemption remain in
+place elsewhere. No song names or expected forms enter the rule.
+
+The final native replay of the four development contrasts restored both
+joins and found six of six with zero extras. Chord scores were identical
+before and after the section change. The reserved contrasts found five
+of six with no extras in the main pass, missing a return in the boombap
+and R&B example. Neither repeated performance split. A diagnostic replay
+of the contrast rule on saved features indicated no additional changed
+cuts across the other runs. The last section adjustment was rerun through
+the worker on the four development contrasts, not the entire collection.
+
+Compared all 53 full worker reports (49 with chord references) against
+the prior runs, including the fixed-decoder pass for the 12 new forms.
+Beat and downbeat positions differed by less than 0.000000001 s. Tempo,
+meter and pulse region values matched within JSON rounding. All 49
+chord-source hashes matched and no scored export had a source gap or
+overlap. Some section boundaries moved and two reports had changed bass
+event counts, as chord context feeds both. No live timing edits.
+
+### Verification and stopping point
+
+* Release build passed through `compile.cmd`. All 11 targeted CTests
+  passed with `JAM2_TEST_DIRECTML=1`, including native model parity, GUI
+  symbol parsing, worker, pipeline, cache and download checks and both
+  exactly-four-peer sharing and jam sync integrations. Re-exporting the
+  averaged model reproduced the staged SHA-256.
+* The optional accuracy CTest passed for the matched captures, worker
+  runs and final quick previews. One section rescore inherited the
+  previous guitar experiment path and correctly rejected missing
+  alternate predictions. Scoring the same outputs in a fresh process
+  with just the run directory passed.
+* Local evidence uses `jn1-` and `jq1-` captures, `locked-` experiment
+  scores, `jt3-` full runs, `jt4-changes-base` for the section replay
+  and `qt3-` and `qt4-` for quick voicing comparisons. See
+  [benchmark instructions](tools/jamtaster/README.md).
+* Stop here on this material. Further model selection needs new
+  independent dense jazz, ambiguous inversions and isolated guitar
+  voicings. Retain the exact and identity scores separately. The present
+  evidence supports one active model and does not establish an absolute
+  accuracy ceiling.

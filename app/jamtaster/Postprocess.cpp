@@ -62,7 +62,7 @@ const std::map<std::string, std::vector<int>>& chordTones()
     // Match the Jam2 music theory vocabulary, modulo an octave.
     static const std::map<std::string, std::vector<int>> tones{
         {"", {0,4,7}}, {"m", {0,3,7}}, {"5", {0,7}}, {"sus2", {0,2,7}},
-        {"sus4", {0,5,7}}, {"dim", {0,3,6}}, {"aug", {0,4,8}},
+        {"sus4", {0,5,7}}, {"7sus4", {0,5,7,10}}, {"11", {0,4,7,10,2,5}}, {"dim", {0,3,6}}, {"aug", {0,4,8}},
         {"6", {0,4,7,9}}, {"m6", {0,3,7,9}}, {"7", {0,4,7,10}},
         {"maj7", {0,4,7,11}}, {"m7", {0,3,7,10}}, {"dim7", {0,3,6,9}},
         {"m7b5", {0,3,6,10}}, {"add9", {0,4,7,2}}, {"madd9", {0,3,7,2}},
@@ -703,14 +703,15 @@ std::string normalizeChord(const std::string& raw)
     return root + quality + (inversion.empty() ? "" : "/" + inversion);
 }
 
-std::string refineVoicing(const Matrix& cqt, const std::string& label, double start, double end)
+std::string refineVoicing(const Matrix& cqt, const std::string& label, double start, double end,
+    VoicingSource source)
 {
     const auto name = normalizeChord(label);
     const int root = rootPc(name);
     if (root < 0 || cqt.columns != 144 || end-start < .6 || start < 0) return label;
     const auto length = name.size() > 1 && (name[1] == '#' || name[1] == 'b') ? 2u : 1u;
     const auto quality = name.substr(length);
-    if (quality != "7" && !quality.empty()) return label;
+    if (source == VoicingSource::Mix && quality != "7" && !quality.empty()) return label;
     // Look for sustained, separate peaks from C2 through B5. Excluding
     // the lowest octave reduces the influence of a dominant bass part.
     constexpr double fps = 22050. / 2048.;
@@ -731,6 +732,32 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
     }
     std::array<double,12> note{};
     for (int i = 0; i < 12; ++i) note[i] = median(std::move(profiles[i]));
+    if (source == VoicingSource::Guitar && note[0] >= .4 && quality.find('/') == std::string::npos) {
+        // A clearly voiced extension can override the sequence prior on
+        // isolated guitar. Require the defining pitches and reject
+        // competing peaks. Ninth voicings often omit the perfect fifth.
+        for (const auto& [suffix, tones] : chordTones()) {
+            if (suffix == "#11" || (tones.size() < 4 && suffix != "sus2" && suffix != "sus4")) continue;
+            const bool optionalFifth = tones.size() == 5 && suffix.ends_with('9');
+            bool match = true;
+            for (int pc = 0; pc < 12; ++pc) {
+                if (optionalFifth && pc == 7) continue;
+                const bool present = std::find(tones.begin(),tones.end(),pc) != tones.end();
+                if (present ? note[pc] < .4 : note[pc] > .11) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return name.substr(0,length)+suffix;
+        }
+        // Bare fifths can have a weak major third in their overtone series.
+        if (quality.empty() && end-start >= 1.5 && note[7] >= .65 && note[3] < .04 && note[4] < .04) {
+            bool bare = true;
+            for (int pc = 1; pc < 12; ++pc)
+                if (pc != 7 && note[pc] > .11) bare = false;
+            if (bare) return name+"5";
+        }
+    }
     if (quality == "7" && note[0] >= .10 && note[4] >= .18 && note[10] >= .25) {
         if (note[3] > .35 && note[3] > 2*note[2]) return name+"#9";
         if (note[2] > std::max({.12, 1.4*note[7], note[1], note[3]}))
@@ -1224,7 +1251,7 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         }
         for (const auto& [name,audio] : stems) energy[name].push_back(barRmsDb(audio,start,end));
     }
-    struct Candidate { int bar; double score; bool instrumentChange; };
+    struct Candidate { int bar; double score; bool corroborated; };
     std::vector<Candidate> candidates;
     std::vector<double> contrasts;
     for (int index=contextBars; index<=static_cast<int>(bars.size())-contextBars; ++index) {
@@ -1290,8 +1317,12 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         const bool accompaniment = drumChange >= .24 || energyChange >= .24 ||
             drumChange + energyChange >= .30;
         const bool supported = (harmony && accompaniment) || (drumChange >= .24 && energyChange >= .24);
+        // Detailed voicings can raise the usual variation within a
+        // passage. A sustained change in all three independent cues
+        // corroborates a boundary even without a sudden instrument entry.
+        const bool combined = chordChange >= .5 && drumChange >= .5 && energyChange >= .24;
         if (score >= .32 && (exchange || (contrastScore >= .27 && supported)))
-            candidates.push_back({index, score, exchange || bonus > 0});
+            candidates.push_back({index, score, exchange || bonus > 0 || combined});
     }
     // In continuously changing music even an ordinary bar can cross the
     // absolute threshold. Require a peak above this recording's usual
@@ -1304,9 +1335,7 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     std::stable_sort(candidates.begin(),candidates.end(),[](const auto&a,const auto&b){return a.score>b.score;});
     std::vector<int> selected;
     for (const auto& candidate : candidates) {
-        // An abrupt entry corroborated by sustained stem levels is a
-        // stronger time anchor than a gradual change in harmony alone.
-        const double margin = (candidate.instrumentChange ? 2. : 3.) * deviation;
+        const double margin = (candidate.corroborated ? 2. : 3.) * deviation;
         if (candidate.score < baseline + std::max({.10, .4*baseline, margin})) continue;
         if (std::any_of(selected.begin(), selected.end(), [&](int b) {
                 return std::abs(b-candidate.bar) < minimumInternalBars ||

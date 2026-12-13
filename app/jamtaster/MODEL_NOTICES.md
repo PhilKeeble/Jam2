@@ -13,7 +13,8 @@ runtime or release package.
 | mosynthkey/beat_this_cpp | `07ab790a9ec2eda8093d52d249e3ec4f0510ee72` | MIT | Native preprocessing parity reference |
 | CPJKU/beat_this | `final0` | MIT code and published weights | Beat/downbeat model |
 | Spotify Basic Pitch | 0.4.0 | Apache-2.0 | Bass-note ONNX model |
-| ptnghia-j/ChordMini | pinned converted checkpoint | MIT repository | Chord model |
+| music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition | `481f4ce703f8822b99f4037e9104ba1760e21ea3` | MIT repository | Jiang chord recognition |
+| ptnghia-j/ChordMini | pinned converted checkpoint | MIT repository | Legacy model packs and comparison |
 | ADTOF-pytorch / original ADTOF | pinned converted checkpoint | Redistribution unresolved; original material is CC BY-NC-SA 4.0 | Drum transcription model |
 
 The two ADTOF partitions are derived from the same checkpoint as the complete
@@ -30,6 +31,7 @@ Project sources:
 - <https://github.com/mosynthkey/beat_this_cpp>
 - <https://github.com/CPJKU/beat_this>
 - <https://github.com/spotify/basic-pitch>
+- <https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition>
 - <https://github.com/ptnghia-j/ChordMini>
 - <https://github.com/xavriley/ADTOF-pytorch>
 - <https://github.com/MZehren/ADTOF>
@@ -49,3 +51,33 @@ The ADTOF ONNX artifact is intentionally ignored by Git until its model-weight
 redistribution terms are resolved. Local builds can use the validated artifact,
 but a public Jam2 package must not include it without completing that review or
 replacing it with a redistributable drum model.
+
+## Music X Lab chord recognition
+
+Jam2 exports the five upstream checkpoints into one ONNX graph, averaging
+the six probability heads over fixed windows. The native implementation
+adapts the chord dictionary and sequence decoder with contextual costs,
+named inversions and a native audio front end. See `jiang.onnx.json` for
+checkpoint and graph hashes.
+
+MIT License
+
+Copyright (c) 2023 Music X Lab
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

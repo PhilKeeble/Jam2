@@ -2,6 +2,7 @@
 #include "Adtof.hpp"
 #include "BasicPitch.hpp"
 #include "ChordMini.hpp"
+#include "Jiang.hpp"
 #include "Hash.hpp"
 #include "Wav.hpp"
 
@@ -456,17 +457,14 @@ QJsonObject score(const QJsonObject& ref, const QJsonObject& report, const QStri
         const auto stems = QFileInfo(directory).filesystemFilePath() / "stems";
         const auto mix = mixMono(readWav(stems / "other.wav"), readWav(stems / "bass.wav"));
         const auto root = QFileInfo(models).filesystemFilePath();
-        const auto devices = report["inference"].toObject()["models"].toObject();
-        const auto device = devices["chordmini_btc"].toObject()["device"].toString("cpu");
-        Acceleration acceleration(root, Workload::AnalysisWithStems,
-            1 + std::llround(duration * 44100) / 441, {.directML = device == "directml"});
-        ChordMini model(root / "chordmini_btc.onnx", 4, &acceleration);
+        // Keep the comparison independent of which graph the worker used.
+        ChordMini model(root / "chordmini_btc.onnx", 4);
         Spans raw;
         const auto adapter = model.analyze(mix);
         for (const auto& c : adapter.chords)
             raw.push_back({c.start, c.end, chord(QString::fromStdString(c.label))});
-        result["chordmini_worker_device"] = device;
-        result["chordmini_replay_device"] = acceleration.device(Network::Chord);
+        result["chordmini_replay_device"] = "cpu";
+        result["worker_chord_model"] = report["configuration"].toObject()["settings"].toObject()["chord_model"];
         result["chordmini"] = harmonyScore(reference, raw);
     }
     return result;
@@ -491,6 +489,7 @@ QJsonObject compareModels(const QJsonObject& ref, double duration, const QString
             scores[it.key()] = harmonyScore(reference, spans(it.value().toObject()["chords"], duration));
     }
     check(!scores.isEmpty(), "Missing alternate predictions");
+    if (alternate.contains("jiang_sha256")) return scores;
     const auto root = QFileInfo(models).filesystemFilePath();
     const auto audio = readWav(path);
     const auto start = std::chrono::steady_clock::now();
@@ -509,6 +508,55 @@ QJsonObject compareModels(const QJsonObject& ref, double duration, const QString
     return scores;
 }
 
+void captureChords(const QJsonArray& cases, const QDir& run, const QString& models, const QDir& out)
+{
+    const auto root = QFileInfo(models).filesystemFilePath();
+    const bool original = qEnvironmentVariableIsSet("JAM2_TASTE_ORIGINAL");
+    QJsonArray samples;
+    for (const auto item : cases) {
+        const auto ref = item.toObject();
+        if (!ref.contains("chords")) continue;
+        const auto hash = ref["sha256"].toString();
+        const auto path = QFileInfo(original ? ref["audio"].toString() :
+            run.filePath("analysis/sources/"+hash+"/chord-source.wav")).filesystemFilePath();
+        const auto digest = QString::fromStdString(sha256File(path));
+        check(!original || digest == hash, "Changed chord source");
+        const auto audio = readWav(path);
+        std::cout << "Comparing " << ref["id"].toString().toStdString() << std::endl;
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        Jiang model(root / "jiang.onnx", 4);
+        const auto prediction = model.predict(audio);
+        const auto analysis = Jiang::decode(prediction);
+        const auto middle = Clock::now();
+        ChordMini btc(root / "chordmini_btc.onnx", 4);
+        const auto other = btc.analyze(audio);
+        const auto end = Clock::now();
+        QSaveFile data(out.filePath(digest+".f32"));
+        const auto& p = prediction.probabilities.values;
+        const auto bytes = qint64(p.size()*sizeof(float));
+        check(data.open(QIODevice::WriteOnly) && data.write(reinterpret_cast<const char*>(p.data()),bytes)==bytes &&
+              data.commit(), "Cannot save posterior");
+        const auto serialize = [](const ChordAnalysis& a, double seconds) {
+            QJsonArray chords;
+            for (const auto& c : a.chords)
+                chords.append(QJsonObject{{"start",c.start},{"end",c.end},{"label",QString::fromStdString(c.label)},
+                                          {"margin",c.confidenceMargin}});
+            return QJsonObject{{"chords",chords},{"seconds",seconds},{"inference",a.inferenceSeconds},
+                               {"features",a.preprocessingSeconds},{"decode",a.postprocessingSeconds}};
+        };
+        samples.append(QJsonObject{{"id",ref["id"]},{"sha256",hash},{"input_sha256",digest},
+            {"duration",prediction.duration},{"predictions",QJsonObject{
+                {"jiang",serialize(analysis,std::chrono::duration<double>(middle-start).count())},
+                {"btc",serialize(other,std::chrono::duration<double>(end-middle).count())}}}});
+    }
+    QSaveFile output(out.filePath("predictions.json"));
+    const auto bytes = QJsonDocument(QJsonObject{{"original",original},{"cases",samples},
+        {"jiang_sha256",QString::fromStdString(sha256File(root / "jiang.onnx"))}}).toJson();
+    check(output.open(QIODevice::WriteOnly) && output.write(bytes)==bytes.size() && output.commit(),
+          "Cannot save chord evidence");
+}
+
 void benchmark(const QString& directory, const QString& models)
 {
     const QDir root(directory);
@@ -518,10 +566,21 @@ void benchmark(const QString& directory, const QString& models)
     const auto model = QFileInfo(models).filesystemFilePath() / "chordmini_btc.onnx";
     check(QString::fromStdString(sha256File(model)) == run["models"].toObject()["chordmini_btc.onnx"].toString(),
           "ChordMini weights differ from analysis");
+    const auto capture = qEnvironmentVariable("JAM2_TASTE_CAPTURE");
+    if (!capture.isEmpty()) {
+        check(QDir(capture).exists() && QDir(capture).isEmpty(), "Use an empty capture directory");
+        return captureChords(cases, root, models, QDir(capture));
+    }
     QJsonArray rows;
     const auto experiment = qEnvironmentVariable("JAM2_TASTE_EXPERIMENT");
     const auto alternate = experiment.isEmpty() ? QJsonObject{} :
         readObject(QDir(experiment).filePath("predictions.json"));
+    const bool captured = alternate.contains("jiang_sha256");
+    const bool quick = alternate["original"].toBool() && alternate.contains("worker");
+    if (captured || run["models"].toObject().contains("jiang.onnx"))
+        check(QString::fromStdString(sha256File(QFileInfo(models).filesystemFilePath() / "jiang.onnx")) ==
+              (captured ? alternate["jiang_sha256"] : run["models"].toObject()["jiang.onnx"]).toString(),
+              "Changed Jiang weights");
     for (qsizetype i = 0; i < cases.size(); ++i) {
         const auto ref = cases.at(i).toObject();
         std::cout << "Scoring " << ref["id"].toString().toStdString() << std::endl;
@@ -529,7 +588,14 @@ void benchmark(const QString& directory, const QString& models)
         check(hash.size() == 64 && hash == QString::fromStdString(
             sha256File(QFileInfo(ref["audio"].toString()).filesystemFilePath())), "Changed reference audio");
         const auto folder = root.filePath("analysis/sources/" + hash);
-        auto row = score(ref, readObject(folder + "/analysis.json"), folder, models);
+        if ((captured || quick) && !ref.contains("chords")) continue;
+        QJsonObject row;
+        if (captured || quick) {
+            const auto audio = readWav(QFileInfo(ref["audio"].toString()).filesystemFilePath());
+            row = {{"id",ref["id"]},{"sha256",hash},{"seconds",double(audio.frames())/audio.sampleRate}};
+        } else {
+            row = score(ref, readObject(folder + "/analysis.json"), folder, models);
+        }
         if (!experiment.isEmpty() && ref.contains("chords"))
             row["comparison"] = compareModels(ref, row["seconds"].toDouble(), folder, models, alternate);
         row["retried_without_stretch"] = root.exists(QString("request-%1-unstretched.json").arg(i));

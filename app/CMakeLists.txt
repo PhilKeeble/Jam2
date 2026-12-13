@@ -417,6 +417,7 @@ set(JAMTASTER_SOURCES
     jamtaster/BasicPitch.cpp
     jamtaster/BeatThis.cpp
     jamtaster/ChordMini.cpp
+    jamtaster/Jiang.cpp
     jamtaster/DemucsAdapter.cpp
     jamtaster/Dsp.cpp
     jamtaster/Export.cpp
@@ -480,6 +481,8 @@ set(JAMTASTER_MODEL_FILES
     beat_this.onnx.json
     chordmini_btc.onnx
     chordmini_btc.onnx.json
+    jiang.onnx
+    jiang.onnx.json
     htdemucs_ft_0.onnx
     htdemucs_ft_0.onnx.json
     htdemucs_ft_1.onnx

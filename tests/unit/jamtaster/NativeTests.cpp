@@ -84,12 +84,14 @@ void testWorkerProtocolJson()
     jamtaster::native::Json root = jamtaster::native::Json::object();
     root["values"] = values;
     root["finite"] = 3.5;
+    root["clip_end"] = 71232. / 22050.;
     root["non_finite"] = std::numeric_limits<double>::infinity();
     root["escaped"] = std::string("line\n\t\"");
     const std::string compact = root.dump(-1);
     const std::string pretty = root.dump(2);
     const auto reparsed = jamtaster::native::Json::parse(compact);
     require(reparsed.isObject() && reparsed.get("values").isArray() &&
+            reparsed.get("clip_end").numberValue() == 71232. / 22050. &&
             std::abs(reparsed.get("finite").numberValue() - 3.5) < 1.0e-9 &&
             reparsed.get("non_finite").stringValue("null") == "null" &&
             compact.find("\"non_finite\":null") != std::string::npos &&
@@ -212,6 +214,8 @@ void testPipelineUtilities()
     require(jamtaster::native::normalizeChord("A:min7") == "Am7",
         "ChordMini to Jam2 chord normalization");
     require(jamtaster::native::normalizeChord("Bb:maj6") == "Bb6" &&
+            jamtaster::native::normalizeChord("D7sus4") == "D7sus4" &&
+            jamtaster::native::normalizeChord("Eb11") == "Eb11" &&
             jamtaster::native::normalizeChord("F:7(#9)") == "F7#9" &&
             jamtaster::native::normalizeChord("C:maj7/E") == "Cmaj7/E" &&
             jamtaster::native::normalizeChord(":maj") == "-" &&
@@ -460,6 +464,22 @@ void testPostprocessBoundaries()
     const auto tone = [&](int bin, float amplitude, int frames = 16) {
         for (int i = 0; i < frames; ++i) spectrum.at(i,bin) = std::log(amplitude);
     };
+    tone(24,.8f);
+    tone(38,.7f);
+    tone(32,.8f);
+    tone(46,.8f);
+    tone(52,.8f);
+    require(refineVoicing(spectrum,"Cmaj7",0,1,VoicingSource::Guitar) == "Cmaj9" &&
+            refineVoicing(spectrum,"Cmaj7",0,1) == "Cmaj7" &&
+            refineVoicing(spectrum,"Cmaj7/E",0,1,VoicingSource::Guitar) == "Cmaj7/E",
+        "isolated guitar requires a complete voicing and preserves inversions");
+    tone(38,.01f);
+    require(refineVoicing(spectrum,"Cmaj7",0,1,VoicingSource::Guitar) == "Cmaj9",
+        "a complete set of guide tones and the ninth can omit the fifth");
+    tone(40,.4f);
+    require(refineVoicing(spectrum,"Cmaj7",0,1,VoicingSource::Guitar) == "Cmaj7",
+        "conflicting notes prevent a speculative extension");
+    std::fill(spectrum.values.begin(),spectrum.values.end(),-13.8f);
     tone(24,.6f);
     tone(38,1.f);
     require(refineVoicing(spectrum,"C",0,1.5) == "C5" &&
@@ -924,6 +944,23 @@ void testSectionSplittingRequiresLongRecording()
     }
     require(inferSongSections(restless, 48*barSeconds, {}).size() == 1,
         "continuous harmonic and rhythmic variation has no exceptional boundary");
+    // A contrasting middle passage between two variable 12-bar
+    // phrases. No individual instrument enters or exits at the joins.
+    auto varied = analysisWithChange(36,36);
+    std::map<std::string,AudioBuffer> levels{{"other",sine(1000,1,36*barSeconds)}};
+    for (int bar = 0; bar < 36; ++bar) {
+        const bool middle = bar >= 12 && bar < 24;
+        varied.chords[bar].label = middle ? "Fm9" :
+            std::array{"C","Dm","Em7","F","G7","Am","Bm7b5"}[bar%12%7];
+        for (int beat = 0; beat < 4; ++beat)
+            varied.drums[bar*4+beat].lane = std::to_string(middle ? 6+bar%3 : bar%6);
+    }
+    require(inferSongSections(varied,36*barSeconds,levels).size() == 1,
+        "ordinary variation stays intact without corroborating stem contrast");
+    for (int i = 12*2000; i < 24*2000; ++i) levels.at("other").samples[i] *= .6f;
+    const auto middle = inferSongSections(varied,36*barSeconds,levels);
+    require(middle.size()==3 && middle[1].start==24 && middle[1].end==48,
+        "sustained harmony, rhythm and stem contrast survive a high variation baseline");
     auto energyOnly = stems;
     for (auto& [name, stem] : energyOnly)
         for (int i = 0; i < static_cast<int>(stem.frames()); ++i)

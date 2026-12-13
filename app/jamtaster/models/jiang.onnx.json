@@ -1,0 +1,23 @@
+{
+  "format": "jamtaster-native-export-v1",
+  "model": "jiang.onnx",
+  "bytes": 9446130,
+  "sha256": "7c82678110f94293900b8d5c6193bb3bc94a4f7b5bacec0a20a0bfab6bd53abc",
+  "source": {
+    "repository": "https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition",
+    "revision": "481f4ce703f8822b99f4037e9104ba1760e21ea3",
+    "fold_sha256": [
+      "921b42d5d1cf9ce1c0c0e45a74d409b8066e0acec46058ef74e24ee0fb540761",
+      "bcb75859e0efa256696cf5da396b320093317b9b1d9560c304f46c25fe1f8b17",
+      "acddf85c3fff29954c4877021177d72e2cba9f729ce80c1010f054c477bf3f61",
+      "65d81a3ab73435aaaade586981b4cabdf57b8953d76052703e6968c32ef8421c",
+      "5ff6b0ec85640e17a09a9b3de68c93fdd45adc24488e8fa9be5715c28d561122"
+    ]
+  },
+  "parity": {
+    "CPUExecutionProvider": 3.5762786865234375e-06,
+    "DmlExecutionProvider": 1.1324882507324219e-06
+  },
+  "torch": "2.8.0+cpu",
+  "onnxruntime": "1.22.0"
+}

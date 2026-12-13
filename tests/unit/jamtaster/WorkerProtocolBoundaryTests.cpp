@@ -179,7 +179,7 @@ int main(int argc, char** argv)
                     QDir(contents).filePath(QStringLiteral("Frameworks"))),
             "worker model lookup fixture must preserve the native runtime libraries");
         const auto populateModels = [](const QString& directory) {
-            for (const char* name : jamtaster::native::kRequiredModelFiles) {
+            for (const char* name : jamtaster::native::requiredModelFiles(QFileInfo(directory).filesystemFilePath())) {
                 QFile file(QDir(directory).filePath(QString::fromLatin1(name)));
                 require(file.open(QIODevice::WriteOnly), "model lookup fixture file must be creatable");
             }
@@ -280,8 +280,8 @@ int main(int argc, char** argv)
         quick.insert(QStringLiteral("options"), QJsonObject{});
         const auto quickRun = runWorker(worker, writeRequest(root, "quick", quick), root);
         const auto quickResult = finalEvent(quickRun, "result").value("result").toObject();
-        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v3" &&
-            quickResult.value("source_sha256") == sourceHash && quickResult.value("chords").isArray() &&
+        require(quickRun.exitCode == 0 && quickResult.value("format") == "jamtaster-quick-chords-v4" &&
+            quickResult.value("source_sha256") == sourceHash && quickResult.value("chord_model") == "jiang" && quickResult.value("chords").isArray() &&
             quickResult.value("device") == "cpu" && quickResult.value("inference_seconds").toDouble() > 0 &&
             !QDir(stemsRoot).exists() &&
             !QFileInfo::exists(QDir(sourceRoot).filePath("analysis.json")),
@@ -328,7 +328,7 @@ int main(int argc, char** argv)
             const double start = region["start"].toDouble(-1), end = region["end"].toDouble(-1);
             require(start >= previousEnd && end > start && end <= phrase.frames()/22050.,
                 "unmetered preview stays inside the partial phrase");
-            if (region["label"].toString() == "A:min") minorSeconds += end-start;
+            if (region["label"].toString() == "Am") minorSeconds += end-start;
             previousEnd = end;
         }
         require(freeTime.exitCode == 0 && minorSeconds >= 1.5,

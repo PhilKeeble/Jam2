@@ -25,7 +25,9 @@ void refineCompoundPulse(std::vector<double>& beats, const std::vector<double>& 
 double estimateBpm(const std::vector<double>& beats);
 int inferMeter(const std::vector<double>& beats, const std::vector<double>& downbeats, int fallback = 4);
 std::string normalizeChord(const std::string& raw);
-std::string refineVoicing(const Matrix& cqt, const std::string& label, double start, double end);
+enum class VoicingSource { Mix, Guitar };
+std::string refineVoicing(const Matrix& cqt, const std::string& label, double start, double end,
+    VoicingSource source = VoicingSource::Mix);
 std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(
     const AudioBuffer& audio, const std::vector<double>& beats);
 std::pair<std::vector<TimedLabel>, std::vector<ChordEvidence>> analyzeChromaChords(

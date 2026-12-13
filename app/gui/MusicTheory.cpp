@@ -34,6 +34,8 @@ QVector<int> qualityIntervals(QString suffix)
     if (suffix == QStringLiteral("5") || suffix == QStringLiteral("power")) return {0, 7};
     if (suffix == QStringLiteral("sus2")) return {0, 2, 7};
     if (suffix == QStringLiteral("sus4") || suffix == QStringLiteral("sus")) return {0, 5, 7};
+    if (suffix == QStringLiteral("7sus4")) return {0, 5, 7, 10};
+    if (suffix == QStringLiteral("11")) return {0, 4, 7, 10, 14, 17};
     if (suffix == QStringLiteral("dim")) return {0, 3, 6};
     if (suffix == QStringLiteral("aug") || suffix == QStringLiteral("+")) return {0, 4, 8};
     if (suffix == QStringLiteral("6")) return {0, 4, 7, 9};
@@ -69,6 +71,8 @@ QVector<int> qualityDegrees(QString suffix)
     }
     if (suffix == QStringLiteral("5") || suffix == QStringLiteral("power"))
         return {1, 5};
+    if (suffix == QStringLiteral("7sus4")) return {1, 4, 5, 7};
+    if (suffix == QStringLiteral("11")) return {1, 3, 5, 7, 9, 11};
     if (suffix == QStringLiteral("sus2")) return {1, 2, 5};
     if (suffix == QStringLiteral("sus4") || suffix == QStringLiteral("sus"))
         return {1, 4, 5};

@@ -160,6 +160,10 @@ std::vector<TensorResult> AnalysisModel::run(std::vector<float>& values,
         result.push_back(tensor("downbeat", {1,1500}));
         if (acceleration_->run(network_, {input}, {view(result[0]), view(result[1])})) return result;
         break;
+    case Network::Jiang:
+        result.push_back(tensor("probabilities", {1000,100}));
+        if (acceleration_->run(network_, {input}, {view(result[0])})) return result;
+        break;
     case Network::Chord:
         result.push_back(tensor("chord_logits", {1,108,170}));
         if (acceleration_->run(network_, {input}, {view(result[0])})) return result;

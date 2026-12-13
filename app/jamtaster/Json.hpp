@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <sstream>
@@ -338,7 +339,7 @@ private:
                 if (!std::isfinite(value)) output << "null";
                 else if (std::floor(value) == value && std::abs(value) < 9.0e15)
                     output << std::fixed << std::setprecision(0) << value << std::defaultfloat;
-                else output << std::setprecision(12) << value;
+                else output << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
             } else if constexpr (std::is_same_v<T, std::string>) string(output, value);
             else if constexpr (std::is_same_v<T, Array>) {
                 output << '[';

@@ -4,6 +4,8 @@
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
 #include "ChordMini.hpp"
+#include "Jiang.hpp"
+#include "ModelFiles.hpp"
 #include "Dsp.hpp"
 #include "DemucsAdapter.hpp"
 #include "Export.hpp"
@@ -39,6 +41,7 @@ void writeText(const std::filesystem::path& path,const std::string& text)
 Json analysisSettings(const PipelineOptions& options)
 {
     Json settings = Json::object();
+    settings["chord_model"] = hasJiang(options.modelsRoot) ? "jiang" : "chordmini_btc";
     settings["name"] = options.name;
     settings["seed"] = options.seed;
     settings["requested_meter"] = options.requestedMeter;
@@ -78,9 +81,11 @@ std::vector<std::filesystem::path> demucsModels(const std::filesystem::path& roo
 
 void requireModels(const PipelineOptions& options)
 {
-    std::vector<std::filesystem::path> required=demucsModels(options.modelsRoot);
-    for(const auto* name:{"beat_this.onnx","basic_pitch.onnx","chordmini_btc.onnx","adtof.onnx"})required.push_back(options.modelsRoot/name);
-    for(const auto& path:required)if(!std::filesystem::is_regular_file(path))throw std::runtime_error("missing native model: "+path.string());
+    for (const auto* name : requiredModelFiles(options.modelsRoot)) {
+        const auto path = options.modelsRoot / name;
+        if (!std::filesystem::is_regular_file(path))
+            throw std::runtime_error("missing native model: " + path.string());
+    }
 }
 
 Json progressJson(const PipelineOptions& options,const std::string& stage,int percent,double duration,
@@ -199,12 +204,15 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
 
     started=Clock::now();const auto chordSource=mixMono(stems.at("other"),stems.at("bass"));const auto chordPath=sourceRoot/"chord-source.wav";writeWavPcm16(chordPath,chordSource);timings["chord_source_preparation_seconds"]=elapsed(started);checkpoint("chord_source_preparation",36);
     started=Clock::now();
-    ChordMini chordModel(options.modelsRoot/"chordmini_btc.onnx",options.threads, &acceleration);
+    const bool jiang = hasJiang(options.modelsRoot);
     Matrix features;
-    result.analysis.chords = convert(chordModel.analyze(chordSource, &features));
+    const auto chords = jiang ?
+        Jiang::decode(Jiang(options.modelsRoot/"jiang.onnx", options.threads, &acceleration).predict(chordSource, &features)) :
+        ChordMini(options.modelsRoot/"chordmini_btc.onnx", options.threads, &acceleration).analyze(chordSource, &features);
+    result.analysis.chords = convert(chords);
     for (auto& chord : result.analysis.chords)
         chord.label = refineVoicing(features, chord.label, chord.start, chord.end);
-    acceleration.release(Network::Chord);
+    acceleration.release(jiang ? Network::Jiang : Network::Chord);
     result.analysis.chordEvidence = analyzeChromaChords(features, result.analysis.beats, duration).second;
     features = {};
     timings["chord_seconds"]=elapsed(started);checkpoint("chords",51);
@@ -259,7 +267,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     report["inference"] = result.inference;
     writeText(result.analysisReport, report.dump(2));
     Json manifest=Json::object();manifest["format"]="jamtaster-manifest-v1";manifest["display_name"]=options.name;manifest["song_slug"]=slug;manifest["source_sha256"]=sourceHash;manifest["analysis"]=result.analysisReport.filename().generic_string();manifest["jamjar"]=result.jamjar.filename().generic_string();manifest["jamjar_bytes"]=exported.jamjarBytes;manifest["assets"]=exported.assets;manifest["quantization"]=exported.quantization;manifest["song_folder"]=result.songRoot.generic_string();manifest["analysis_folder"]=sourceRoot.generic_string();
-    Json models=Json::object();models["demucs"]="htdemucs_ft";models["beat_this"]="final0";models["chordmini_revision"]="btc";models["adtof_revision"]="frame-rnn";models["basic_pitch"]="0.4.0";manifest["models"]=models;writeText(sourceRoot/"manifest.json",manifest.dump(2));
+    Json models=Json::object();models["demucs"]="htdemucs_ft";models["beat_this"]="final0";models["chord"]=jiang ? "jiang" : "chordmini_btc";models["adtof_revision"]="frame-rnn";models["basic_pitch"]="0.4.0";manifest["models"]=models;writeText(sourceRoot/"manifest.json",manifest.dump(2));
     Json complete=progressJson(options,"complete",100,duration,elapsed(pipelineStarted),timings,acceleration.device());complete["status"]="complete";complete["inference"]=result.inference;writeText(sourceRoot/"progress.json",complete.dump(2));if(progress)progress(100,"complete");return result;
 }
 

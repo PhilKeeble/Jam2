@@ -1,4 +1,5 @@
 #include "BeatGridWidget.hpp"
+#include "MusicTheory.hpp"
 #include "ActionTileRow.hpp"
 #include "IdeaHeaderRow.hpp"
 #include "AudioDeviceUiSupport.hpp"
@@ -2336,6 +2337,10 @@ int main(int argc, char** argv)
     testPendingWavWidget();
     testLooperWaveformGridAlignment();
     testMetronomeWidgets();
+    expect(jam2::practice::parseChord("Db11").intervals == QVector<int>{0,4,7,10,14,17} &&
+           jam2::practice::parseChord("C#11").intervals == QVector<int>{0,4,7,18} &&
+           jam2::practice::parseChord("F#7sus4").intervals == QVector<int>{0,5,7,10},
+        "Jiang chord names preserve dominant, suspended and raised elevenths");
     testBeatGridWidgets();
     testPerformanceWidget();
     testPerformanceBackgroundPresentation();

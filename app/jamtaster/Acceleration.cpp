@@ -1,4 +1,5 @@
 #include "Acceleration.hpp"
+#include "ModelFiles.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,7 +24,7 @@ namespace jamtaster::native {
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr std::array names{"htdemucs_ft_0", "htdemucs_ft_1", "htdemucs_ft_2",
-    "htdemucs_ft_3", "beat_this", "chordmini_btc", "basic_pitch", "adtof_cnn"};
+    "htdemucs_ft_3", "beat_this", "chordmini_btc", "basic_pitch", "adtof_cnn", "jiang"};
 constexpr size_t index(Network n) { return static_cast<size_t>(n); }
 
 #ifdef _WIN32
@@ -137,6 +138,8 @@ struct Session {
             in[0] = "serving_default_input_2:0";
             out[0] = "StatefulPartitionedCall:2"; out[1] = "StatefulPartitionedCall:1";
             out[2] = "StatefulPartitionedCall:0"; outputCount = 3; break;
+        case Network::Jiang:
+            in[0] = "cqt"; out[0] = "probabilities"; outputCount = 1; break;
         case Network::Chord:
             in[0] = "cqt"; out[0] = "chord_logits"; outputCount = 1; break;
         case Network::DrumFeatures:
@@ -234,10 +237,12 @@ Acceleration::Acceleration(const std::filesystem::path& root, Workload job,
     try {
         auto& state = *impl_;
         state.runtime = std::make_unique<Runtime>(options.adapter);
+        const auto chord = hasJiang(root) ? Network::Jiang : Network::Chord;
         for (size_t i = 0; i < names.size(); ++i) {
             const Network n = static_cast<Network>(i);
             if (job == Workload::Tempo && n != Network::Beat) continue;
-            if (job == Workload::Chords && n != Network::Chord) continue;
+            if ((n == Network::Jiang || n == Network::Chord) && n != chord) continue;
+            if (job == Workload::Chords && n != chord) continue;
             if (job == Workload::Separation && n > Network::Vocals) continue;
             if (job == Workload::AnalysisWithStems && n <= Network::Vocals) continue;
             auto load = [rt = state.runtime.get(), n, file = root / (std::string(names[i]) + ".onnx"), frames] {

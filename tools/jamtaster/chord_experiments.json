@@ -1,0 +1,39 @@
+{
+  "fixed": {
+    "cost": 30
+  },
+  "sequence": {
+    "dynamic": 25,
+    "backoff": 2
+  },
+  "solo": {
+    "dynamic": 25,
+    "adaptive": 4,
+    "backoff": 2
+  },
+  "light": {
+    "dynamic": 25,
+    "adaptive": 4,
+    "backoff": 2,
+    "btc": 0.3
+  },
+  "confident": {
+    "dynamic": 25,
+    "adaptive": 4,
+    "backoff": 2,
+    "btc": 0.6,
+    "gate": true
+  },
+  "conditional": {
+    "dynamic": 25,
+    "adaptive": 4,
+    "backoff": 2,
+    "uncertain": 2
+  },
+  "strong": {
+    "dynamic": 25,
+    "adaptive": 4,
+    "backoff": 2,
+    "uncertain": 3
+  }
+}

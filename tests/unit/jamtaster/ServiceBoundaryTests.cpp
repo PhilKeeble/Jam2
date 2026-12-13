@@ -121,6 +121,13 @@ int main(int argc, char** argv)
         for (const char* name : modelNames) writeFile(QDir(external).filePath(QString::fromLatin1(name)), "model");
         require(JamTasterService::resolveModelsPath(external, models) == external,
             "a complete external model set takes precedence over the bundle");
+        writeFile(QDir(models).filePath(QStringLiteral("jiang.onnx")), "model");
+        require(JamTasterService::resolveModelsPath(external, models) == models,
+            "legacy external weights do not hide a complete Jiang pack");
+        writeFile(QDir(external).filePath(QStringLiteral("jiang.onnx")), "model");
+        require(QFile::remove(QDir(external).filePath(QStringLiteral("chordmini_btc.onnx"))) &&
+                JamTasterService::resolveModelsPath(external, models) == external,
+            "Jiang does not require ChordMini in the same pack");
         require(QFile::remove(QDir(external).filePath(QStringLiteral("adtof.onnx"))), "remove external fixture model");
         require(JamTasterService::resolveModelsPath(external, QDir(root).filePath(QStringLiteral("absent"))) == external,
             "missing model sets report the normal external download destination without mixing sets");
