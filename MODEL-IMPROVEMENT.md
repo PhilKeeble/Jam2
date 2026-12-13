@@ -1,6 +1,21 @@
 # JamTaster improvement plan and evidence log
 
-Branch `jamtasting` · Goal active · Initial benchmark commit `f0a007c`
+Branch `jamtasting` · Evaluation complete · Initial benchmark commit `f0a007c`
+
+## Decisions
+
+* Use **Find Chords** on a WAV for a timestamped, read-only preview.
+  Twelve eight-bar clips took about 0.4 s each at the median, including
+  startup. Expect better results on roots than on extensions or inversions.
+* Keep the existing models. Neither additional chord system won consistently.
+  Both remain local research comparisons. No training on purchased material.
+* Prefer long sections and leave short recordings intact. Inspect the
+  proposed boundaries before using a full arrangement, especially for solos.
+* Keep live timing unchanged. Review inferred pulse groups and half-time
+  readings before applying a conversion. Source regions do not switch banks
+  or change the project meter automatically.
+* See [final reruns](#final-development-reruns), [validation](#held-out-results)
+  and [remaining limitations](#where-to-stop-and-what-to-investigate-next).
 
 ## Outcome
 
@@ -79,7 +94,7 @@ Update the evidence log after each experiment, including rejected changes.
   stretch anchors, section continuity and arrangement. Reproduce the 6/8
   export failure. Audit what Jam2 can represent before extending it. Add
   only demonstrated gaps, with backwards compatibility and sync protection.
-- [ ] Compare optional extra passes, context and runtime costs. Keep the
+- [x] Compare optional extra passes, context and runtime costs. Keep the
   simplest reliable path. Re-run development and independent validation,
   report regressions, remaining model limits and follow-up choices.
 
@@ -508,3 +523,122 @@ separately. Nine of the twelve base cases have chord references.
   cap and checks rejection of an oversized compact document. All ten
   targeted Release CTests passed again, including exactly four peers for
   jam sync and sharing. The corpus CTest separately validates measurements.
+
+### Held-out results
+
+These are separate from development. The holdout is relative to Jam2
+tuning only. Do not use it as an unseen set in a future tuning cycle.
+The recording references are local and the comparison does not establish
+which examples appeared in upstream training. A dash means no suitable
+reference. Cuts report matches within 500 ms, proposed and annotated.
+
+| Performance | Beat F1 | Downbeat F1 | Strict chords | Cuts matched / proposed / annotated |
+| --- | ---: | ---: | ---: | ---: |
+| Jam2 fusion 7/8 | 98.46% | 33.33% | 14.29% | — |
+| Jam2 country waltz | 88.34% | 90.57% | 95.54% | — |
+| MDB swing | 99.39% | 100% | — | — |
+| GuitarSet funk | 98.44% | 88.24% | 14.78% | — |
+| Electric Cross | 63.22% | 45.62% | — | 4 / 8 / 11 |
+| Playing God, first 104 bars | 99.40% | 98.08% | — | — |
+| Reverie, first 120 bars | 92.82% | 85.02% | — | — |
+| Giant Steps, provisional | 95.21% | 82.23% | 25.70% | 0 / 10 / 4 |
+| Something | 99.48% | 100% | 69.08% | 1 / 3 / 6 |
+| Here Comes the Sun | 94.55% | 94.12% | 77.71% | 0 / 3 / 9 |
+| Tom Sawyer, provisional | 90.89% | 81.08% | — | 2 / 9 / 12 |
+| Six new eight-bar clips, full analysis | 98.46% | 94.12% | 45.65% | 0 / 0 / 0 |
+
+* In `holdout-01`, the fusion piece measured 125.99 BPM against 126
+  but picked four pulses instead of the seven eighth-note pulses in the
+  recipe. In `gp-holdout-01`, Electric
+  Cross gave 129.89 BPM with unreliable local double and half time.
+  Playing God and Reverie gave 137.01 and 150.03. The guitar scores
+  provide no independent full-mix chord labels.
+* `study-held-final` completed all three songs after the serializer fix.
+  The analysis, selected sections and quantization on the two tracks that
+  previously exported were identical on replay. `rush-holdout-01` uses the
+  independently aligned Tom Sawyer reference. A short list of useful cuts
+  and exact agreement with a published form are different goals. The large
+  errors on Giant Steps include cuts over 20 seconds from a solo change.
+  The spacing rule applies between internal cuts. A short intro or tail
+  remains possible, including a 5.34 s opening section on Giant Steps.
+* `instr-holdout` isolates a 16-bar All the Things You Are bass part and a
+  Groove Motown performance. Exact pitch and onset F1 improved from 61.29%
+  raw to 72.58% after processing. Grouped drum F1 moved from 88.55 to
+  88.76%. This small comparison bypasses separation.
+* `short-held` uses guitarist 05 and the first eight annotated bars of
+  Rock2-85-F, Rock3-148-C, SS2-88-F, Funk1-114-Ab, BN3-154-E and
+  Jazz1-200-B. Use the benchmark's `eight_bars` helper with each `05_`
+  prefix, freeze hashes, then use `--private`. Full analysis matched
+  80.00% of roots. On the original WAVs, `quick-auto-held` measured
+  78.78% root, 45.35% strict and 52.99% harmonic identity. The six
+  development previews in `quick-auto-final` scored 87.92%, 51.35% and
+  65.67% respectively. Median wall times were 417/22 ms uncached/cached
+  on validation and 388/21 ms on development. Some jobs overlapped, so
+  treat these as observations on this machine.
+
+### Held-out chord model comparison
+
+Strict root and quality, weighted by labelled seconds, before full-song
+context. Each row compares identical inputs. Columns with three values
+show one, three and five folds. The BTC column uses the native CPU replay.
+
+| Run | ChordMini BTC | Jiang | ChordFormer |
+| --- | ---: | ---: | ---: |
+| holdout-models, three stem mixes | 38.58% | 35.64 / 33.88 / 34.04% | 37.77 / 32.59 / 32.63% |
+| short-held-models, six original WAVs | 45.35% | 36.32 / 45.66 / 48.29% | 44.14 / 44.51 / 45.04% |
+| study-final-models, three full-song stem mixes | 52.45% | 44.60 / 46.54 / 48.13% | 44.89 / 45.16 / 44.36% |
+
+* The alternatives helped on some inversions. One-fold ChordFormer matched
+  24.09% of annotated inversion time on the three songs, five-fold Jiang
+  18.24% and raw BTC zero. On the unseen eight-bar set, only 55.25% of
+  labelled seconds were inside the BTC vocabulary. None of the three
+  systems matched the literal quality outside it. No system correctly
+  labelled the 200 BPM jazz excerpt under that strict definition.
+* Median CPU feature extraction, inference and decoding for the full songs
+  took 2.15 s with native BTC, 3.89 s with five-fold Jiang and 6.54 s with
+  five-fold ChordFormer. Research timings include Python work and exclude
+  checkpoint loading. One-fold Jiang took 1.28 s at the median. These
+  are experimental comparisons on three inputs, not deployment budgets.
+
+### Render and arrangement audit
+
+Checked 54 cases covering 72.18 minutes including repeats and isolated
+stems. The development runs above include `instr-04` and `drum-dev02`.
+All 54 exported after the serializer correction, with zero measured source
+gaps, overlaps or unstretched retries. The 50 earlier cases used the frozen
+analysis worker. Four used the serializer update. The original failure
+remains recorded above.
+
+Parsed the physical JamJars and checked arrangement order, pattern counts,
+the byte limit, and all 528 WAV headers across 132 banks. Each bank had
+four equal-length stems. Maximum grid length error was 0.497 frames or
+less. In 93 banks at least one endpoint or the pulse count lacked an exact
+beat anchor. Those use interval endpoints. This verifies continuity and
+duration, not the accuracy of every internal accent or the perceived
+quality of stretching. The four-peer tests use deterministic fixtures.
+
+### Where to stop and what to investigate next
+
+* Keep the current native path. Added passes traded gains in one group for
+  losses in others. Further threshold selection on this holdout would
+  invalidate its independence. The evidence supports these changes on the
+  tested material, with no claim of universal convergence.
+* **Timing** remains most sensitive to alternating groupings, half time,
+  pickups and partial bars. For a future comparison, prioritise estimators
+  that expose local beat, downbeat and grouping evidence. Retain a review
+  step before any project timing change. No change to live epochs, grid
+  scheduling, network messages or bank timing behaviour in this work.
+* **Harmony** still misses extensions, inversions and dense jazz. Jiang is
+  the first candidate for a separate native prototype if desired. It needs
+  a compatible frontend and decoder. ChordFormer requires DirectML parity
+  and distribution terms to be resolved. No extra inference path ships.
+* **Sections** remain based on sustained musical contrast. They do not
+  identify lyrics, soloists or verse and chorus semantics. A next study
+  should separate form annotations from changes of instrumentation, and
+  test repeated returns against genuinely new complete songs. Do not
+  tighten thresholds to fit specific artists. Revisit a structure model
+  only after measuring its size, runtime and improvement over these cuts.
+* **Instruments** still need better evidence for ghost notes, foot hats
+  and overlapping bass notes. Use new isolated references and full mixes
+  together before considering another model. No new weights downloaded
+  beyond the two permitted chord families.
