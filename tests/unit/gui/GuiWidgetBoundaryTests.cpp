@@ -26,6 +26,8 @@
 #include <QDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMenu>
+#include "../../../app/ChordVocabulary.hpp"
 #include <QLabel>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -1439,6 +1441,51 @@ void testMetronomeWidgets()
     processPaint(pattern);
 }
 
+void testChordVocabulary()
+{
+    for (const auto& q : jam2::harmony::qualities) {
+        const auto symbol = QStringLiteral("Eb") + QString::fromLatin1(q.suffix.data(), q.suffix.size()) + "/G";
+        const auto parsed = jam2::practice::parseChord(symbol);
+        expect(parsed.valid && parsed.bass == 7 && parsed.intervals == QVector<int>(q.semitones.begin(), q.semitones.end()),
+            "every JamTaster quality parses with unchanged intervals in Jam2");
+    }
+    expect(jam2::practice::chordToneNames("C7(b9,#11)") == "C E G Bb Db F#" &&
+           jam2::practice::chordToneNames("AmMaj7") == "A C E G#" &&
+           !jam2::practice::parseChord("C6/9/").valid &&
+           !jam2::practice::parseChord("C7/E/G").valid,
+        "extended chord tones use diatonic names and reject malformed inversions");
+
+    BeatGridModel model;
+    model.setCell(0, "chord", 0, "C6/9");
+    BeatGridWidget widget(&model, QStringLiteral("chord"));
+    widget.resize(1000, 700);
+    processPaint(widget);
+    auto* edit = qobject_cast<QLineEdit*>(findControl(widget, "grid.chord.section.0.beat.0.chord"));
+    expect(edit != nullptr, "editable chord cell exists");
+    if (!edit) return;
+    bool foundExtension = false;
+    bool foundInversion = false;
+    QTimer::singleShot(0, &widget, [&] {
+        auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!popup) popup = widget.findChild<QMenu*>();
+        if (!popup) return;
+        for (auto* action : popup->findChildren<QAction*>()) {
+            foundExtension |= action->data().toString() == "Cm13";
+            foundInversion |= action->data().toString() == "C6/9/E";
+        }
+        popup->close();
+    });
+    edit->customContextMenuRequested(QPoint(1, 1));
+    expect(foundExtension && foundInversion && model.section(0).chords[0] == "C6/9",
+        "actual popup offers extensions and slash bass without changing the cancelled quality");
+    edit->setText("C6/9/E");
+    edit->editingFinished();
+    BeatGridModel copy;
+    expect(copy.loadJson(model.toJson()) && copy.section(0).chords[0] == "C6/9/E" &&
+           copy.section(0).musicalPatterns[0].chords[0].value == "C6/9/E",
+        "edited quality and bass survive both JamJar chord representations");
+}
+
 void testBeatGridWidgets()
 {
     BeatGridModel model;
@@ -2341,6 +2388,7 @@ int main(int argc, char** argv)
            jam2::practice::parseChord("C#11").intervals == QVector<int>{0,4,7,18} &&
            jam2::practice::parseChord("F#7sus4").intervals == QVector<int>{0,5,7,10},
         "Jiang chord names preserve dominant, suspended and raised elevenths");
+    testChordVocabulary();
     testBeatGridWidgets();
     testPerformanceWidget();
     testPerformanceBackgroundPresentation();

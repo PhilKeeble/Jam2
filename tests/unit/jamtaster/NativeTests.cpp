@@ -1,5 +1,6 @@
 // Native unit coverage is owned by the repository-level test tree.
 #include "Dsp.hpp"
+#include "../../../app/ChordVocabulary.hpp"
 #include "BeatThis.hpp"
 #include "Export.hpp"
 #include "Hash.hpp"
@@ -199,6 +200,17 @@ void testPipelineUtilities()
             jamtaster::native::normalizeChord(":maj") == "-" &&
             jamtaster::native::normalizeChord("Am/X") == "-",
         "major sixth, altered and slash labels survive normalization and invalid roots are rejected");
+    for (const auto& q : jam2::harmony::qualities) {
+        const auto symbol = std::string("Bb") + std::string(q.suffix) + "/D";
+        require(q.semitones.size() == q.degrees.size() &&
+            jamtaster::native::normalizeChord(symbol) == symbol,
+            "every canonical quality and slash bass survives worker normalization");
+    }
+    require(jamtaster::native::normalizeChord("Am6/9/E") == "Am6/9/E" &&
+            jamtaster::native::normalizeChord("G:7(b9,#11)") == "G7(b9,#11)" &&
+            jamtaster::native::normalizeChord("F:7(#11)") == "F7#11" &&
+            jamtaster::native::normalizeChord("D6/9/") == "-",
+        "extended qualities retain defining notes and reject incomplete slash bass");
     const std::vector<double> beats{0.0, 0.5, 1.0, 1.5, 2.0};
     require(std::abs(jamtaster::native::estimateBpm(beats) - 120.0) < 1.0e-9,
         "native BPM wrapper");
@@ -272,6 +284,24 @@ void testOfflinePulseTiming()
     require(mixed.size() == 3 && mixed[0].pulses == 4 && mixed[1].pulses == 3 &&
             mixed[1].start == 8. && mixed[2].start == 17. && mixed[2].pulses == 4,
         "report sustained changes in source grouping and their actual return");
+    std::vector<double> stepBeats{0}, stepBars{0};
+    for (int bar = 0; bar < 24; ++bar) {
+        for (int beat = 0; beat < 4; ++beat)
+            stepBeats.push_back(stepBeats.back() + 60. / (bar >= 8 && bar < 16 ? 132 : 120));
+        stepBars.push_back(stepBeats.back());
+    }
+    const auto tempoSteps = pulseRegions(stepBeats, stepBars);
+    require(tempoSteps.size() == 3 && tempoSteps[1].start == stepBars[8] &&
+            tempoSteps[2].start == stepBars[16] && std::abs(tempoSteps[1].bpm-132) < .01,
+        "sustained ten percent speed change and return keep exact starts");
+    std::vector<double> delayed{0}, delayedBars{0};
+    for (int bar = 0; bar < 15; ++bar) {
+        for (int beat = 0; beat < 4; ++beat)
+            delayed.push_back(delayed.back() + (bar == 6 ? .55 : .5));
+        delayedBars.push_back(delayed.back());
+    }
+    require(pulseRegions(delayed,delayedBars).size() == 1,
+        "one slower bar cannot create a tempo change");
     BeatAnalysis fast;
     fast.onsetStrength.resize(520);
     for (int i = 0; i <= 16; ++i) {
@@ -289,6 +319,19 @@ void testOfflinePulseTiming()
     trackPulse({}, fast, interpreted);
     require(interpreted.beats.size() == 17 && interpreted.downbeats.size() == 5,
         "steady subdivisions alone cannot justify a doubled tempo");
+    BeatAnalysis scattered;
+    scattered.onsetStrength.resize(800);
+    for (int step = 0; step <= 48; ++step) {
+        if (step%2 == 0 || step%12 == 1) scattered.beats.push_back(.32f*step);
+        if (step%4 == 0) scattered.downbeats.push_back(.32f*step);
+        scattered.onsetStrength[16*step] = .6f;
+    }
+    trackPulse({},scattered,interpreted);
+    require(interpreted.beats.size() == 49 && interpreted.beatsPerBar == 4,
+        "independent short pairs and repeated midpoint attacks support the faster pulse");
+    std::fill(scattered.onsetStrength.begin(), scattered.onsetStrength.end(), .6f);
+    trackPulse({},scattered,interpreted);
+    require(interpreted.beats.size() < 49, "ambiguous subdivisions cannot force the faster pulse");
     BeatAnalysis extra;
     for (int i = 0; i <= 24; ++i) {
         extra.beats.push_back(.5f*i);
@@ -430,6 +473,19 @@ void testPostprocessBoundaries()
         late[0].end == late[1].start && late[1].midi == 43,
         "an audible bass attack corrects late pitch evidence and preserves ordering");
 
+    AudioBuffer low{16000, 1, std::vector<float>(16000)};
+    for (std::size_t i = 0; i < low.frames(); ++i) {
+        const double phase = 6.283185307179586 * 55. * i / low.sampleRate;
+        low.samples[i] = float(.25*std::sin(phase) + .45*std::sin(2*phase) +
+            (i < 8000 ? .10*std::sin(3*phase) : 0.));
+    }
+    std::vector<NoteEvent> octaves{{0,.18,45,88,.4}, {.2,.42,45,88,.9}, {.54,.84,45,88,.4}};
+    correctBassOctaves(octaves, low, 34);
+    require(octaves[0].midi == 45, "octave correction respects the bass floor");
+    correctBassOctaves(octaves, low, 28);
+    require(octaves[0].midi == 33 && octaves[0].end == .18 && octaves[1].midi == 45 &&
+        octaves[2].midi == 45, "lower octave needs weak pitch confidence and an odd harmonic");
+
     ChordEvidence evidence;
     evidence.start = 0.0;
     evidence.end = 2.0;
@@ -457,6 +513,14 @@ void testPostprocessBoundaries()
     tone(40,.4f);
     require(refineVoicing(spectrum,"Cmaj7",0,1,VoicingSource::Guitar) == "Cmaj7",
         "conflicting notes prevent a speculative extension");
+    std::fill(spectrum.values.begin(),spectrum.values.end(),-13.8f);
+    tone(24,1.f);
+    tone(38,.7f,7);
+    require(refineVoicing(spectrum,"C",0,1.5,VoicingSource::Guitar) == "C5",
+        "a picked fifth remains part of the sustained riff harmony");
+    tone(32,.5f,6);
+    require(refineVoicing(spectrum,"C",0,1.5,VoicingSource::Guitar) == "C",
+        "a third present for only part of a riff preserves the triad");
     std::fill(spectrum.values.begin(),spectrum.values.end(),-13.8f);
     tone(24,.6f);
     tone(38,1.f);
@@ -518,6 +582,11 @@ void testPostprocessBoundaries()
     const auto independent = repairDrums(bleed, {}, beats, 120., 4, 4);
     require(independent.size() == 4 && independent[1].time == 1.5 && independent.back().time == 2.5,
         "retain independent and strongly supported simultaneous tom hits");
+    const auto hats = repairDrums({{.5,"Closed HH",80,.8,.6}, {.51,"Mid Tom",40,.2,.4},
+            {1.,"Kick",110,.9,1.}, {1.01,"Mid Tom",80,.35,.8}, {1.5,"Mid Tom",90,.7,.6}},
+        {{.5,"Mid Tom",40,.1,.3}}, beats, 120., 4, 4, 0);
+    require(hats.size() == 4 && hats[0].lane == "Closed HH" && hats[2].lane == "Mid Tom" &&
+        hats[3].time == 1.5, "exclude weak duplicate hat evidence before repair but keep a simultaneous accented tom");
     const auto repaired = repairDrums(detected,
         {{4.5, "Snare", 70, 0.4, 0.5, "candidate"},
          {4.0, "Kick", 100, 0.9, 0.8, "candidate"}},
@@ -649,6 +718,19 @@ void testNativeAnalysisAndJamJarExport()
     analysis.structures = {{0.0, 2.0, "Verse", 0.95}};
     analysis.chords = {
         {0.0, 1.0, "C:maj", 0.9}, {1.0, 2.0, "A:min7", 0.8}};
+    AudioBuffer low{16000, 1, std::vector<float>(16000)};
+    for (std::size_t i = 0; i < low.frames(); ++i) {
+        const double phase = 6.283185307179586 * 55. * i / low.sampleRate;
+        low.samples[i] = float(.25*std::sin(phase) + .45*std::sin(2*phase) +
+            (i < 8000 ? .10*std::sin(3*phase) : 0.));
+    }
+    std::vector<NoteEvent> octaves{{0,.18,45,88,.4}, {.2,.42,45,88,.9}, {.54,.84,45,88,.4}};
+    correctBassOctaves(octaves, low, 34);
+    require(octaves[0].midi == 45, "octave correction respects the bass floor");
+    correctBassOctaves(octaves, low, 28);
+    require(octaves[0].midi == 33 && octaves[0].end == .18 && octaves[1].midi == 45 &&
+        octaves[2].midi == 45, "lower octave needs weak pitch confidence and an odd harmonic");
+
     ChordEvidence evidence;
     evidence.start = 0.0;
     evidence.end = 0.5;

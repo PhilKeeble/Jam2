@@ -147,6 +147,16 @@ resulting instruments.json with `--private`. Match MDB pairs by id and
 verify that the mix digest matches the isolated case's `mix_sha256`.
 Keep the evaluation results sealed during tuning.
 
+Run `tools/jamtaster/riffs.py` in the research environment with a new
+empty directory. It writes development and evaluation subdirectories.
+Use each reference.json with `--private` and `--prepare-only`, then the
+quick preview workflow. These are controlled picked and distorted tones,
+not performed guitar references. Measure root, quality and extra chord
+changes separately. Include the same-root major/minor change control.
+Set `JAM2_TASTE_SPECTRUM=1` only during capture to also save each input's
+144-column log spectrum (native float32, 2048-sample hop at 22,050 Hz)
+as `<input hash>.chroma.f32`. Keep these audio features local.
+
 ## Instrument studies
 
 Use the research environment above with mido 1.3.3 to prepare the following

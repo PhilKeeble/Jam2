@@ -149,6 +149,7 @@ struct Harmony {
 Harmony chord(QString label)
 {
     if (label == "N" || label == "X" || label == "-") return {-1, {}};
+    label.replace("6/9", "69");
     const QString inversion = label.section('/', 1, 1);
     label = label.section('/', 0, 0);
     static const QMap<QChar, int> roots{{'C', 0}, {'D', 2}, {'E', 4}, {'F', 5},
@@ -156,7 +157,7 @@ Harmony chord(QString label)
     check(!label.isEmpty() && roots.contains(label[0]), "Invalid chord root");
     const int letter = roots.value(label[0]);
     label.remove(0, 1);
-    const int accidental = label.startsWith('#') ? 1 : label.startsWith('b') ? -1 : 0;
+    const int accidental = label.startsWith('#') && label != "#11" ? 1 : label.startsWith('b') ? -1 : 0;
     if (accidental) label.remove(0, 1);
     if (label.startsWith(':')) label.remove(0, 1);
     static const QMap<QString, QString> aliases{
@@ -508,9 +509,18 @@ void captureChords(const QJsonArray& cases, const QDir& run, const QString& mode
         using Clock = std::chrono::steady_clock;
         const auto start = Clock::now();
         Jiang model(root / "jiang.onnx", 4);
-        const auto prediction = model.predict(audio);
+        Matrix spectrum;
+        const bool captureSpectrum = qEnvironmentVariableIsSet("JAM2_TASTE_SPECTRUM");
+        const auto prediction = model.predict(audio, captureSpectrum ? &spectrum : nullptr);
         const auto analysis = Jiang::decode(prediction);
         const auto end = Clock::now();
+        if (captureSpectrum) {
+            QSaveFile features(out.filePath(digest+".chroma.f32"));
+            const auto size = qint64(spectrum.values.size()*sizeof(float));
+            check(spectrum.columns == 144 && features.open(QIODevice::WriteOnly) &&
+                features.write(reinterpret_cast<const char*>(spectrum.values.data()), size) == size &&
+                features.commit(), "Cannot save log spectrum");
+        }
         QSaveFile data(out.filePath(digest+".f32"));
         const auto& p = prediction.probabilities.values;
         const auto bytes = qint64(p.size()*sizeof(float));
@@ -612,6 +622,8 @@ void metricTests()
     check(events({0, .1}, {.06, .17}, .070)["matched"].toInt() == 2, "Tolerance boundary");
     check(events({1}, {}, .5)["f1"].toDouble(-1) == 0 && !events({}, {}, .5).contains("f1"),
           "Empty detections");
+    check(chord("Cm6/9/E").bass == 4 && chord("Cm6/9/E") != chord("Cm6/E") &&
+          chord("C#11").root == 0 && chord("C#7").root == 1, "Compound qualities and raised elevenths");
     check(chord("Bb:maj6/3") == chord("A#6") && chord("D:hdim7") == chord("Dm7b5") &&
           chord("C:9") != chord("C7") && chord("C:maj6") != chord("Cm"), "Quality aliases");
     const auto h = harmonyScore({{0, 3, chord("C")}, {3, 4, chord("Fm")}, {4, 5, chord("N")}},

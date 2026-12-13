@@ -290,6 +290,13 @@ int main(int argc, char** argv)
         require(cachedQuick.exitCode == 0 && !hasProgress(cachedQuick, "chords", 5) &&
             finalEvent(cachedQuick, "result").value("result").toObject() == quickResult,
             "quick chord cache preserves the timestamps without repeating inference");
+        auto previousVocabulary = quickResult;
+        previousVocabulary.remove("harmony_revision");
+        writeRequest(sourceRoot, "quick-chords", previousVocabulary);
+        const auto upgraded = runWorker(worker, writeRequest(root, "upgrade-quick", quick), root);
+        require(upgraded.exitCode == 0 && hasProgress(upgraded, "chords", 5) &&
+                finalEvent(upgraded, "result")["result"].toObject()["harmony_revision"].toInt() > 0,
+            "cached previews from an earlier chord vocabulary are recomputed");
         auto corrupt = quickResult;
         corrupt["chords"] = QJsonArray{QJsonObject{{"label","C"},{"start",2.},{"end",1.}}};
         writeRequest(sourceRoot, "quick-chords", corrupt);

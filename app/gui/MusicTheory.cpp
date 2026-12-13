@@ -1,4 +1,5 @@
 #include "MusicTheory.hpp"
+#include "../ChordVocabulary.hpp"
 
 #include <QHash>
 
@@ -24,89 +25,6 @@ int pitchClass(const QString& root)
         {QStringLiteral("Cb"), 11},
     };
     return values.value(root, -1);
-}
-
-QVector<int> qualityIntervals(QString suffix)
-{
-    suffix = suffix.trimmed().toLower();
-    if (suffix.isEmpty() || suffix == QStringLiteral("maj")) return {0, 4, 7};
-    if (suffix == QStringLiteral("m") || suffix == QStringLiteral("min")) return {0, 3, 7};
-    if (suffix == QStringLiteral("5") || suffix == QStringLiteral("power")) return {0, 7};
-    if (suffix == QStringLiteral("sus2")) return {0, 2, 7};
-    if (suffix == QStringLiteral("sus4") || suffix == QStringLiteral("sus")) return {0, 5, 7};
-    if (suffix == QStringLiteral("7sus4")) return {0, 5, 7, 10};
-    if (suffix == QStringLiteral("11")) return {0, 4, 7, 10, 14, 17};
-    if (suffix == QStringLiteral("dim")) return {0, 3, 6};
-    if (suffix == QStringLiteral("aug") || suffix == QStringLiteral("+")) return {0, 4, 8};
-    if (suffix == QStringLiteral("6")) return {0, 4, 7, 9};
-    if (suffix == QStringLiteral("m6")) return {0, 3, 7, 9};
-    if (suffix == QStringLiteral("7") || suffix == QStringLiteral("dom7")) return {0, 4, 7, 10};
-    if (suffix == QStringLiteral("maj7") || suffix == QStringLiteral("ma7")) return {0, 4, 7, 11};
-    if (suffix == QStringLiteral("m7") || suffix == QStringLiteral("min7")) return {0, 3, 7, 10};
-    if (suffix == QStringLiteral("m7b5")) return {0, 3, 6, 10};
-    if (suffix == QStringLiteral("dim7")) return {0, 3, 6, 9};
-    if (suffix == QStringLiteral("add9")) return {0, 4, 7, 14};
-    if (suffix == QStringLiteral("madd9")) return {0, 3, 7, 14};
-    if (suffix == QStringLiteral("9")) return {0, 4, 7, 10, 14};
-    if (suffix == QStringLiteral("13")) return {0, 4, 7, 10, 14, 21};
-    if (suffix == QStringLiteral("7b9")) return {0, 4, 7, 10, 13};
-    if (suffix == QStringLiteral("7#9")) return {0, 4, 7, 10, 15};
-    if (suffix == QStringLiteral("maj9")) return {0, 4, 7, 11, 14};
-    if (suffix == QStringLiteral("m9")) return {0, 3, 7, 10, 14};
-    if (suffix == QStringLiteral("alt")) return {0, 4, 10, 13, 18, 20};
-    if (suffix == QStringLiteral("#11")) return {0, 4, 7, 18};
-    if (suffix == QStringLiteral("maj7#11")) return {0, 4, 7, 11, 18};
-    if (suffix == QStringLiteral("maj9#11")) return {0, 4, 7, 11, 14, 18};
-    return {};
-}
-
-QVector<int> qualityDegrees(QString suffix)
-{
-    suffix = suffix.trimmed().toLower();
-    if (suffix.isEmpty() || suffix == QStringLiteral("maj") ||
-        suffix == QStringLiteral("m") || suffix == QStringLiteral("min") ||
-        suffix == QStringLiteral("dim") || suffix == QStringLiteral("aug") ||
-        suffix == QStringLiteral("+")) {
-        return {1, 3, 5};
-    }
-    if (suffix == QStringLiteral("5") || suffix == QStringLiteral("power"))
-        return {1, 5};
-    if (suffix == QStringLiteral("7sus4")) return {1, 4, 5, 7};
-    if (suffix == QStringLiteral("11")) return {1, 3, 5, 7, 9, 11};
-    if (suffix == QStringLiteral("sus2")) return {1, 2, 5};
-    if (suffix == QStringLiteral("sus4") || suffix == QStringLiteral("sus"))
-        return {1, 4, 5};
-    if (suffix == QStringLiteral("6") || suffix == QStringLiteral("m6"))
-        return {1, 3, 5, 6};
-    if (suffix == QStringLiteral("7") || suffix == QStringLiteral("dom7") ||
-        suffix == QStringLiteral("maj7") || suffix == QStringLiteral("ma7") ||
-        suffix == QStringLiteral("m7") || suffix == QStringLiteral("min7") ||
-        suffix == QStringLiteral("m7b5") || suffix == QStringLiteral("dim7")) {
-        return {1, 3, 5, 7};
-    }
-    if (suffix == QStringLiteral("add9") ||
-        suffix == QStringLiteral("madd9")) {
-        return {1, 3, 5, 9};
-    }
-    if (suffix == QStringLiteral("9") || suffix == QStringLiteral("maj9") ||
-        suffix == QStringLiteral("m9")) {
-        return {1, 3, 5, 7, 9};
-    }
-    if (suffix == QStringLiteral("13"))
-        return {1, 3, 5, 7, 9, 13};
-    if (suffix == QStringLiteral("7b9") ||
-        suffix == QStringLiteral("7#9")) {
-        return {1, 3, 5, 7, 9};
-    }
-    if (suffix == QStringLiteral("alt"))
-        return {1, 3, 7, 9, 11, 13};
-    if (suffix == QStringLiteral("#11"))
-        return {1, 3, 5, 11};
-    if (suffix == QStringLiteral("maj7#11"))
-        return {1, 3, 5, 7, 11};
-    if (suffix == QStringLiteral("maj9#11"))
-        return {1, 3, 5, 7, 9, 11};
-    return {};
 }
 
 QString diatonicNoteName(int pitchClassValue, QChar letter)
@@ -144,10 +62,9 @@ ParsedChord parseChord(const QString& symbol)
         text.at(0) < QLatin1Char('A') || text.at(0) > QLatin1Char('G')) {
         return {};
     }
-    const int slash = text.indexOf(QLatin1Char('/'));
-    if (slash == 0 || (slash >= 0 && slash != text.lastIndexOf(QLatin1Char('/')))) {
-        return {};
-    }
+    const auto symbolBytes = text.toStdString();
+    const auto separator = harmony::bassSeparator(symbolBytes);
+    const int slash = separator == std::string::npos ? -1 : static_cast<int>(separator);
     const QString chordText = slash >= 0 ? text.left(slash) : text;
     const QString bassText = slash >= 0 ? text.mid(slash + 1) : QString();
     if (slash >= 0 &&
@@ -155,19 +72,15 @@ ParsedChord parseChord(const QString& symbol)
          bassText.at(0) < QLatin1Char('A') || bassText.at(0) > QLatin1Char('G'))) {
         return {};
     }
-    int rootLength = 1;
-    if (chordText.size() > 1 &&
-        (chordText.at(1) == QLatin1Char('#') || chordText.at(1) == QLatin1Char('b')) &&
-        chordText.mid(1).compare(QStringLiteral("#11"), Qt::CaseInsensitive) != 0) {
-        rootLength = 2;
-    }
+    const int rootLength = static_cast<int>(harmony::rootLength(symbolBytes));
     ParsedChord chord;
     chord.root = pitchClass(chordText.left(rootLength));
     chord.bass = slash >= 0 ? pitchClass(bassText) : -1;
     chord.rootName = chordText.left(rootLength);
     chord.bassName = bassText;
     chord.suffix = chordText.mid(rootLength);
-    chord.intervals = qualityIntervals(chord.suffix);
+    if (const auto* quality = harmony::quality(chord.suffix.trimmed().toLower().toStdString()))
+        chord.intervals = QVector<int>(quality->semitones.begin(), quality->semitones.end());
     chord.valid = chord.root >= 0 && (slash < 0 || chord.bass >= 0) &&
         !chord.intervals.isEmpty();
     return chord;
@@ -202,11 +115,12 @@ QString chordToneNames(const QString& symbol)
     if (chord.bass >= 0) {
         names.push_back(chord.bassName);
     }
-    const QVector<int> degrees = qualityDegrees(chord.suffix);
+    const auto* quality = harmony::quality(chord.suffix.trimmed().toLower().toStdString());
+    if (!quality) return {};
     static const QString letters = QStringLiteral("CDEFGAB");
     const int rootLetter = letters.indexOf(chord.rootName.front());
     for (int index = 0; index < chord.intervals.size(); ++index) {
-        const int degree = degrees.value(index, 1);
+        const int degree = quality->degrees.begin()[index];
         const QChar letter = letters.at(
             (rootLetter + degree - 1) % letters.size());
         QString name = diatonicNoteName(

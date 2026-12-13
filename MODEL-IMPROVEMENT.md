@@ -1109,7 +1109,7 @@ returned four instead of two. Bebop had the right pulse count and
   contains ten verified ONNX graphs, their sidecars and the notice.
   No upload. Publish the matching model release with the app rollout.
 
-## Round four ? harmony, musical timing and integrated validation
+## Round four - harmony, musical timing and integrated validation
 
 Approved scope on `jamtasting`, starting at `5a4e7d9`. Retain the existing
 models, procedural voicing choices and live clock. The target for riffs is
@@ -1135,7 +1135,7 @@ fingerings or store individual strings. Keep audio and transcriptions local.
 ### Frozen split
 
 Use `--round4 development` and `--round4 evaluation` for six Jam2 forms,
-two A?B?A arrangements, one repeated control and two MDB mixes per split.
+two A-B-A arrangements, one repeated control and two MDB mixes per split.
 Use `--guitar4` with the same split names for six separate eight-bar
 performances each. The backing repertoire can recur. Use the corresponding
 `instruments.py --round4` for two FiloBass, two Groove and the two matching
@@ -1168,3 +1168,25 @@ The matched MDB recordings scored 98.02% kick and 85.04% snare on
 isolated drums, 98.01% and 81.28% after separation. The isolated runs
 used CPU and the full mixes used DirectML, so repeat with the same
 provider before assigning the difference solely to separation.
+
+### Recognition candidate 1
+
+Added a shared chord vocabulary, explicit power-chord evidence on isolated
+guitar, conservative bass octave checks against the waveform, weak duplicate
+tom suppression and a prospective pulse-speed check. Kept Jiang as the sole
+chord model. Four deterministic riff exercises per split supplement the real
+recordings. On development riffs strict agreement rose from 74.89 to 92.54%,
+with 98.92% root and 28/28 changes. Treat this as mechanism coverage.
+Six real performances stayed at 66.19% full and 64.44% quick. The previous
+short set stayed at 51.88% quick. No evidence of a general guitar quality
+gain on these recordings yet.
+
+Development bass improved from 72.20 to 74.69%, drums from 77.85 to 81.47%
+(36 fewer events, two more correct). Previous seven instrument cases
+scored 75.51% bass (+3 matches) and 86.63% drums (unchanged). The other two
+stayed at 72.58% bass and 88.76% drums. Eleven mixes with reused stems
+took 98.64 s. Pulse changes improved to 2/4 correct with four proposals.
+Beat/downbeat, section and chord totals were unchanged. Native units,
+metrics, GUI, idea, pipeline, worker, dialog and model Release CTests passed.
+The shared table owns its tone arrays by value after a failed MSVC test
+for Am7 over A exposed a lifetime error in the initial implementation.

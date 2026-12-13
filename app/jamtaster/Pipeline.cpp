@@ -4,6 +4,7 @@
 #include "BasicPitch.hpp"
 #include "BeatThis.hpp"
 #include "Jiang.hpp"
+#include "../ChordVocabulary.hpp"
 #include "ModelFiles.hpp"
 #include "Dsp.hpp"
 #include "DemucsAdapter.hpp"
@@ -41,8 +42,10 @@ Json analysisSettings(const PipelineOptions& options)
 {
     Json settings = Json::object();
     settings["chord_model"] = "jiang";
+    settings["harmony_revision"] = jam2::harmony::kRecognitionRevision;
     settings["name"] = options.name;
     settings["seed"] = options.seed;
+    settings["tempo_revision"] = kTempoRevision;
     settings["requested_meter"] = options.requestedMeter;
     settings["requested_bpm"] = options.requestedBpm;
     settings["time_stretch"] = options.timeStretch;
@@ -235,6 +238,7 @@ PipelineResult runPipeline(const PipelineOptions& options,PipelineProgress progr
     auto& analysis = result.analysis;
     analysis.bass = contextualizeBass(std::move(analysis.bass), analysis.chords);
     alignBassAttacks(analysis.bass, stems.at("bass"));
+    correctBassOctaves(analysis.bass, stems.at("bass"), options.minimumBassMidi);
     analysis.chords = stabilizeChords(std::move(analysis.chords), duration);
     analysis.chords = contextualizeChords(analysis.chords, analysis.chordEvidence, analysis.bass, analysis.beats, duration);
     analysis.chords = fuseChordsWithBass(analysis.chords, analysis.bass);

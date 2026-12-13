@@ -1,4 +1,5 @@
 #include "Postprocess.hpp"
+#include "../ChordVocabulary.hpp"
 #include "BeatThis.hpp"
 #include "Dsp.hpp"
 
@@ -51,25 +52,21 @@ int rootPc(const std::string& raw)
         {"Bb",10},{"B",11}};
     const std::string chord = normalizeChord(raw);
     if (chord == "-") return -1;
-    const std::string key = chord.size() > 1 && (chord[1] == '#' || chord[1] == 'b')
-        ? chord.substr(0, 2) : chord.substr(0, 1);
+    const std::string key = chord.substr(0, jam2::harmony::rootLength(chord));
     const auto found = roots.find(key);
     return found == roots.end() ? -1 : found->second;
 }
 
 const std::map<std::string, std::vector<int>>& chordTones()
 {
-    // Match the Jam2 music theory vocabulary, modulo an octave.
-    static const std::map<std::string, std::vector<int>> tones{
-        {"", {0,4,7}}, {"m", {0,3,7}}, {"5", {0,7}}, {"sus2", {0,2,7}},
-        {"sus4", {0,5,7}}, {"7sus4", {0,5,7,10}}, {"11", {0,4,7,10,2,5}}, {"dim", {0,3,6}}, {"aug", {0,4,8}},
-        {"6", {0,4,7,9}}, {"m6", {0,3,7,9}}, {"7", {0,4,7,10}},
-        {"maj7", {0,4,7,11}}, {"m7", {0,3,7,10}}, {"dim7", {0,3,6,9}},
-        {"m7b5", {0,3,6,10}}, {"add9", {0,4,7,2}}, {"madd9", {0,3,7,2}},
-        {"9", {0,4,7,10,2}}, {"maj9", {0,4,7,11,2}}, {"m9", {0,3,7,10,2}},
-        {"13", {0,4,7,10,2,9}}, {"7b9", {0,4,7,10,1}}, {"7#9", {0,4,7,10,3}},
-        {"alt", {0,4,10,1,6,8}}, {"#11", {0,4,7,6}}, {"maj7#11", {0,4,7,11,6}},
-        {"maj9#11", {0,4,7,11,2,6}}};
+    static const auto tones = [] {
+        std::map<std::string, std::vector<int>> result;
+        for (const auto& q : jam2::harmony::qualities) {
+            auto& values = result[std::string(q.suffix)];
+            for (int interval : q.semitones) values.push_back(interval % 12);
+        }
+        return result;
+    }();
     return tones;
 }
 
@@ -79,8 +76,8 @@ std::array<int, 12> chordIntervals(const std::string& raw)
     const auto chord = normalizeChord(raw);
     const int root = rootPc(chord);
     if (root < 0) return result;
-    const auto offset = chord.size() > 1 && (chord[1] == '#' || chord[1] == 'b') ? 2 : 1;
-    const auto quality = chord.substr(0, chord.find('/')).substr(offset);
+    const auto offset = jam2::harmony::rootLength(chord);
+    const auto quality = chord.substr(0, jam2::harmony::bassSeparator(chord)).substr(offset);
     const auto found = chordTones().find(quality);
     if (found != chordTones().end())
         for (int interval : found->second) result[(root + interval) % 12] = 1;
@@ -453,13 +450,14 @@ void refineFastPulse(const std::vector<float>& flux, std::vector<double>& beats,
     const double period = 60. / estimateBpm(beats);
     if (period < .5 || period > .85 || (meter == 4 && period < .6)) return;
     const auto attack = [&](double t) { return attackAt(flux, t); };
-    int typical = 0, run = 0, longest = 0, supported = 0;
+    int typical = 0, run = 0, longest = 0, supported = 0, shortSteps = 0;
     std::array<double,4> strength{};
     std::vector<double> candidate{beats.front()};
     for (std::size_t i = 1; i < beats.size(); ++i) {
         const double start = beats[i-1], length = beats[i] - start;
         const int steps = static_cast<int>(std::lround(2 * length / period));
         if (steps < 1 || steps > 3 || std::abs(length / period - .5 * steps) > .10) return;
+        if (steps == 1) ++shortSteps;
         run = steps == 1 ? run + 1 : 0;
         longest = std::max(run, longest);
         if (steps == 2) {
@@ -475,7 +473,11 @@ void refineFastPulse(const std::vector<float>& flux, std::vector<double>& beats,
     // duple material. In four, require distinctly stronger intervening
     // attacks than the current pulse and both neighbouring subdivisions.
     if (meter == 2) {
-        if (longest < 6 || strength[2] < .8 * strength[0]) return;
+        // A fast passage may already have several pairs of measured
+        // short beats spread across the song instead of one continuous run.
+        const bool recurring = shortSteps >= 8 && shortSteps * 4 >= int(beats.size()-1) &&
+            strength[2] > 1.15 * std::max(strength[1],strength[3]);
+        if ((longest < 6 && !recurring) || strength[2] < .8 * strength[0]) return;
     } else if (typical + 1 != beats.size() || strength[2] < 1.25 * strength[0] ||
                strength[2] < 1.10 * std::max(strength[1], strength[3])) return;
     std::array<int,4> votes{};
@@ -506,8 +508,12 @@ std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
         if (count < 4 || count * meter < 12) return;
         const double bpm = estimateBpm({beats.begin()+start, beats.begin()+previous+1});
         if (!regions.empty() && regions.back().pulses == meter &&
-            std::abs(bpm / regions.back().bpm - 1) < .12) {
-            regions.back().supportingBars += count;
+            std::abs(bpm / regions.back().bpm - 1) < .08) {
+            // A short gap in beat evidence can split a steady passage.
+            // Use both measurements for its tempo while retaining the start.
+            auto& last = regions.back();
+            last.bpm = (last.bpm * last.supportingBars + bpm * count) / (last.supportingBars + count);
+            last.supportingBars += count;
             return;
         }
         regions.push_back({beats[start], bpm, meter, count});
@@ -521,14 +527,29 @@ std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
             const double gap = beats[j+1] - beats[j];
             regular = gap >= .2 && gap <= 2 && std::abs(gap / interval - 1) < .20;
         }
-        if (!regular || meter != pulses || std::abs(interval / period - 1) > .12) {
+        // Compare against the average of the established run. A single
+        // slow or fast bar must not establish a new region by itself.
+        bool transition = false;
+        if (regular && pulses == meter && count >= 4 && i+3 < downbeats.size() &&
+            std::abs(interval / period - 1) > .05) {
+            const int end = nearestBeat(beats, downbeats[i+3]);
+            if (end-previous == 4*pulses) {
+                const double nextPeriod = (beats[end]-beats[previous]) / (4*pulses);
+                transition = std::abs(nextPeriod / period - 1) >= .08 &&
+                    std::abs(interval - nextPeriod) < std::abs(interval - period);
+            }
+        }
+        if (!regular || meter != pulses || transition || std::abs(interval / period - 1) > .12) {
             finish();
             start = previous;
             count = 0;
             period = interval;
             meter = regular ? pulses : 0;
         }
-        if (regular) ++count;
+        if (regular) {
+            ++count;
+            period = (beats[current] - beats[start]) / (current - start);
+        }
         previous = current;
     }
     finish();
@@ -673,7 +694,7 @@ std::string normalizeChord(const std::string& raw)
     if (value.empty() || value == "N" || value == "X" || value == "NO_CHORD") return "-";
     if (value[0] >= 'a' && value[0] <= 'g') value[0] -= 'a' - 'A';
     if (value[0] < 'A' || value[0] > 'G') return "-";
-    const auto slash = value.find('/');
+    const auto slash = jam2::harmony::bassSeparator(value);
     std::string inversion;
     if (slash != std::string::npos) {
         inversion = value.substr(slash + 1);
@@ -681,25 +702,17 @@ std::string normalizeChord(const std::string& raw)
         if (inversion.empty() || inversion.size() > 2 || inversion[0] < 'A' || inversion[0] > 'G' ||
             (inversion.size() == 2 && inversion[1] != '#' && inversion[1] != 'b')) return "-";
     }
-    const auto size = value.size() > 1 && (value[1] == '#' || value[1] == 'b') ? 2u : 1u;
+    const auto size = jam2::harmony::rootLength(value);
     const auto root = value.substr(0, size);
     auto quality = value.substr(size);
     if (quality.starts_with(':')) quality.erase(0, 1);
     std::transform(quality.begin(), quality.end(), quality.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
-    static const std::map<std::string, std::string> aliases{{"maj",""},{"major",""},
-        {"min","m"},{"minor","m"},{"-","m"},{"+","aug"},{"sus","sus4"},
-        {"dom7","7"},{"ma7","maj7"},{"min7","m7"},{"hdim7","m7b5"},
-        {"min7b5","m7b5"},{"min6","m6"},{"maj6","6"},{"min9","m9"},{"minadd9","madd9"},
-        {"maj(9)","add9"},{"min(9)","madd9"},{"7(#9)","7#9"},{"7(b9)","7b9"},{"(1,5)","5"}};
-    if (const auto found = aliases.find(quality); found != aliases.end()) quality = found->second;
-    if (!chordTones().contains(quality)) {
-        if (quality == "(1,b3,5,b7)") quality = "m7";
-        else if (quality == "(1,3,5,b7)") quality = "7";
-        else if (quality == "(1,b3,b5,b7)") quality = "m7b5";
-        else quality = quality.starts_with('m') && !quality.starts_with("maj") ? "m" : "";
-    }
+    if (const auto* definition = jam2::harmony::quality(quality))
+        quality = definition->suffix;
+    else
+        quality = quality.starts_with('m') && !quality.starts_with("maj") ? "m" : "";
     return root + quality + (inversion.empty() ? "" : "/" + inversion);
 }
 
@@ -709,7 +722,7 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
     const auto name = normalizeChord(label);
     const int root = rootPc(name);
     if (root < 0 || cqt.columns != 144 || end-start < .6 || start < 0) return label;
-    const auto length = name.size() > 1 && (name[1] == '#' || name[1] == 'b') ? 2u : 1u;
+    const auto length = jam2::harmony::rootLength(name);
     const auto quality = name.substr(length);
     if (source == VoicingSource::Mix && quality != "7" && !quality.empty()) return label;
     // Look for sustained, separate peaks from C2 through B5. Excluding
@@ -730,6 +743,25 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
         const double peak = *std::max_element(levels.begin(),levels.end());
         for (int i = 0; i < 12; ++i) profiles[i].push_back(peak > .001 ? levels[i]/peak : 0.);
     }
+    // Picked fifths need not sound simultaneously. A strong third in
+    // even part of the phrase is enough to keep the model's triad.
+    if (source == VoicingSource::Guitar && (quality.empty() || quality == "m") &&
+        stop - first >= 10) {
+        int rootFrames = 0, fifthFrames = 0, competing = 0;
+        for (std::size_t t = 0; t < stop-first; ++t) {
+            rootFrames += profiles[0][t] >= .6;
+            fifthFrames += profiles[7][t] >= .5;
+            for (int pc = 1; pc < 12; ++pc) {
+                if (pc != 7 && profiles[pc][t] >= .25) {
+                    ++competing;
+                    break;
+                }
+            }
+        }
+        const int n = static_cast<int>(stop-first);
+        if (rootFrames * 2 >= n && fifthFrames * 4 >= n && competing * 10 <= n)
+            return name.substr(0,length) + "5";
+    }
     std::array<double,12> note{};
     for (int i = 0; i < 12; ++i) note[i] = median(std::move(profiles[i]));
     if (source == VoicingSource::Guitar && note[0] >= .4 && quality.find('/') == std::string::npos) {
@@ -738,7 +770,7 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
         // competing peaks. Ninth voicings often omit the perfect fifth.
         for (const auto& [suffix, tones] : chordTones()) {
             if (suffix == "#11" || (tones.size() < 4 && suffix != "sus2" && suffix != "sus4")) continue;
-            const bool optionalFifth = tones.size() == 5 && suffix.ends_with('9');
+            const bool optionalFifth = suffix == "9" || suffix == "maj9" || suffix == "m9";
             bool match = true;
             for (int pc = 0; pc < 12; ++pc) {
                 if (optionalFifth && pc == 7) continue;
@@ -812,7 +844,7 @@ std::vector<TimedLabel> fuseChordsWithBass(const std::vector<TimedLabel>& chords
     auto result = chords;
     for (auto& chord : result) {
         const int root = rootPc(chord.label);
-        if (root < 0 || chord.end <= chord.start || chord.label.find('/') != std::string::npos) continue;
+        if (root < 0 || chord.end <= chord.start || jam2::harmony::bassSeparator(chord.label) != std::string::npos) continue;
         const double window = std::min(1.5, chord.end - chord.start);
         std::array<double,12> support{};
         for (const auto& note : bass) {
@@ -889,6 +921,48 @@ std::vector<NoteEvent> contextualizeBass(std::vector<NoteEvent> notes,
     return result;
 }
 
+// A strong second harmonic can win over the actual bass fundamental.
+// Check only uncertain notes, after attack alignment and overlap removal.
+// A lower fundamental alone could belong to another instrument. Require
+// its third harmonic too, and use only the sustained part of this note.
+void correctBassOctaves(std::vector<NoteEvent>& notes, const AudioBuffer& bass, int minimumMidi)
+{
+    if (bass.sampleRate < 8000 || bass.channels <= 0 || bass.frames() == 0) return;
+    constexpr double tau = 6.283185307179586;
+    for (auto& note : notes) {
+        if (note.confidence <= 0 || note.confidence >= .55 || note.midi - 12 < minimumMidi ||
+            note.start < 0 || !(note.end > note.start)) continue;
+        const auto frame = [&](double t) {
+            return static_cast<std::size_t>(std::min(static_cast<double>(bass.frames()), t * bass.sampleRate));
+        };
+        const auto start = frame(note.start + .01);
+        const auto end = frame(std::min(note.end, note.start + .21));
+        const double fundamental = 440. * std::exp2((note.midi-81)/12.);
+        if (end <= start || (end-start)*fundamental < 4. * bass.sampleRate) continue;
+        // Goertzel power at the lower note and the next two harmonics.
+        std::array<double,3> coefficient{}, previous{}, older{};
+        for (int k = 0; k < 3; ++k)
+            coefficient[k] = 2. * std::cos(tau * (k+1) * fundamental / bass.sampleRate);
+        for (auto i = start; i < end; ++i) {
+            double sample = 0;
+            for (int c = 0; c < bass.channels; ++c) sample += bass.samples[i*bass.channels+c];
+            sample *= (.5 - .5*std::cos(tau*(i-start)/(end-start-1))) / bass.channels;
+            for (int k = 0; k < 3; ++k) {
+                const double next = sample + coefficient[k]*previous[k] - older[k];
+                older[k] = previous[k];
+                previous[k] = next;
+            }
+        }
+        const auto power = [&](int k) {
+            return previous[k]*previous[k] + older[k]*older[k] - coefficient[k]*previous[k]*older[k];
+        };
+        const double second = power(1);
+        const double floor = .0001 * (end-start);
+        if (second > floor*floor && power(0) > .09*second && power(2) > .01*second &&
+            second > .25*std::max(power(0),power(2))) note.midi -= 12;
+    }
+}
+
 void alignBassAttacks(std::vector<NoteEvent>& notes, const AudioBuffer& bass)
 {
     if (notes.empty() || bass.sampleRate <= 0 || bass.frames() == 0) return;
@@ -963,7 +1037,7 @@ void refineRepeatedQualities(std::vector<TimedLabel>& chords, double pulse)
         const auto& here = context[i];
         if (here.root < 0 || c.confidence >= 1 || c.end-c.start < pulse ||
             c.end-c.start > 4.5*pulse) continue;
-        const auto length = c.label.size() > 1 && (c.label[1]=='#' || c.label[1]=='b') ? 2u : 1u;
+        const auto length = jam2::harmony::rootLength(c.label);
         const auto suffix = c.label.substr(length);
         if (!suffix.empty() && suffix != "m") continue;
         const auto seventh = c.label + "7", major = c.label + "maj7";
@@ -1075,13 +1149,17 @@ std::vector<DrumHit> repairDrums(const std::vector<DrumHit>& detected,
     };
     if(rimMode){std::map<int,std::set<int>> kickPositions;for(const auto& hit:detected)if(hit.lane=="Kick"){const int position=cell(hit);kickPositions[position%cellsPerBar].insert(position/cellsPerBar);}int peak=0;for(const auto&[position,bars]:kickPositions)peak=std::max(peak,static_cast<int>(bars.size()));std::set<int> stable;for(const auto&[position,bars]:kickPositions)if(static_cast<int>(bars.size())>=std::max(3,static_cast<int>(std::ceil(peak*.9))))stable.insert(position);
         std::vector<DrumHit> retained;for(auto hit:detected){const bool keptKick=hit.lane=="Kick"&&stable.contains(cell(hit)%cellsPerBar);if(keptKick){hit.velocity=122;retained.push_back(hit);continue;}if(hit.lane=="Kick")continue;const bool nearKick=std::any_of(detected.begin(),detected.end(),[&](const auto& other){return other.lane=="Kick"&&stable.contains(cell(other)%cellsPerBar)&&std::abs(other.time-hit.time)<=.06;});const bool nearRim=std::any_of(detected.begin(),detected.end(),[&](const auto& other){return other.lane=="Cross-stick / Rim"&&std::abs(other.time-hit.time)<=.06;});if(hit.lane=="Cross-stick / Rim"&&nearKick)continue;if((hit.lane=="Closed HH"||hit.lane=="Crash")&&(nearKick||nearRim))continue;if(hit.lane=="Snare"&&nearRim)continue;retained.push_back(hit);}std::sort(retained.begin(),retained.end(),[](const auto&a,const auto&b){return std::tie(a.time,a.lane)<std::tie(b.time,b.lane);});return retained;}
-    // ADTOF sometimes assigns two classes to a single snare transient.
+    // ADTOF can assign weak tom evidence to the same snare, hat or kick.
+    // Filter both detections and candidates before counting repetitions.
     // Keep independent attacks and strong simultaneous tom evidence.
     const auto duplicate = [&](const DrumHit& hit) {
         if (hit.lane != "Mid Tom" || hit.confidence >= .50 || hit.energyRatio >= .85) return false;
         return std::any_of(detected.begin(), detected.end(), [&](const DrumHit& other) {
-            return other.lane == "Snare" && other.confidence > hit.confidence &&
-                std::abs(other.time - hit.time) < .04;
+            const bool competingAttack = other.lane == "Snare" ||
+                ((other.lane == "Kick" || other.lane == "Closed HH") &&
+                 hit.confidence < .4 && hit.energyRatio < .6);
+            return competingAttack && other.confidence > hit.confidence &&
+                std::abs(other.time - hit.time) < (other.lane == "Snare" ? .04 : .035);
         });
     };
     std::map<std::pair<std::string,int>, DrumHit> occupied;

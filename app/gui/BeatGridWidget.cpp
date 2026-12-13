@@ -1,4 +1,5 @@
 #include "BeatGridWidget.hpp"
+#include "../ChordVocabulary.hpp"
 #include <QShowEvent>
 #include "MusicTheory.hpp"
 #include "SectionTimeline.hpp"
@@ -1895,7 +1896,7 @@ void BeatGridWidget::rebuildChordCards()
                     const bool hasBaseChord = parsed.valid && !parsed.rest &&
                         !parsed.rootName.isEmpty();
                     if (hasBaseChord) {
-                        const QString baseChord = currentSymbol.section(QLatin1Char('/'), 0, 0);
+                        const QString baseChord = parsed.rootName + parsed.suffix;
                         QMenu* slashMenu = menu.addMenu(QStringLiteral("Slash bass"));
                         QAction* noSlash = slashMenu->addAction(QStringLiteral("No slash bass"));
                         noSlash->setData(baseChord);
@@ -1913,21 +1914,19 @@ void BeatGridWidget::rebuildChordCards()
                         slashMenu->setEnabled(false);
                     }
                     menu.addSeparator();
-                    const QStringList suffixes{
-                        QString(), QStringLiteral("m"), QStringLiteral("5"),
-                        QStringLiteral("sus2"), QStringLiteral("sus4"), QStringLiteral("dim"),
-                        QStringLiteral("aug"), QStringLiteral("6"), QStringLiteral("m6"),
-                        QStringLiteral("7"), QStringLiteral("maj7"), QStringLiteral("m7"),
-                        QStringLiteral("m7b5"), QStringLiteral("dim7"), QStringLiteral("add9"),
-                        QStringLiteral("madd9"), QStringLiteral("9"), QStringLiteral("maj9"),
-                        QStringLiteral("m9"), QStringLiteral("13"), QStringLiteral("7b9"),
-                        QStringLiteral("7#9"), QStringLiteral("alt"), QStringLiteral("#11"),
-                        QStringLiteral("maj7#11"), QStringLiteral("maj9#11")};
                     for (const QString& root : roots) {
                         QMenu* rootMenu = menu.addMenu(root);
-                        for (const QString& suffix : suffixes) {
-                            const QString symbol = root + suffix;
-                            QAction* action = rootMenu->addAction(symbol);
+                        QMenu* extensions = nullptr;
+                        for (const auto& quality : jam2::harmony::qualities) {
+                            const QString suffix = QString::fromLatin1(quality.suffix.data(), quality.suffix.size());
+                            const bool extended = quality.semitones.size() >= 5 || suffix.contains('(');
+                            if (extended && !extensions)
+                                extensions = rootMenu->addMenu(QStringLiteral("Extensions and alterations"));
+                            // C#11 is the legacy spelling of C with a raised eleventh.
+                            const QString symbol = suffix == QStringLiteral("11") && root.endsWith('#')
+                                ? jam2::practice::noteName(jam2::practice::parseChord(root).root, true) + suffix
+                                : root + suffix;
+                            QAction* action = (extended ? extensions : rootMenu)->addAction(symbol);
                             action->setData(symbol);
                         }
                     }

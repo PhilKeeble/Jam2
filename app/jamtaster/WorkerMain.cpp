@@ -1,5 +1,6 @@
 #include "BeatThis.hpp"
 #include "Jiang.hpp"
+#include "../ChordVocabulary.hpp"
 #include "DemucsAdapter.hpp"
 #include "Dsp.hpp"
 #include "Export.hpp"
@@ -276,6 +277,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
         }
         if (valid && saved.get("format").stringValue() == format &&
             saved.get("chord_model").stringValue() == recognizer &&
+            saved.get("harmony_revision").integerValue() == jam2::harmony::kRecognitionRevision &&
             saved.get("source_sha256").stringValue() == hash) {
             emitProgress(100, "chords", "Using saved guitar chords");
             return saved;
@@ -315,6 +317,7 @@ Json detectChords(const std::filesystem::path& input, const std::filesystem::pat
     result["source_sha256"] = hash;
     result["chords"] = chords;
     result["chord_model"] = recognizer;
+    result["harmony_revision"] = jam2::harmony::kRecognitionRevision;
     result["device"] = acceleration.device(Network::Jiang);
     result["inference"] = acceleration.diagnostics();
     result["preprocessing_seconds"] = analysis.preprocessingSeconds;

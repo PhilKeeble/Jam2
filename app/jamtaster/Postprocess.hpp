@@ -13,7 +13,7 @@ namespace jamtaster::native {
 struct Matrix;
 struct BeatAnalysis;
 
-inline constexpr int kTempoRevision = 7;
+inline constexpr int kTempoRevision = 8;
 void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& result);
 std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
     const std::vector<double>& downbeats);
@@ -38,6 +38,7 @@ std::vector<TimedLabel> contextualizeChords(const std::vector<TimedLabel>& prima
     const std::vector<double>& beats, double duration);
 std::vector<NoteEvent> contextualizeBass(std::vector<NoteEvent> notes,
     const std::vector<TimedLabel>& chords);
+void correctBassOctaves(std::vector<NoteEvent>& notes, const AudioBuffer& bass, int minimumMidi);
 void alignBassAttacks(std::vector<NoteEvent>& notes, const AudioBuffer& bass);
 std::vector<DrumHit> repairDrums(const std::vector<DrumHit>& detected,
     const std::vector<DrumHit>& candidates, const std::vector<double>& beats,
