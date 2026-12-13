@@ -37,16 +37,79 @@ def cases(output, evaluation):
         yield eight_bars(track, output)
 
 
+def confirmation(output):
+    corpus = ROOT / "artifacts/jamtasting/r5-render-confirm"
+    samples = json.loads((corpus / "full-form-corpus.json").read_bytes())["samples"]
+    renders = {s["form_id"]: jam2(s, corpus) for s in samples if s["audio_mix"]}
+    yield from renders.values()
+    for a, b in [("rock-riff-16", "fusion-10"), ("house-32", "techno-odd-15"),
+                 ("pop-sectional-24", "country-waltz-24"), ("reggae-24", "funk-minor-10"),
+                 ("metal-riff-12", "metal-contrast-18"), ("jazz-abac-32", "fusion-14"),
+                 ("boombap-16", "boombap-16"), ("jpop-rock-24", "jpop-rock-24")]:
+        yield arrangement(renders[a], renders[b], output, a + "_" + b)
+    for track in ["Beatles", "Country1", "Rock", "Shadows"]:
+        yield mdb(track)
+    for track in [
+        "00_BN3-119-G", "00_Rock1-90-C#", "00_SS1-100-C#", "00_SS3-84-Bb",
+        "00_SS3-98-C", "01_BN3-154-E", "01_Jazz2-110-Bb", "01_Rock2-142-D",
+        "01_Rock2-85-F", "02_Jazz2-187-F#", "02_Rock2-85-F", "03_Jazz3-137-Eb",
+        "03_Rock1-130-A", "03_SS1-68-E", "04_Jazz2-187-F#", "04_Jazz3-150-C",
+        "04_SS1-68-E", "05_SS1-68-E", "05_SS3-98-C",
+    ]:
+        yield eight_bars(track, output)
+
+
+def report(output):
+    rows = json.loads((output / "rhythm.json").read_bytes())["cases"]
+    print(f"{len(rows)} inputs, {sum(row['seconds'] for row in rows):.1f} s")
+    for key in ("features", "beat", "explore", "decoding"):
+        print(f"{key} {sum(row[key + '_seconds'] for row in rows):.3f} s")
+    if "tried" in rows[0]:
+        tried = [r for r in rows if r["tried"]]
+        seconds = sum(row["explore_seconds"] for row in tried)
+        print(f"Second grid checked on {len(tried)}, selected on {sum(r['selected'] for r in tried)}, "
+              f"{seconds:.3f} s of measured Explore inference on those inputs")
+
+    def events(data, name):
+        return tuple(sum(item[name][k] for item in data if name in item)
+                     for k in ("matched", "predicted", "expected"))
+
+    def score(data, name):
+        hit, predicted, expected = events(data, name)
+        return f"{200*hit/(predicted+expected):.2f}" if predicted+expected else "-"
+
+    print("method beat_F1 downbeat_F1 complete_bars_% BPM pulses changes_hit/predicted/expected")
+    for key, value in rows[0].items():
+        if not isinstance(value, dict) or "beats" not in value:
+            continue
+        data = [r[key] for r in rows]
+        bars = sum(x["bars"] for x in data)
+        complete = sum(x["complete"] for x in data)
+        changes = "/".join(map(str, events(data, "region_changes")))
+        counts = []
+        for field, tolerance in (("bpm", 1), ("pulses", 0)):
+            good = [abs(r[key]["detected_" + field] - r[field]) <= tolerance for r in rows if field in r]
+            counts.append(f"{sum(good)}/{len(good)}")
+        print(key, score(data, "beats"), score(data, "downbeats"),
+              f"{100*complete/bars:.2f}" if bars else "-", *counts, changes)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--evaluation", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--evaluation", action="store_true")
+    group.add_argument("--confirmation", action="store_true")
     parser.add_argument("--scenario", action="store_true", help="Write the Jam2 render scenario to output")
     parser.add_argument("--from-runs", type=Path, nargs="+")
+    parser.add_argument("--summary", action="store_true", help="Summarize an existing rhythm.json directory")
     args = parser.parse_args()
     output = args.output.resolve()
+    if args.summary:
+        report(output)
+        return
     if args.scenario:
-        split = "eval" if args.evaluation else "dev"
+        split = "confirm" if args.confirmation else "eval" if args.evaluation else "dev"
         scenario = json.loads((ROOT / "tools/scenarios/jamtaster-reference-corpus.json").read_bytes())
         scenario.update(run_id="r5-" + split, artifacts={"root": "r5-render-" + split})
         with output.open("x", encoding="utf-8") as stream:
@@ -57,6 +120,8 @@ def main():
     if args.from_runs:
         for run in args.from_runs:
             items.extend(json.loads((run / "references.json").read_bytes())["cases"])
+    elif args.confirmation:
+        items = list(confirmation(output))
     else:
         items = list(cases(output, args.evaluation))
     seen = set()

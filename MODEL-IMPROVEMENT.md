@@ -1622,3 +1622,42 @@ passes an apparent triplet pulse extended across the return to four,
 and a five-beat passage displaced correct earlier bars. Check both
 ends of the candidate and preserve well-supported changes. No named
 song sections or assumed verse/chorus order enter the decision.
+
+### First locked results and follow-up
+
+At `32cb070` the 156 reserved inputs (5,092 s) scored as follows.
+Changes are matches / predictions / expected for annotated changes.
+
+| Method | Beat F1 | Downbeat F1 | Complete bars | BPM | Pulses | Changes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Beat This | 91.02 | 79.68 | 71.76 | 124/146 | 120/146 | 3/7/10 |
+| Beat This with meter repair | 91.02 | 79.68 | 71.76 | 124/146 | 120/146 | 3/7/10 |
+| Explore This threshold | 88.34 | 80.17 | 68.21 | 121/146 | 120/146 | 3/8/10 |
+| Explore This sequence | 88.14 | 78.09 | 67.80 | 121/146 | 122/146 | 4/11/10 |
+| Local score fusion | 88.07 | 78.45 | 67.85 | 122/146 | 124/146 | 4/10/10 |
+| Selective second grid | 91.44 | 81.25 | 73.64 | 126/146 | 125/146 | 3/7/10 |
+
+The second grid qualified for checking on 39/156 and won on 16.
+Complete bars rose on eight, fell on five and increased by 42 in total.
+The first 22 cases actually lost 0.30 points in complete bars. The
+additional 69 mixes gained 3.06 and the 65 guitar clips gained 2.20.
+The 192 development and regression cases improved from 90.70/79.38
+to 91.48/82.26 with complete bars up from 68.24 to 72.00. Changes rose
+from 11/18/25 to 16/21/25 with the meter repair alone and 18/23/25
+together. The original 66 include the difficult score-aligned commercial
+examples. Those recordings do not show a new win for the second grid.
+
+The first evaluation exposed a one-beat phase slip on a reggae render
+and a change from three to four on metal. Require a strongly anchored
+opening downbeat to retain its bar phase and reject replacing four with
+two just because half bars look regular. Also reject an unconfirmed
+change within a mostly coherent grid at the same speed, after finding
+a triplet-like false change on development pop. Treat that evaluation
+as seen from here. Replay every changed case and use a new confirmation
+set before deciding. Its 108 WAVs are distinct from all prior 348 by
+hash, with ordered digest
+`b2ded88b86422790f5dc5c791d9b523755770e48ce046571566058aace47662d`.
+It includes 77 newly seeded mixes, six new pairings, two repeated
+controls, four more MDB recordings and 19 more guitar clips. The
+arrangements reuse renders. The number of distinct performances is
+smaller than the number of WAVs.
