@@ -256,6 +256,21 @@ public:
     const QString& pendingTransientCapturePath() const noexcept { return pending_transient_capture_path_; }
     bool inputTakeActive() const noexcept { return input_take_active_; }
     bool preparedPlaying() const noexcept { return prepared_playing_; }
+    // Recording reconciliation is a snapshot, superseded by live transport.
+    void requestRecordingResync() noexcept { resync_ = RecordingResync::Waiting; }
+    void receiveRecordingResync(bool playing) noexcept {
+        if (resync_ == RecordingResync::Waiting)
+            resync_ = playing ? RecordingResync::Play : RecordingResync::Stop;
+    }
+    bool recordingResyncReady() const noexcept {
+        return resync_ == RecordingResync::Play || resync_ == RecordingResync::Stop;
+    }
+    std::optional<bool> takeRecordingResync() noexcept {
+        if (!recordingResyncReady()) return std::nullopt;
+        const bool play = resync_ == RecordingResync::Play;
+        resync_ = RecordingResync::Idle;
+        return play;
+    }
     bool globalTransportRequestedPlaying() const noexcept {
         return global_transport_requested_playing_;
     }
@@ -342,6 +357,8 @@ private:
   std::uint64_t pending_prepared_attach_target_frame_ = 0;
   bool prepared_playing_ = false;
   int prepared_sample_rate_ = 48000;
+  enum class RecordingResync { Idle, Waiting, Play, Stop };
+  RecordingResync resync_ = RecordingResync::Idle;
   std::uint64_t observed_transport_revision_ = 0;
   std::uint64_t observed_transport_commit_count_ = 0;
   std::uint64_t global_transport_start_frame_ = 0;

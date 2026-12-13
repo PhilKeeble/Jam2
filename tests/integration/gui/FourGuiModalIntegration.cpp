@@ -2665,6 +2665,19 @@ int main(int argc, char* argv[])
                                 content.value("file_tasks_active").toInt() == 0 &&
                                 !content.value("prepared_mix_worker_running").toBool();
                         }, states, 30s)) return 1;
+                // Late take and mix callbacks must not undo the earlier shared
+                // stop. Check again after the edits without issuing a new stop.
+                for (std::size_t peer = 0; peer < states.size(); ++peer) {
+                    const auto performance = states[peer].value("performance").toObject();
+                    if (performance.value("global_transport_requested_playing").toBool() ||
+                        performance.value("global_transport_playing").toBool() ||
+                        performance.value("prepared_source_playing").toBool() ||
+                        performance.value("transport_pending").toBool()) {
+                        fail(QStringLiteral("Peer %1 resumed after shared Stop while the take stack settled")
+                            .arg(peer + 1));
+                        return 1;
+                    }
+                }
                 for (const auto [ms, control] : {std::pair{2000, "looper.loop.start"}, std::pair{4000, "looper.loop.end"}}) {
                     if (!invokeAndReceive(recorder, QStringLiteral("seek-loop-marker-%1").arg(ms),
                             "looper.playback-cursor", "set-value", ms)) return 1;

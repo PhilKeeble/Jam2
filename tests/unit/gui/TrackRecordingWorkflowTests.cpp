@@ -438,6 +438,11 @@ void testSnapshotsAndCountdown()
     require(workflow.sectionSourceOrigin(seekClock) == 36000.,
         "listening speed applies to both the cursor and the playback clock");
 
+    workflow.requestRecordingResync();
+    workflow.receiveRecordingResync(true);
+    workflow.consumeSnapshot(snapshot, {});
+    require(workflow.recordingResyncReady(),
+        "unchanged engine snapshots must preserve a reply while the mix renders");
     snapshot.transport_revision = 2;
     snapshot.transport_pending = true;
     snapshot.transport_action = jam2::EngineTransportAction::TrackStop;
@@ -452,6 +457,27 @@ void testSnapshotsAndCountdown()
     workflow.consumeSnapshot(snapshot, {});
     require(!workflow.globalTransportPlaying() && workflow.globalTransportStartFrame() == 0,
         "passed pending-stop target must clear global transport state");
+
+    require(!workflow.takeRecordingResync().has_value(),
+        "a deferred recording reply must not restart playback after a newer peer stop");
+    workflow.requestRecordingResync();
+    snapshot.transport_revision++;
+    snapshot.transport_commit_count++;
+    workflow.consumeSnapshot(snapshot, {});
+    workflow.receiveRecordingResync(true);
+    require(!workflow.takeRecordingResync().has_value(),
+        "a stop committed between request and receipt must also win");
+    workflow.requestRecordingResync();
+    workflow.receiveRecordingResync(false);
+    require(workflow.takeRecordingResync() == false && !workflow.recordingResyncReady(),
+        "without newer transport a host stop must be consumed once");
+    workflow.requestRecordingResync();
+    workflow.receiveRecordingResync(true);
+    require(workflow.takeRecordingResync() == true, "a fresh host play must still rejoin");
+    workflow.requestRecordingResync();
+    workflow.receiveRecordingResync(true);
+    require(workflow.stopPrepared(0, 0) && !workflow.recordingResyncReady(),
+        "a local stop must invalidate a queued rejoin before the next engine snapshot");
 
     workflow.waitForCountIn(2, true);
     snapshot.metronome_epoch_valid = false;

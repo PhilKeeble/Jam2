@@ -2,6 +2,8 @@
 
 Branch `jamtasting` · Jiang-only migration · Initial benchmark commit `f0a007c`
 
+[Current work and measurements](#round-four---harmony-musical-timing-and-integrated-validation)
+
 ## Round two
 
 Phil wants cuts at significant changes of musical material. A recording need
@@ -1116,20 +1118,20 @@ models, procedural voicing choices and live clock. The target for riffs is
 the implied chord, including meaningful bass changes. Do not infer exact
 fingerings or store individual strings. Keep audio and transcriptions local.
 
-- [ ] Freeze matched development and evaluation baselines, including
+- [x] Freeze matched development and evaluation baselines, including
   isolated and separated performances. Keep old results as regression data.
-- [ ] Share the quality vocabulary across analysis and Jam2. Test
+- [x] Share the quality vocabulary across analysis and Jam2. Test
   contextual riff and quick recognition on distinct performances.
-- [ ] Compare local pulse speeds, beat phase, bar starts and subdivisions.
-- [ ] Represent discrete meter, grouping and tempo changes independently
+- [x] Compare local pulse speeds, beat phase, bar starts and subdivisions.
+- [x] Represent discrete meter, grouping and tempo changes independently
   of musical cuts. Edit in the metronome and retain through JamJar conversion.
-- [ ] Verify sample continuity and grid integrity for seeks, loops, recording,
+- [x] Verify sample continuity and grid integrity for seeks, loops, recording,
   arrangement, timing transitions and exactly four peers including impaired
   networks and late joins. Discuss any fundamental sync redesign first.
-- [ ] Test conservative musical boundaries with repeats, breaks and returns.
-- [ ] Tune bass note onset, octave and overlap decisions.
-- [ ] Tune percussion attacks, lane decisions and dynamics.
-- [ ] Evaluate retained settings on reserved recordings and report accuracy,
+- [x] Test conservative musical boundaries with repeats, breaks and returns.
+- [x] Tune bass note onset, octave and overlap decisions.
+- [x] Tune percussion attacks, lane decisions and dynamics.
+- [x] Evaluate retained settings on reserved recordings and report accuracy,
   speed, resource cost, export behaviour, regressions and remaining limits.
 
 ### Frozen split
@@ -1424,3 +1426,97 @@ two J-pop clips switched to 175 and 176 BPM against 176 expected. The
 80-beat crop retained the fixed grid. All 20 WAV lengths matched their
 saved grids exactly. These five deliberately selected checks exercise
 export logic and cannot estimate recognition rates on arbitrary songs.
+
+### Final timing and export measurements
+
+The revision 14 rerun used the same input hashes as the locked runs.
+All case scores for the eleven reserved mixes and six reserved guitar
+clips were identical to the locked results after excluding runtime.
+The mix rerun reused verified stems and took 175.85 seconds for 808.79
+seconds of input. This excludes separation.
+
+- Find Chords on twelve eight-bar performances took a median 0.374 s
+  including process startup on CPU, or 0.022 s on a cache hit.
+- DirectML with fresh separation and full analysis of the six reserved
+  clips took 58.87 s for 109.21 s of audio. Median time was 9.28 s
+  versus 9.26 s before. Concurrent GPU work brought the same six to
+  84.26 s, so use the isolated run for comparison.
+- Local round-four working files occupy about 14 GB, including copies of
+  rendered audio and cached runs. They are ignored by Git. No private
+  recordings or annotations are part of the release.
+
+`tools/jamtaster/audit_exports.py` independently checked 66 full cases,
+118 selected sections and all 472 WAV lanes. The selected source intervals
+had no gaps or overlaps. Every WAV length matched its saved grid to the
+frame. A further seven regression reruns (80 lanes) and the final
+eleven mixes and six clips (76 lanes) passed the same checks. Reruns
+do not enlarge the sample count.
+
+None of the 66 original conversions wrote a change within a bank.
+Only the targeted crops above demonstrated automatic changes within
+one section. WAV length checks establish grid consistency.
+Meter recognition needs a separate musical reference. The export policy favours leaving
+uncertain changes for manual correction over moving the user's grid.
+
+### Stop during post-recording synchronisation
+
+One repeated four-peer track edit timed out after the creator stopped
+playback following a new take. Peer four observed Stop at frame 4467072,
+then restarted alone at 4502992. A rerun passed before the fix. Logs
+show the restart but cannot identify which deferred callback requested it.
+
+A recording resync response could be delayed either on the network or
+while the local file and mix workers were busy. The recording workflow
+now discards that request or reply when a newer live transport action
+arrives. Stop also clears pending mix and asset restart requests. No
+wire changes were needed for this fix. Native tests cover both arrival
+orders, local stop before the next engine snapshot, and fresh replies
+that must still apply once. The four-peer test checks all transports
+again after the subsequent take edits and file work settle.
+
+### How to read the guitar scores
+
+On the six reserved Find Chords clips, compare the chord taking the most
+time in each reference span with the note labels. The scores below still
+use the full interval overlap, including missed time.
+
+| Eight bars | Root | Identity | Strict |
+|---|---:|---:|---:|
+| SS3 at 84 BPM | 97.6% | 97.6% | 97.6% |
+| Funk3 at 98 BPM | 43.3% | 8.5% | 0.0% |
+| Rock3 at 117 BPM | 98.1% | 73.5% | 73.5% |
+| Jazz2 at 110 BPM | 91.3% | 34.6% | 34.6% |
+| BN2 at 166 BPM | 90.5% | 12.5% | 0.0% |
+| Rock1 at 90 BPM | 99.8% | 99.8% | 99.8% |
+
+Identity allows omitted roots and fifths in the reference and retains
+the extensions. In Jazz2, Jiang often captured part of the harmony,
+including D#m7 for D#m9 and G#7 for G#13. It also gave C#7 for C#maj9,
+which changes the seventh and can mislead a player. In Rock3 it gave Gm
+over a G5 reference. On Funk3 the D major interval had no chord at all.
+Treat weak thirds, altered sevenths and missing attacks as separate
+problems. These six examples have now been reviewed. Reserve new audio
+before using the errors to tune another candidate.
+
+The next model comparisons worth considering are downbeat and meter
+tracking on odd and changing passages, followed by chord extensions
+and quiet percussion. A larger section model would first need independent
+labels for the changes a player actually wants. No new models were used.
+
+### Release validation completed
+
+- The focused Release run passed 27 native unit checks and the four-peer
+  sharing integration. The corpus CTest passed on both revision 14
+  reserved sets and on the isolated performance rerun.
+- All eleven selected four-peer workflows passed during this round.
+  Separate metronome runs passed for the baseline, jitter, reordering,
+  leader audio loss and listener compensation under burst loss.
+- After the post-recording change, the six recording, editing and loop
+  integrations passed. The strengthened track edit test passed again
+  (93.34 s). All nine final checks passed, covering two accelerated grid
+  simulations including late joins, five transport and recording units,
+  four-peer jam sync and four-peer JamTaster sharing.
+- These checks use fake audio, injection and native callback tests.
+  Physical interface latency and end-to-end mapped playback with four
+  live musicians remain unmeasured. Peers need compatible builds for
+  mapped projects. No live clock or epoch redesign was required.

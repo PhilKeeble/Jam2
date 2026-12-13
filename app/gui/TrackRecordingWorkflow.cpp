@@ -634,6 +634,7 @@ bool TrackRecordingWorkflow::scheduleGlobalTransportStart(
     if (!submit(transport)) {
         return false;
     }
+    resync_ = RecordingResync::Idle;
     recording_attach_ = {};
     global_transport_requested_playing_ = true;
     pending_global_transport_countdown_start_frame_ = countdownStartFrame;
@@ -673,6 +674,7 @@ bool TrackRecordingWorkflow::stopPrepared(
     if (!submit(transport)) {
         return false;
     }
+    resync_ = RecordingResync::Idle;
     recording_attach_ = {};
     global_transport_requested_playing_ = false;
     pending_global_transport_countdown_start_frame_ = 0;
@@ -877,6 +879,12 @@ void TrackRecordingWorkflow::consumeSnapshot(
         observed_transport_commit_count_ = 0;
         clearGlobalTransport();
     }
+    // A reply can be in transit or waiting for a WAV render when a
+    // more recent shared play/stop arrives. Discard it in either case.
+    if (jam2::is_track_sync_transport_action(snapshot.transport_action) &&
+        (snapshot.transport_revision > observed_transport_revision_ ||
+         snapshot.transport_commit_count > observed_transport_commit_count_))
+        resync_ = RecordingResync::Idle;
     if (snapshot.transport_revision > observed_transport_revision_) {
         observed_transport_revision_ = snapshot.transport_revision;
         recording_attach_ = {};
@@ -1635,6 +1643,7 @@ void TrackRecordingWorkflow::clearSessionSchedule() noexcept
 
 void TrackRecordingWorkflow::clearGlobalTransport() noexcept
 {
+    resync_ = RecordingResync::Idle;
     recording_attach_ = {};
     global_transport_requested_playing_ = false;
     global_transport_playing_ = false;

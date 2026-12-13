@@ -867,7 +867,6 @@ private:
     QVector<DeferredRecordingControl> deferredRecordingControls_;
     bool deferredRecordingControlsOverflowed_ = false;
     bool replayingDeferredRecordingControls_ = false;
-    std::optional<bool> pendingRecordingResyncPlaying_;
     JamSyncPolicy jamSyncPolicy_;
     bool applyingJamSyncPolicy_ = false;
     bool applyingSharedMetronomeState_ = false;

@@ -904,8 +904,8 @@ MainWindow::MainWindow(
         }
         if (type == QStringLiteral("looper.recording.resync.state")) {
             if (!jamSyncPolicy_.globalPlayback) return;
-            pendingRecordingResyncPlaying_ = message.value(
-                QStringLiteral("track_playing")).toBool();
+            trackRecordingWorkflow_.receiveRecordingResync(
+                message.value(QStringLiteral("track_playing")).toBool());
             applyPendingRecordingTransportResync();
             return;
         }
@@ -3897,6 +3897,10 @@ void MainWindow::handleEngineSnapshot(const jam2::EngineSnapshot& snapshot)
     }
     const bool transportRequestChanged = transportWasRequested !=
         trackRecordingWorkflow_.globalTransportRequestedPlaying();
+    if (transportRequestChanged && !trackRecordingWorkflow_.globalTransportRequestedPlaying()) {
+        preparedMixLifecycle_.setPlayWhenReady(false);
+        pendingSongTrackRestart_ = false;
+    }
     if (transportRequestChanged) {
         // A peer-originated UDP transport schedule is applied directly by the
         // local engine. Adopt its requested state for the local controller and
@@ -5972,6 +5976,7 @@ void MainWindow::releaseDeferredRecordingControls()
             sendJamSyncPolicy();
             sendSongSnapshot();
         } else if (jam2_.isNetworkRunning()) {
+            trackRecordingWorkflow_.requestRecordingResync();
             sendControl(QJsonObject{
                 {QStringLiteral("type"),
                     QStringLiteral("looper.recording.resync.request")},
@@ -5982,7 +5987,7 @@ void MainWindow::releaseDeferredRecordingControls()
 
 void MainWindow::applyPendingRecordingTransportResync()
 {
-    if (!pendingRecordingResyncPlaying_.has_value() ||
+    if (!trackRecordingWorkflow_.recordingResyncReady() ||
         laneRecordingIsolationActive()) {
         return;
     }
@@ -5992,8 +5997,7 @@ void MainWindow::applyPendingRecordingTransportResync()
             [this] { applyPendingRecordingTransportResync(); });
         return;
     }
-    const bool shouldPlay = *pendingRecordingResyncPlaying_;
-    pendingRecordingResyncPlaying_.reset();
+    const bool shouldPlay = *trackRecordingWorkflow_.takeRecordingResync();
     const PlaybackGrid::Position position = metronomeTransport_.grid().position();
     if (!position.engineAnchored || position.sampleRate <= 0) return;
     if (shouldPlay) {
@@ -10091,6 +10095,8 @@ void MainWindow::handleRecordingGroupStop(const QJsonObject& message)
     if (loopbackRecorder_.isRunning())
         loopbackRecorder_.stop();
     trackRecordingWorkflow_.stopPrepared(raw, schedule->musicalFrame, true);
+    preparedMixLifecycle_.setPlayWhenReady(false);
+    pendingSongTrackRestart_ = false;
     trackController_.requestPlayback(false);
     trackWorkspace_.trackSeek.reset();
     updateTrackPlaybackPresentation();
@@ -12050,6 +12056,8 @@ void MainWindow::stopTrack(std::uint64_t targetFrame)
         appendLog(QStringLiteral("engine command queue unavailable: stop prepared track"));
         return;
     }
+    preparedMixLifecycle_.setPlayWhenReady(false);
+    pendingSongTrackRestart_ = false;
     trackController_.requestPlayback(false);
     trackWorkspace_.trackSeek.reset();
     updateTrackPlaybackPresentation();
