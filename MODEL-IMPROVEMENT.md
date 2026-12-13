@@ -1266,3 +1266,37 @@ four-peer program tests. Both this test and the workflow check passed.
 One existing stopped-playback listening test missed its staging event
 and subsequent commit. A standalone repeat and four consecutive Release
 repeats passed unchanged. The cause of the intermittent failure is unknown.
+
+### Locked recognition settings
+
+Worker SHA-256 `4a123c0f92b57a2058c4752e9e3982d5307de44b51b8647dbde3d9cbec8ec5a6`,
+tempo revision 12, harmony revision 3. Freeze these settings before reading
+round-four evaluation scores. Full runs use four DirectML threads with
+verified separation outputs reused. Isolated comparisons use four CPU
+threads and quick runs use application defaults.
+
+- A crowded tracker needs one coherent pulse and independent bar evidence.
+  An enclosed half-speed passage needs matching outer tempo and phase,
+  aligned existing beats, and stronger attacks at missing pulses. A change
+  to a syncopated groove can have weak alternate beats. Require stronger
+  evidence than continuation of the old speed. Do not resolve every
+  double-time ambiguity from BPM alone.
+- Repeated material can corroborate a boundary when harmony, bass, drum
+  pattern and tempo agree with an earlier passage. For 24 to 32 bars
+  require unusually strong contrast, sustained timing support, at least
+  eight bars and 12 seconds each side. Clips under 24 estimated bars stay
+  whole. Timing changes alone cannot trigger a musical cut. A large song
+  may still require extra banks for the 512-unit project limit.
+- Restore optional fifths for altered ninths. A recurring weak minor third
+  protects a played minor chord. These checks reversed a 58.42 to 57.40%
+  regression on twelve guitar excerpts and 96.00 to 91.90% on eight
+  extended-chord fixtures. Controlled development riffs reached 95.43%
+  strict, 98.92% root and all 28 changes. Four earlier played sets of
+  6, 6, 12 and 12 performances measured 51.88, 49.95, 42.89 and 58.42%
+  strict respectively. No general increase in real guitar accuracy.
+- Before the shorter-piece exception, the 11 development mixes reached
+  99.46% beat and 88.21% downbeat F1. All four timing transitions were
+  located. The bossa middle was still counted in four rather than two.
+  A corrected beat count brought the piece down to exactly 32 bars,
+  preventing both large musical changes from being considered. Added
+  positive and negative native cases for this length and reran the mixes.

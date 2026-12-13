@@ -6,7 +6,7 @@
 
 namespace jam2::harmony {
 
-inline constexpr int kRecognitionRevision = 1;
+inline constexpr int kRecognitionRevision = 3;
 
 // Semitones drive rendering and pitch-class evidence. Degrees keep the
 // spelling of, for example, a raised ninth distinct from a minor third.

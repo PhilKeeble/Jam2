@@ -391,6 +391,38 @@ void testOfflinePulseTiming()
     require(interpreted.pulseRegions.size() == 2 && interpreted.pulseRegions[1].start == 8. &&
             interpreted.pulseRegions[1].bpm == 80. && interpreted.beats[17] == 8.75 &&
             interpreted.downbeats[5] == 10.25, "new meter extends to a confirmed earlier onset");
+    BeatAnalysis syncopated;
+    for (int i = 0; i < 40; ++i) {
+        syncopated.beats.push_back(i*.5f);
+        if (i < 17 && i%4 == 0) syncopated.downbeats.push_back(i*.5f);
+    }
+    for (int i = 0; i <= 16; ++i) {
+        syncopated.beats.push_back(20.f + i*.75f);
+        if (i%4 == 0) syncopated.downbeats.push_back(20.f + i*.75f);
+    }
+    syncopated.onsetStrength.resize(1700);
+    for (int i = 0; i < 8; ++i) syncopated.onsetStrength[400+i*75] = 1;
+    trackPulse({}, syncopated, interpreted);
+    require(interpreted.pulseRegions.size() == 2 && interpreted.pulseRegions[1].start == 8. &&
+            interpreted.beats[17] == 8.75, "sustained duple accents can carry a weak offbeat");
+    for (int i = 0; i < 24; ++i) syncopated.onsetStrength[400+i*25] = 1;
+    trackPulse({}, syncopated, interpreted);
+    require(interpreted.pulseRegions.size() == 2 && interpreted.pulseRegions[1].start == 20.,
+        "a competing pulse at the previous speed keeps the original beats");
+    BeatAnalysis halfTime;
+    halfTime.onsetStrength.resize(2000);
+    for (int i = 0; i <= 96; ++i) {
+        if (i < 32 || i >= 64 || i%2 == 0) halfTime.beats.push_back(i*.4f);
+        if (i%4 == 0 && (i < 32 || i >= 64 || i%8 == 0)) halfTime.downbeats.push_back(i*.4f);
+        halfTime.onsetStrength[20*i] = 1;
+    }
+    trackPulse({}, halfTime, interpreted);
+    require(interpreted.beats.size() == 97 && interpreted.downbeats.size() == 25 &&
+            interpreted.pulseRegions.size() == 1, "confirmed half-time groove keeps the surrounding clock");
+    halfTime.onsetStrength[20*41] = 0;
+    trackPulse({}, halfTime, interpreted);
+    require(interpreted.beats.size() == 81 && interpreted.pulseRegions.size() == 3,
+        "a missing attack prevents bridging an ambiguous slow passage");
     auto gap = target;
     gap.erase(gap.begin()+7);
     auto unfilled = gap;
@@ -415,6 +447,18 @@ void testOfflinePulseTiming()
             for (int j = 0; j < 1200; ++j)
                 groove.samples[i*8000 + j] = static_cast<float>(
                     (phase == 0 ? .75 : .25) * std::sin(6.283185307 * frequency * j / 16000));
+        }
+        if (group == 5) {
+            BeatAnalysis busy;
+            for (int beat = 0; beat <= 112; ++beat) {
+                busy.beats.push_back(beat * .25f);
+                if (beat%2 == 0) busy.downbeats.push_back(beat * .25f);
+                if (beat%3 == 0 && beat < 112) busy.beats.push_back(beat*.25f+.08f);
+            }
+            Analysis recovered;
+            trackPulse(groove,busy,recovered);
+            require(recovered.beatsPerBar == 5 && recovered.beats.size() == pulse.size(),
+                "repeating bass and treble support a slower five-beat pulse beneath crowded onsets");
         }
         refineBarAccents(groove, pulse, detected);
         require(detected == expected, "periodic bass accents identify odd bars with a pickup and protect duple meter");
@@ -531,6 +575,17 @@ void testPostprocessBoundaries()
     tone(38,.7f,7);
     require(refineVoicing(spectrum,"C",0,1.5,VoicingSource::Guitar) == "C5",
         "a picked fifth remains part of the sustained riff harmony");
+    tone(30,.14f,7);
+    require(refineVoicing(spectrum,"Cm",0,1.5,VoicingSource::Guitar) == "Cm",
+        "a quiet recurring minor third supports the model over a dominant root");
+    tone(30,.00001f,7);
+    tone(28,.5f,4);
+    require(refineVoicing(spectrum,"C",0,1.5,VoicingSource::Guitar) == "C5",
+        "brief passing second does not turn a picked fifth into a major chord");
+    tone(28,.00001f,4);
+    tone(32,.5f,4);
+    require(refineVoicing(spectrum,"C",0,1.5,VoicingSource::Guitar) == "C",
+        "a short but distinct third carries more harmonic weight than a passing second");
     tone(32,.5f,6);
     require(refineVoicing(spectrum,"C",0,1.5,VoicingSource::Guitar) == "C",
         "a third present for only part of a riff preserves the triad");
@@ -554,6 +609,10 @@ void testPostprocessBoundaries()
     tone(54,.7f);
     require(refineVoicing(spectrum,"C:7",0,1) == "C7#9",
         "an altered ninth is distinct from a natural ninth");
+    tone(32,.7f);
+    tone(38,.01f);
+    require(refineVoicing(spectrum,"Cm7",0,1,VoicingSource::Guitar) == "C7#9",
+        "guide tones and a raised ninth identify an altered dominant without a fifth");
     const auto contextual = contextualizeChords(
         {{0.0, 0.5, "C", 0.9}, {0.5, 1.0, "G", 0.4},
          {1.0, 1.5, "C", 0.9}},
@@ -1015,6 +1074,13 @@ void testSectionSplittingRequiresLongRecording()
         analysisWithChange(32, 16), 32 * barSeconds, {});
     require(thresholdSections.size() == 1,
         "thirty-two-bar recording must remain one section");
+    auto shortContrast = analysisWithChange(32, 16);
+    shortContrast.pulseRegions = {{0.,120.,4,16},{32.,96.,4,16}};
+    require(inferSongSections(shortContrast,32*barSeconds,{}).size() == 2,
+        "a sustained change of pulse with clear new harmony and rhythm can split shorter material");
+    for (auto& hit : shortContrast.drums) hit.lane = "HiHat";
+    require(inferSongSections(shortContrast,32*barSeconds,{}).size() == 1,
+        "a short repeated groove stays intact through tempo and chord movement");
 
     constexpr int longBars = 33;
     constexpr int transitionBar = 20;
@@ -1036,6 +1102,22 @@ void testSectionSplittingRequiresLongRecording()
     for (auto& hit : movingTogether.drums) hit.lane = "HiHat";
     require(inferSongSections(movingTogether, longBars*barSeconds, stems).size() == 1,
         "a bass following a chord change is not independent evidence of a new passage");
+    auto timedReturn = analysisWithChange(48,16);
+    for (int bar = 32; bar < 48; ++bar) {
+        timedReturn.chords[bar].label = timedReturn.chords.front().label;
+        timedReturn.bass[bar].midi = timedReturn.bass.front().midi;
+        for (int k = 0; k < 4; ++k) timedReturn.drums[bar*4+k].lane = "HiHat";
+    }
+    for (int bar = 4; bar < 16; ++bar)
+        for (int k = 0; k < 4; ++k) timedReturn.drums[bar*4+k].lane = "Ride";
+    for (int bar = 16; bar < 32; ++bar)
+        for (int k = 1; k < 4; ++k) timedReturn.drums[bar*4+k].lane = "HiHat";
+    require(inferSongSections(timedReturn,48*barSeconds,{}).size() == 2,
+        "a smaller rhythm change alone is insufficient to split the return");
+    timedReturn.pulseRegions = {{0.,120.,4,16},{32.,108.,4,16},{64.,120.,4,16}};
+    const auto returned = inferSongSections(timedReturn,48*barSeconds,{});
+    require(returned.size() == 3 && returned.back().start == 64.,
+        "a returning tempo and matching phrase can corroborate a smaller rhythm change");
     auto restless = analysisWithChange(48,48);
     for (int bar = 0; bar < 48; ++bar) {
         restless.chords[bar].label = std::array{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B",
@@ -1059,6 +1141,10 @@ void testSectionSplittingRequiresLongRecording()
     require(inferSongSections(varied,36*barSeconds,levels).size() == 1,
         "ordinary variation stays intact without corroborating stem contrast");
     for (int i = 12*2000; i < 24*2000; ++i) levels.at("other").samples[i] *= .6f;
+    auto pulseOnly = analysisWithChange(48,48);
+    pulseOnly.pulseRegions = {{0.,120.,4,16},{32.,108.,4,16},{64.,120.,4,16}};
+    require(inferSongSections(pulseOnly,48*barSeconds,{}).size() == 1,
+        "timing evidence alone never creates section boundaries");
     const auto middle = inferSongSections(varied,36*barSeconds,levels);
     require(middle.size()==3 && middle[1].start==24 && middle[1].end==48,
         "sustained harmony, rhythm and stem contrast survive a high variation baseline");

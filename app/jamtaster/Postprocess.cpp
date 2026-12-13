@@ -535,7 +535,7 @@ std::vector<PulseRegion> pulseRegions(const std::vector<double>& beats,
             const int end = nearestBeat(beats, downbeats[i+3]);
             if (end-previous == 4*pulses) {
                 const double nextPeriod = (beats[end]-beats[previous]) / (4*pulses);
-                transition = std::abs(nextPeriod / period - 1) >= .08 &&
+                transition = std::abs(nextPeriod / period - 1) >= .075 &&
                     std::abs(interval - nextPeriod) < std::abs(interval - period);
             }
         }
@@ -634,6 +634,122 @@ void removeIsolatedSubdivisions(std::vector<double>& beats, std::vector<double>&
     }
 }
 
+// If the tracker fires far more often than its own measured tempo,
+// check for one sustained grid across the whole excerpt. Discard a
+// hypothesis when coherent local changes or a gap contradict it.
+bool recoverCrowdedPulses(const AudioBuffer& source, std::vector<double>& beats,
+    std::vector<double>& bars)
+{
+    if (beats.size() < 33 || bars.size() < 8 || pulseRegions(beats,bars).size() > 1) return false;
+    const double span = beats.back()-beats.front();
+    const double period = 60./estimateBpm(beats);
+    const int n = static_cast<int>(std::round(span/period));
+    if (n < 32 || beats.size() < 1.06*n || beats.size() > 1.6*n) return false;
+    const double step = span/n;
+    if (std::abs(step/period-1) > .01) return false;
+    const auto phase = [&](double t){ return (t-beats.front())/step; };
+    int aligned = 0, run = 0;
+    std::vector<double> pulse;
+    for (int i = 0; i <= n; ++i) {
+        const double t = beats.front() + i*step;
+        const double closest = beats[nearestBeat(beats,t)];
+        if (std::abs(closest-t) < .18*step) { ++aligned; run = 0; }
+        else if (++run > 3) return false;
+        pulse.push_back(std::abs(closest-t) < .22*step ? std::lerp(t,closest,.25) : t);
+    }
+    if (aligned < .75*(n+1)) return false;
+
+    std::vector<int> marks;
+    for (double t : bars) {
+        const int i = static_cast<int>(std::round(phase(t)));
+        if (i >= 0 && i <= n && std::abs(phase(t)-i) < .18 &&
+            (marks.empty() || marks.back() != i)) marks.push_back(i);
+    }
+    if (marks.size() < 8) return false;
+    const int even = static_cast<int>(std::count_if(marks.begin(),marks.end(),[](int i){return i%2 == 0;}));
+    if (aligned > .9*n && step <= .75 && std::max(even, int(marks.size())-even) > .95*marks.size() &&
+        marks.size() > .32*n) {
+        // Frequent "downbeats" can be the slower pulse. Require independent
+        // repeating spectral contrast and a strong low-frequency bar accent.
+        std::vector<double> slow, odd;
+        for (int i = 2*even >= int(marks.size()) ? 0 : 1; i <= n; i+=2)
+            slow.push_back(pulse[i]);
+        for (std::size_t i = 0; i < slow.size(); i+=2) odd.push_back(slow[i]);
+        refineBarAccents(source, slow, odd);
+        const int meter = inferMeter(slow, odd);
+        if (meter != 5 && meter != 7) return false;
+        beats = std::move(slow);
+        bars = std::move(odd);
+        return true;
+    }
+    const int meter = inferMeter(beats,bars);
+    if (meter < 3 || meter > 7 || n < 8*meter) return false;
+    std::array<int,7> votes{};
+    for (int i : marks) ++votes[i%meter];
+    const int best = static_cast<int>(std::max_element(votes.begin(),votes.end())-votes.begin());
+    if (votes[best] < .65*marks.size() || votes[best]*meter < .80*n) return false;
+    beats = std::move(pulse);
+    bars.clear();
+    for (int i=best; i<=n; i+=meter) bars.push_back(beats[i]);
+    return true;
+}
+
+// Half-time playing need not halve the clock. Only bridge an enclosed
+// passage when both outer grids agree in phase, every existing beat
+// still fits and the missing attacks stand out from their surroundings.
+bool restoreEnclosedPulse(Analysis& result, const std::vector<float>& flux)
+{
+    const auto& regions = result.pulseRegions;
+    auto& beats = result.beats;
+    auto& bars = result.downbeats;
+    bool changed = false;
+    for (std::size_t i = 1; i+1 < regions.size() && !flux.empty(); ++i) {
+        const auto& left = regions[i-1];
+        const auto& middle = regions[i];
+        const auto& right = regions[i+1];
+        if (left.pulses != right.pulses || left.pulses != middle.pulses ||
+            left.supportingBars < 8 || right.supportingBars < 8 ||
+            std::abs(left.bpm / right.bpm - 1) > .02 ||
+            std::abs(2*middle.bpm / left.bpm - 1) > .02) continue;
+        const double span = right.start - left.start;
+        const int count = static_cast<int>(std::round(span * left.bpm / 60.));
+        if (count <= 0 || count%left.pulses || std::abs(span*left.bpm/60.-count) > .2) continue;
+        const double step = span/count;
+        const int first = nearestBeat(beats,left.start);
+        const int last = nearestBeat(beats,right.start);
+        std::vector<double> grid{beats[first]};
+        int missing = 0, supported = 0;
+        double on = 0, off = 0;
+        for (int j = first+1; j <= last; ++j) {
+            const double phase = (beats[j]-left.start)/step;
+            if (std::abs(phase-grid.size()-1) < .1) {
+                const double t = .5*(beats[j]+beats[j-1]);
+                const double attack = attackAt(flux,t);
+                const double background = .5*(attackAt(flux,t-.25*step)+attackAt(flux,t+.25*step));
+                if (attack < .05) break;
+                ++missing;
+                supported += attack > background;
+                on += attack;
+                off += background;
+                grid.push_back(t);
+            }
+            if (std::abs(phase-grid.size()) >= .1) break;
+            grid.push_back(beats[j]);
+        }
+        if (grid.size() != std::size_t(count+1) || missing < 8 ||
+            3*supported < 2*missing || on < 1.5*off) continue;
+        const auto where = beats.erase(beats.begin()+first,beats.begin()+last);
+        beats.insert(where,grid.begin(),grid.end()-1);
+        std::vector<double> starts;
+        for (int k = 0; k < count; k += left.pulses) starts.push_back(grid[k]);
+        const auto bar = bars.erase(std::lower_bound(bars.begin(),bars.end(),left.start),
+            std::lower_bound(bars.begin(),bars.end(),right.start));
+        bars.insert(bar,starts.begin(),starts.end());
+        changed = true;
+    }
+    return changed;
+}
+
 // The first few bars of a new tempo can inherit the previous tempo in the
 // model context. Bridge only a disordered span between two stable passages,
 // when the new pulse independently aligns with strong attacks throughout.
@@ -661,8 +777,8 @@ bool bridgePulseChange(Analysis& result, const std::vector<float>& flux)
                 if (std::abs((bars[k+1]-bars[k])/oldBar-1) > .07) stable = false;
             if (!stable) continue;
             const double step = span / count;
-            int disordered = 0, supported = 0;
-            double strong = 0, weak = 0;
+            int disordered = 0, supported = 0, accented = 0;
+            double strong = 0, weak = 0, even = 0, odd = 0;
             for (int k = 0; k < count; ++k) {
                 const double t = start + k*step;
                 if (std::abs(beats[nearestBeat(beats,t)]-t) > .10 * step) ++disordered;
@@ -670,9 +786,28 @@ bool bridgePulseChange(Analysis& result, const std::vector<float>& flux)
                 const double off = (attack(t+.25*step)+attack(t+.5*step)+attack(t+.75*step))/3.;
                 strong += on;
                 weak += off;
+                if (k%2) odd += on;
+                else {
+                    even += on;
+                    accented += on > 1.5 * off && on > .1;
+                }
                 supported += on > 1.3 * off && on > .05;
             }
-            if (disordered < .25*count || supported < .75*count || strong < 2*weak) continue;
+            if (disordered < .25*count) continue;
+            if (supported < .75*count || strong < 2*weak) {
+                // In syncopated duple grooves the weaker pulse may have
+                // no attack. Demand a sustained alternate accent and a
+                // clear advantage over continuing the previous tempo.
+                if (count < 16 || r.pulses%2 || accented < .4*count ||
+                    even < 2*odd || strong < 1.5*weak) continue;
+                double prior = 0;
+                int samples = 0;
+                for (double t = start; t < r.start-.1*pulse; t += 60./old.bpm) {
+                    prior += attack(t);
+                    ++samples;
+                }
+                if (strong*samples < 1.5*prior*count) continue;
+            }
             for (auto* sequence : {&beats, &bars}) {
                 std::vector<double> replacement;
                 for (int k = 1; k < count; ++k)
@@ -695,11 +830,15 @@ void trackPulse(const AudioBuffer& source, const BeatAnalysis& raw, Analysis& re
     result.beats.assign(raw.beats.begin(), raw.beats.end());
     result.downbeats.assign(raw.downbeats.begin(), raw.downbeats.end());
     refinePulseGrid(result.beats, result.downbeats, raw.beatLogits);
-    refineBarAccents(source, result.beats, result.downbeats);
-    refineFastPulse(raw.onsetStrength, result.beats, result.downbeats);
+    if (!recoverCrowdedPulses(source, result.beats, result.downbeats)) {
+        refineBarAccents(source, result.beats, result.downbeats);
+        refineFastPulse(raw.onsetStrength, result.beats, result.downbeats);
+    }
     removeIsolatedSubdivisions(result.beats, result.downbeats);
     removeExtraHalfBars(result.beats, result.downbeats);
     result.pulseRegions = pulseRegions(result.beats, result.downbeats);
+    if (restoreEnclosedPulse(result, raw.onsetStrength))
+        result.pulseRegions = pulseRegions(result.beats, result.downbeats);
     if (bridgePulseChange(result, raw.onsetStrength))
         result.pulseRegions = pulseRegions(result.beats, result.downbeats);
     result.detectedBpm = estimateBpm(result.beats);
@@ -770,10 +909,14 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
     // even part of the phrase is enough to keep the model's triad.
     if (source == VoicingSource::Guitar && (quality.empty() || quality == "m") &&
         stop - first >= 10) {
-        int rootFrames = 0, fifthFrames = 0, competing = 0;
+        int rootFrames = 0, fifthFrames = 0, competing = 0, thirds = 0, minorThirds = 0;
         for (std::size_t t = 0; t < stop-first; ++t) {
             rootFrames += profiles[0][t] >= .6;
             fifthFrames += profiles[7][t] >= .5;
+            // A quiet minor third can confirm the model even under a
+            // loud root. The major third is also a common overtone.
+            minorThirds += profiles[3][t] >= .1;
+            thirds += std::max(profiles[3][t], profiles[4][t]) >= .25;
             for (int pc = 1; pc < 12; ++pc) {
                 if (pc != 7 && profiles[pc][t] >= .25) {
                     ++competing;
@@ -782,7 +925,8 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
             }
         }
         const int n = static_cast<int>(stop-first);
-        if (rootFrames * 2 >= n && fifthFrames * 4 >= n && competing * 10 <= n)
+        if (rootFrames * 2 >= n && fifthFrames * 4 >= n && competing * 6 <= n &&
+            thirds * 10 <= n && (quality != "m" || minorThirds * 5 < n))
             return name.substr(0,length) + "5";
     }
     std::array<double,12> note{};
@@ -793,7 +937,8 @@ std::string refineVoicing(const Matrix& cqt, const std::string& label, double st
         // competing peaks. Ninth voicings often omit the perfect fifth.
         for (const auto& [suffix, tones] : chordTones()) {
             if (suffix == "#11" || (tones.size() < 4 && suffix != "sus2" && suffix != "sus4")) continue;
-            const bool optionalFifth = suffix == "9" || suffix == "maj9" || suffix == "m9";
+            const bool optionalFifth = tones.size() == 5 && suffix.ends_with('9') &&
+                suffix != "6/9" && suffix != "m6/9";
             bool match = true;
             for (int pc = 0; pc < 12; ++pc) {
                 if (optionalFifth && pc == 7) continue;
@@ -1300,7 +1445,9 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     const std::size_t detectedBars =
         (beatIntervals + static_cast<std::size_t>(meter) - 1U) /
         static_cast<std::size_t>(meter);
-    if (detectedBars <= maximumUnsplitBars || maximumSections <= 1)
+    const bool shortPiece = detectedBars <= maximumUnsplitBars;
+    if (maximumSections <= 1 ||
+        (shortPiece && (detectedBars < 24 || analysis.pulseRegions.size() < 2)))
         return {{0.0, duration, "Section A", 0.0}};
     if (beats.size() < static_cast<std::size_t>(meter * 2)) return {{0,duration,"Section A",0}};
     std::vector<int> downbeatIndices;
@@ -1402,8 +1549,47 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         // Two audible parts exchanging places is strong evidence even
         // over one repeating groove. Overall volume changes cannot do this.
         const bool exchange = entry && exit;
-        const double score = contrastScore + bonus + (exchange ? .22 : 0.);
+        // A confirmed change of pulse may corroborate a change of
+        // material. It cannot create a candidate by itself.
+        const auto startTime = bars[index].first;
+        const auto& regions = analysis.pulseRegions;
+        const auto current = std::lower_bound(regions.begin(), regions.end(), startTime-.08,
+            [](const auto& region, double t) { return region.start < t; });
+        const bool timing = current != regions.begin() && current != regions.end() &&
+            current->supportingBars >= 4 && std::abs(current->start - startTime) < .08;
+        // A phrase can return with almost the same accompaniment. Only
+        // accept this weaker contrast when the speed and the actual
+        // material match an earlier stable passage.
+        bool returning = false;
+        if (timing && chordChange >= .5 && bassChange >= .4 && drumChange >= .1 &&
+            std::abs(current->bpm-std::prev(current)->bpm) >= .08*current->bpm) {
+            for (auto prior = regions.begin(); prior != std::prev(current); ++prior) {
+                if (prior->supportingBars < 4 || prior->pulses != current->pulses ||
+                    std::abs(prior->bpm-current->bpm) > .03*current->bpm) continue;
+                const auto first = std::lower_bound(bars.begin(),bars.end(),prior->start-.08,
+                    [](const auto& bar, double t) { return bar.first < t; });
+                const int j = static_cast<int>(first-bars.begin());
+                if (j+2*contextBars > index || std::abs(first->first-prior->start) >= .08) continue;
+                const auto repeats = [&](const std::vector<Features>& rows) {
+                    return featureDistance(meanFeatures(rows,j,j+contextBars),
+                        meanFeatures(rows,index,index+contextBars)) <= .15;
+                };
+                if (repeats(chords) && repeats(bass) && repeats(drums)) {
+                    returning = true;
+                    break;
+                }
+            }
+        }
         contrasts.push_back(contrastScore);
+        // On shorter material require a supported clock change, strong
+        // independent contrasts and enough useful music on both sides.
+        if (shortPiece && (!timing || contrastScore < .45 || drumChange < .30 || std::max(chordChange,bassChange) < .5 ||
+            index < 8 || index+8 > static_cast<int>(bars.size()) ||
+            startTime < 12. || duration-startTime < 12.)) continue;
+        const bool musicalChange = returning ||
+            (timing && drumChange >= .30 && std::max(chordChange,bassChange) >= .32);
+        const double score = contrastScore + bonus + (exchange ? .22 : 0.) + (musicalChange ? .08 : 0.);
+
         // A chord progression and its moving bass line often describe
         // the same event. Require a second independent musical change.
         const bool harmony = std::max(chordChange,bassChange) >= .24;
@@ -1414,8 +1600,8 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         // passage. A sustained change in all three independent cues
         // corroborates a boundary even without a sudden instrument entry.
         const bool combined = chordChange >= .5 && drumChange >= .5 && energyChange >= .24;
-        if (score >= .32 && (exchange || (contrastScore >= .27 && supported)))
-            candidates.push_back({index, score, exchange || bonus > 0 || combined});
+        if (score >= .32 && (exchange || (contrastScore >= .27 && (supported || returning))))
+            candidates.push_back({index, score, exchange || bonus > 0 || combined || musicalChange});
     }
     // In continuously changing music even an ordinary bar can cross the
     // absolute threshold. Require a peak above this recording's usual
