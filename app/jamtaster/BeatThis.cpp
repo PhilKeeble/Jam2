@@ -22,8 +22,8 @@ double secondsSince(Clock::time_point start)
 
 std::vector<int> chunkStarts(int frames)
 {
-    constexpr int chunk = 1500;
-    constexpr int border = 6;
+    constexpr int chunk = BeatThis::windowFrames;
+    constexpr int border = BeatThis::borderFrames;
     std::vector<int> result;
     for (int start = -border; start < frames - border;
          start += chunk - 2 * border) {
@@ -108,8 +108,8 @@ BeatAnalysis BeatThis::analyzeSpectrogram(const Matrix& spectrogram)
     }
     result.preprocessingSeconds = secondsSince(started);
 
-    constexpr int chunkSize = 1500;
-    constexpr int border = 6;
+    constexpr int chunkSize = windowFrames;
+    constexpr int border = BeatThis::borderFrames;
     const int frames = static_cast<int>(spectrogram.rows);
     const auto starts = chunkStarts(frames);
     result.beatLogits.assign(spectrogram.rows, -1000.0F);

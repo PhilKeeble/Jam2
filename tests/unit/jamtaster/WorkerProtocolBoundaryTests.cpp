@@ -248,6 +248,8 @@ int main(int argc, char** argv)
                 tempoResult.value(QStringLiteral("bpm")).toDouble() > 20.0 &&
                 tempoResult.value(QStringLiteral("pulse_regions")).isArray() &&
                 tempoResult.value(QStringLiteral("revision")).toInt() == 15 &&
+                tempoResult.value(QStringLiteral("short_window_cpu")).toBool() &&
+                tempoResult.value(QStringLiteral("rhythm_threads")).toInt() <= 4 &&
                 tempoResult.value(QStringLiteral("explore_checked")).isBool() &&
                 tempoResult.value(QStringLiteral("meter_repaired")).isBool() &&
                 !tempoResult.value(QStringLiteral("pulse_model")).toString().isEmpty() &&

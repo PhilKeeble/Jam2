@@ -2,7 +2,7 @@
 
 Branch `jamtasting` · Jiang-only migration · Initial benchmark commit `f0a007c`
 
-[Current work and measurements](#round-four---harmony-musical-timing-and-integrated-validation)
+[Current work and measurements](#round-five---explore-this-and-rhythm-interpretation)
 
 ## Round two
 
@@ -1529,14 +1529,14 @@ unchanged. Compare to the actual Beat This final0 path with revision 14
 post-processing. Do not use reference BPM, signatures or cut times at
 inference.
 
-- [ ] Freeze new development and reserved audio by SHA-256, alongside
+- [x] Freeze new development and reserved audio by SHA-256, alongside
   the older 66-case regression set. Include Jam2, MDB and eight-bar
   GuitarSet performances. Count paired arrangements as related music.
-- [ ] Convert one checkpoint. Verify outputs and measure CPU and DirectML.
-- [ ] Test independent beat/downbeat decisions and sequence decoding.
+- [x] Convert one checkpoint. Verify outputs and measure CPU and DirectML.
+- [x] Test independent beat/downbeat decisions and sequence decoding.
   Compare contextual combinations on the same inputs. Inspect half and
   double tempo, false changes on steady music and bar starts separately.
-- [ ] Lock settings before opening the new reserved scores. Check normal
+- [x] Lock settings before opening the new reserved scores. Check normal
   and difficult music, cost, full export, short clips and the native
   Release tests. Decide the product default from measured tradeoffs.
 
@@ -1661,3 +1661,112 @@ It includes 77 newly seeded mixes, six new pairings, two repeated
 controls, four more MDB recordings and 19 more guitar clips. The
 arrangements reuse renders. The number of distinct performances is
 smaller than the number of WAVs.
+
+### Confirmation and decision
+
+The untouched 108 gave the following results before adding the last
+protection for stable tempo. Beat This scored 94.54/83.79 and 78.63%
+complete bars. Meter repair alone scored 94.60/84.29 and 79.30%.
+With the second model the scores were 94.47/84.79 and 80.08%.
+That is 15 additional complete bars over repair alone, one more correct
+tempo and four more correct groupings. The four MDB recordings already
+had 100% complete bars. The improvement in transition starts from 5/8/10
+to 6/8/10 came from repair alone. The 19 guitar clips slipped from
+70.68 to 69.92% complete bars. In particular, the second grid doubled a
+correct 100 BPM eight-bar recording to 200. Give a well-supported primary
+grid the same six-bar protection as the alternative.
+
+After that decision, score 114 additional eight-bar tails from 16-bar
+GuitarSet performances. Exclude six recordings previously used in full.
+The other halves can have been used, so this tests different audio
+within the same performances. Run `rhythm.py --last-eight`. The ordered
+digest was `b7838533114da0d9ef180c510f4511e435494f7869aa0d96d3d6d29ff9d96d64`.
+Beat/downbeat F1 rose from 95.46/92.67 to 96.87/93.94. Complete bars
+rose from 736 to 759 of 798. BPM within one rose from 102 to 107 and
+correct grouping from 105 to 110. Eleven needed a check, eight used the
+alternate grid, six gained complete bars and none lost complete bars.
+
+**Keep Beat This as the primary model and Explore This final0 as a
+conditional second opinion.** The gain justifies the extra 29.9 MB.
+Use one frontend and lazy inference. Do not blend scores or load a
+second session on every job. The native worker, model checks and model
+package include the new graph. Old packs prompt an update. Tempo cache
+revision 15 applies to both quick tempo and full analysis. See
+`tempo.json` for the selected model, second check, cost, fallback and
+passage repair. An incorrect grid can still pass these checks.
+
+### Final regression totals
+
+These are pooled regression results including development inputs.
+The blind comparisons above are separate. For the final guards replay
+all 102 prior candidates or repairs on the first 456 cases and retain
+the unchanged rows where there was no candidate. Include the 114 new
+tails. The runner checks WAV hashes. For all 57 short inputs that
+qualified for a second pass, CPU and DirectML Explore inference yielded
+identical final results. Compare only the 522 labelled tempi, 523
+labelled groupings and 45 annotated changes where applicable.
+
+| 570 inputs, 20,356 seconds | Beat F1 | Downbeat F1 | Complete bars / 9,289 | BPM | Pulses | Changes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Beat This, previous | 92.02 | 81.56 | 6,809 (73.30%) | 461 | 441 | 19/33/45 |
+| Explore This threshold | 88.44 | 79.87 | 6,065 (65.29%) | 440 | 437 | 11/39/45 |
+| Explore This sequence | 88.48 | 77.41 | 6,020 (64.81%) | 444 | 441 | 13/44/45 |
+| Beat This plus meter repair | 92.05 | 81.93 | 6,855 (73.80%) | 461 | 442 | 25/36/45 |
+| Selective combined | 92.63 | 83.70 | 7,081 (76.23%) | 476 | 463 | 27/38/45 |
+
+Explore ran by policy on 96 of 570 and supplied the grid on 41. The
+meter repair changed six inputs. Against corrected Beat This, complete
+bars improved on 30 and fell on three, a net 226 additional bars.
+The three losses were a generated bossa (4 to 0), a 154 BPM bossa
+excerpt (7 to 5) and a 68 BPM singer-songwriter excerpt (4 to 3).
+13 inputs lost beat F1. Across 251 eight-bar clips complete bars rose
+from 88.33 to 92.43%. The commercial score-aligned tests remain hard.
+The detector still confuses two with four and can miss half-time or
+compound readings. No model knows the written denominator. The final
+changes have 11 extra detections and 18 misses. Keep conservative
+export checks and manual corrections available.
+
+### Cost and validation
+
+A matched 12-case timing probe on 528.1 s of audio gave 8.61 s Beat
+This and 7.68 s Explore This with four CPU threads. With DirectML
+enabled, Beat This took 2.37 s (including CPU for short inputs) and
+Explore This 0.70 s using DirectML throughout. Feature extraction
+cost 5.63 and 5.74 s respectively and is shared. The 12 final grids
+matched exactly. These times reuse sessions and include the first
+load. They do not predict the cost of opening a new worker per file.
+
+On this PC, a fresh DirectML Explore session including compilation
+and inference added 1.36 to 1.97 s on four checked files. Cold setup
+dominated short recordings. Beat This was also loading DirectML and
+immediately falling back to CPU for short windows. For inputs shorter
+than 1,488 mel frames, bypass both GPU sessions and cap rhythm work at
+four CPU threads. Before and after cold worker times for two guitar
+clips were 3.70 to 1.34 s (second grid used) and 2.25 to 0.92 s
+(primary only). A short bebop example went from 4.63 to 1.67 s.
+The two short second opinions cost 0.58 s each in the final run.
+These are individual observations with variable machine load.
+Longer inputs retain hardware acceleration and CPU fallback. The
+quick chords path does not run either rhythm model.
+
+The final Release build passed all 11 targeted CTests including
+native, metrics, model parity, pipeline, worker protocol, service,
+dialog, download, project support, packaging and four-peer sharing.
+The native corpus scorer ran separately for each comparison. The
+local consolidated result can be read with
+`python tools/jamtaster/rhythm.py artifacts/jamtasting/r5-final --summary`.
+Timing fields in this file come from several runs. Use the matched
+timing probe above for performance comparisons.
+
+Twelve full exports included Electric Cross, Playing God, Genesis,
+changing Jam2 arrangements, jazz and short guitar. Nine reused verified
+stems. All beat and bar timestamps agreed with the scorer. All 112 WAV
+lanes in 28 sections matched the expected frame count with time stretch
+enabled. Reran all three sub-window exports after the CPU change, with
+identical grids. Rock / metal returned 116 x 4, 86 x 3, 116 x 4 and
+techno returned 138 x 4, 130 x 5, 138 x 4 as separate section clocks.
+Reggae retained an ambiguous two versus four reading. These exports
+had no within-section change events. The native mixed-meter export
+test separately checks a change at bar five, 36 beats and 128,000 frames.
+No changes to separation, live grid, epochs or the export algorithm.
+Only Explore This final0 was downloaded. No uploads or release publication.

@@ -329,7 +329,8 @@ Use the official CPJKU/explore_this checkout at
 `066c36ea8c82661b77938ee88e3e0a10070ce494` and its single final0
 checkpoint. The one-time conversion uses torch 2.8.0, einops 0.8.2,
 rotary-embedding-torch 0.8.9, onnx 1.17.0 and ONNX Runtime 1.22.
-Run `python tools/models/ConvertExploreThis.py CHECKOUT final0 DESTINATION`.
+To regenerate the bundled graph, run
+`python tools/models/ConvertExploreThis.py CHECKOUT final0 DESTINATION`.
 This writes the fixed-window graph and metadata. The model is never
 downloaded by this script. Use the same 128-bin frontend as Beat This.
 
@@ -345,10 +346,10 @@ release\jam2.exe debug run artifacts\jamtasting\r5-dev.json
 python tools/jamtaster/rhythm.py artifacts/jamtasting/r5-dev1
 $env:JAM2_TASTE_RUN = (Resolve-Path artifacts/jamtasting/r5-dev1).Path
 $env:JAM2_TASTE_RHYTHM = (New-Item -ItemType Directory artifacts/jamtasting/r5-d0).FullName
-$env:JAM2_EXPLORE_MODELS = (Resolve-Path DESTINATION).Path
 $env:JAM2_TEST_DIRECTML = "1"
 & $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
-Remove-Item Env:JAM2_TASTE_RHYTHM, Env:JAM2_EXPLORE_MODELS, Env:JAM2_TEST_DIRECTML
+python tools/jamtaster/rhythm.py artifacts/jamtasting/r5-d0 --summary
+Remove-Item Env:JAM2_TASTE_RHYTHM, Env:JAM2_TEST_DIRECTML
 ```
 
 This mode of the native scorer reads each hash-checked WAV once and runs
@@ -358,3 +359,18 @@ Use the device field for each case. Feature extraction, session setup,
 inference and subdivision decoding are measured separately from separation.
 The complete-bar count requires adjacent bar starts within 70 ms of both
 labels, no intervening prediction and no extra assumed endpoint at EOF.
+
+Use `--confirmation` in place of `--evaluation` for another render seed
+and the additional pairings. To check final eight-bar performances, run
+`python tools/jamtaster/rhythm.py artifacts/jamtasting/tails --last-eight`.
+This crops the second half by the ninth annotated downbeat. These are
+related performances when the first half has already been measured.
+
+Compare `baseline` (Beat This), `threshold` and `sequence` (Explore This),
+`single` (Beat This plus meter repair), and `combined` (gated selection
+and repair). The product runs Explore This only if `tried` is true.
+`selected` records a whole-grid replacement. Independent evidence can
+also support an inner meter change. Benchmark times reuse sessions
+and deliberately measure both models. For standalone CPU comparisons
+set JAM2_TEST_DIRECTML to 0. A production worker uses CPU for both short
+windows. For cold costs inspect explore_seconds in its tempo.json.

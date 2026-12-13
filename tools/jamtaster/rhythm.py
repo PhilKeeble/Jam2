@@ -1,9 +1,10 @@
 """Freeze rhythm references locally, independent of the selected decoder."""
 import argparse
 import json
+import wave
 from pathlib import Path
 
-from benchmark import ROOT, arrangement, digest, eight_bars, jam2, mdb
+from benchmark import DATA, ROOT, arrangement, digest, eight_bars, guitar, jam2, mdb
 
 
 def cases(output, evaluation):
@@ -59,6 +60,31 @@ def confirmation(output):
         yield eight_bars(track, output)
 
 
+def last_eight(output):
+    # Six performances were already scored in full in an earlier round.
+    used = {"00_Jazz2-110-Bb", "00_Jazz3-150-C", "04_BN3-119-G",
+            "04_Jazz3-137-Eb", "04_Rock2-142-D", "05_Funk3-112-C#"}
+    annotations = DATA / "guitarset/extracted/GuitarSet/annotation"
+    for path in sorted(annotations.glob("*_comp.jams")):
+        name = path.stem.removesuffix("_comp")
+        if name in used:
+            continue
+        item = guitar(name)
+        if len(item["downbeats"]) != 16:
+            continue
+        offset = item["downbeats"][8]
+        target = output / (path.stem + "-tail.wav")
+        with wave.open(str(item["audio"])) as source, wave.open(str(target), "wb") as dest:
+            start = round(offset * source.getframerate())
+            source.setpos(start)
+            dest.setparams(source.getparams())
+            dest.writeframes(source.readframes(source.getnframes() - start))
+        yield dict(id=target.stem, source=item["source"], audio=target,
+                   bpm=item["bpm"], pulses=item["pulses"],
+                   beats=[t - offset for t in item["beats"] if t >= offset],
+                   downbeats=[t - offset for t in item["downbeats"][8:]])
+
+
 def report(output):
     rows = json.loads((output / "rhythm.json").read_bytes())["cases"]
     print(f"{len(rows)} inputs, {sum(row['seconds'] for row in rows):.1f} s")
@@ -101,7 +127,8 @@ def main():
     group.add_argument("--evaluation", action="store_true")
     group.add_argument("--confirmation", action="store_true")
     parser.add_argument("--scenario", action="store_true", help="Write the Jam2 render scenario to output")
-    parser.add_argument("--from-runs", type=Path, nargs="+")
+    group.add_argument("--from-runs", type=Path, nargs="+")
+    group.add_argument("--last-eight", action="store_true", help="Second halves of 16-bar accompaniments")
     parser.add_argument("--summary", action="store_true", help="Summarize an existing rhythm.json directory")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -120,10 +147,14 @@ def main():
     if args.from_runs:
         for run in args.from_runs:
             items.extend(json.loads((run / "references.json").read_bytes())["cases"])
+    elif args.last_eight:
+        items = list(last_eight(output))
     elif args.confirmation:
         items = list(confirmation(output))
     else:
         items = list(cases(output, args.evaluation))
+    if not items:
+        raise ValueError("No reference audio found")
     seen = set()
     for item in items:
         key = digest(Path(item["audio"]))

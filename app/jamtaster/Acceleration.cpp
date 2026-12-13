@@ -246,7 +246,12 @@ Acceleration::Acceleration(const std::filesystem::path& root, Workload job,
             auto load = [rt = state.runtime.get(), n, file = root / (std::string(names[i]) + ".onnx"), frames] {
                 return std::make_unique<Session>(*rt, n, file, frames);
             };
-            if (!state.runtime->parallel || job == Workload::Tempo || n == Network::Explore || job == Workload::Chords) {
+            // The duration hint here is in 100 Hz drum frames. Let the
+            // exact 50 Hz input size decide whether a short song needs a
+            // beat session. Avoid speculative compilation in the meantime.
+            const bool shortBeat = n == Network::Beat && frames < 3000;
+            if (!state.runtime->parallel || job == Workload::Tempo || n == Network::Explore ||
+                job == Workload::Chords || shortBeat) {
                 state.slots[i].pending = std::async(std::launch::deferred, load);
             } else {
                 state.tasks.emplace_back(load);

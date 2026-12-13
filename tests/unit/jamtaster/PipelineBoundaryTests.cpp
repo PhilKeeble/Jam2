@@ -168,6 +168,8 @@ int main(int argc, char** argv)
         const Json analysisReport = Json::parse(readText(result.analysisReport));
         const Json complete = Json::parse(readText(sourceRoot / "progress.json"));
         const Json manifest = Json::parse(readText(sourceRoot / "manifest.json"));
+        require(tempo.get("short_window_cpu").boolValue() && tempo.get("rhythm_threads").integerValue() <= 4 &&
+                tempo.get("device").stringValue() == "cpu", "short clips skip fixed GPU sessions");
         require(tempo.get("revision").integerValue() == kTempoRevision &&
                 analysisReport.get("configuration").get("settings").get("tempo_revision").integerValue() == kTempoRevision &&
                 !tempo.get("pulse_model").stringValue().empty() &&

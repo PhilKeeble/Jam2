@@ -617,7 +617,7 @@ void rhythmBenchmark(const QJsonArray& cases, const QDir& root, const QString& m
         const auto input = rhythmSpectrogram(audio);
         const double features = elapsed(tick);
         // A short window falls back to CPU. Keep the long-song session alive.
-        const bool shortWindow = input.rows < 1488;
+        const bool shortWindow = input.rows < BeatThis::fullInputFrames;
         if (shortWindow && !shortModel) shortModel = std::make_unique<BeatThis>(base / "beat_this.onnx", 4);
         tick = Clock::now();
         const auto raw = (shortWindow ? *shortModel : beat).analyzeSpectrogram(input);

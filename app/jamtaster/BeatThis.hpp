@@ -24,6 +24,10 @@ struct BeatAnalysis {
 
 class BeatThis {
 public:
+    static constexpr int windowFrames = 1500;
+    static constexpr int borderFrames = 6;
+    static constexpr int fullInputFrames = windowFrames - 2 * borderFrames;
+
     BeatThis(const std::filesystem::path& modelPath, int threads, Acceleration* acceleration = nullptr);
     BeatAnalysis analyze(const AudioBuffer& audio);
     BeatAnalysis analyzeSpectrogram(const Matrix& spectrogram);

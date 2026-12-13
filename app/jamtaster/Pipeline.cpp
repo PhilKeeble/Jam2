@@ -154,7 +154,13 @@ Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& model
     int threads, Acceleration& acceleration, Analysis& pulse)
 {
     const auto input = rhythmSpectrogram(source);
-    const auto raw = BeatThis(models / "beat_this.onnx", threads, &acceleration).analyzeSpectrogram(input);
+    // A short Beat This input needs dynamic attention and always ran on
+    // CPU. Avoid compiling a fixed graph just to discard it. A single
+    // padded Explore window is also cheaper on CPU than a cold GPU load.
+    const bool shortClip = input.rows < BeatThis::fullInputFrames;
+    auto* device = shortClip ? nullptr : &acceleration;
+    const int rhythmThreads = shortClip ? std::min(4, threads) : threads;
+    const auto raw = BeatThis(models / "beat_this.onnx", rhythmThreads, device).analyzeSpectrogram(input);
     acceleration.release(Network::Beat);
     trackPulse(source, raw, pulse);
     const bool checked = needsSecondGrid(pulse, raw.onsetStrength);
@@ -164,7 +170,7 @@ Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& model
     if (checked) {
         const auto start = Clock::now();
         try {
-            const auto tatums = ExploreThis(models / kExploreModelFile, threads, &acceleration).predict(input);
+            const auto tatums = ExploreThis(models / kExploreModelFile, rhythmThreads, device).predict(input);
             acceleration.release(Network::Explore);
             auto evidence = decodeTatums(tatums, static_cast<int>(input.rows), PulseDecoder::Sequence);
             evidence.onsetStrength = raw.onsetStrength;
@@ -190,6 +196,8 @@ Json analyzeRhythm(const AudioBuffer& source, const std::filesystem::path& model
     tempo["raw_downbeat_count"] = raw.downbeats.size();
     tempo["action"] = "detect_bpm";
     tempo["device"] = acceleration.device(selected ? Network::Explore : Network::Beat);
+    tempo["short_window_cpu"] = shortClip;
+    tempo["rhythm_threads"] = rhythmThreads;
     tempo["pulse_model"] = selected ? "explore_this" : "beat_this";
     tempo["explore_checked"] = checked;
     tempo["explore_seconds"] = secondSeconds;
