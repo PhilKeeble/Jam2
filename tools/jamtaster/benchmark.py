@@ -147,6 +147,21 @@ def references(args, output):
     def render(form):
         return jam2(renders[form], args.corpus)
 
+    if args.changes or args.unseen_changes:
+        # The joins are changes of material, irrespective of song form.
+        # Include a repeated performance with no change and a change of
+        # groove at constant pulse. Use different renders on either split.
+        pairs = ([("rock-riff-12", "fusion-10"), ("rock-riff-16", "metal-contrast-18"),
+                  ("techno-16", "blues-12"), ("soul-16", "soul-16")]
+                 if args.changes else
+                 [("techno-32", "techno-odd-15"), ("reggae-16", "boombap-odd-15"),
+                  ("boombap-16", "rnb-12-8"), ("blues-16", "blues-16")])
+        for first, second in pairs:
+            yield arrangement(render(first), render(second), output, first + "_" + second)
+        if args.unseen_changes:
+            for track in ["04_Rock2-142-D", "04_BN3-119-G", "04_Jazz3-137-Eb"]:
+                yield guitar(track)
+        return
     if args.transitions:
         yield arrangement(render("pop-loop-16"), render("jazz-waltz-24"), output, "pop-waltz-pop")
         yield arrangement(render("pop-loop-16"), render("pop-loop-16"), output, "pop-repeat")
@@ -261,6 +276,8 @@ def main():
     parser.add_argument("--corpus", type=Path, default=ROOT / "artifacts/articulation-all-profiles-audio")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--holdout", action="store_true")
+    group.add_argument("--changes", action="store_true", help="Abrupt musical contrast and repetition")
+    group.add_argument("--unseen-changes", action="store_true", help="Reserved contrasts and guitar tracks")
     group.add_argument("--transitions", action="store_true", help="Meter change and no-change controls")
     group.add_argument("--short", action="store_true", help="Eight-bar solo guitar excerpts")
     group.add_argument("--private", type=Path, help="Local aligned reference JSON")

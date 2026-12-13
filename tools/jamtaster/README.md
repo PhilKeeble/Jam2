@@ -42,6 +42,15 @@ Missing regions earn no duration credit. Check beat and downbeat F1 as
 well, since matching grouping alone does not verify the phase. Written
 note units are independent. Keep reference files and all audio local.
 
+Use `--changes` for same-tempo changes of grouping or groove, a change
+to compound meter and repeated material that should stay together. The
+targets are the exact joins between different renders. Use
+`--unseen-changes` for the reserved group of four other arrangements and
+three GuitarSet recordings. Neither suite expects conventional song parts.
+Check both `structures` and `selected_sections` since physical bank limits
+may divide a single passage. A change from 4/4 to 12/8 with four pulses at
+the same tempo is a musical join but **no change** in pulse grouping.
+
 ## Optional chord experiments
 
 Use the same scored run for input to each experiment. For a quick preview
@@ -80,6 +89,32 @@ Tested with Python 3.10, torch 2.8.0, librosa 0.11.0, numpy 1.26.4,
 scipy 1.15.3, soundfile 0.13.1, onnx 1.17.0 and onnxruntime-directml
 1.22.0. Keep code, weights, recordings and exports in the private experiment
 area. See [the tracking document](../../MODEL-IMPROVEMENT.md) for limitations.
+
+## Three-model chord experiment
+
+Use a completed benchmark run and a completed research comparison on its
+stem mix (omit `--original`). This local experiment uses the worker's final
+contextual ChordMini result, Jiang and ChordFormer. The full native path
+has access to bass, chroma and beat data, so it is the relevant baseline.
+Raw CPU ChordMini is reported separately. This does not measure Find Chords.
+
+```powershell
+python tools/jamtaster/ensemble.py $env:JAM2_TASTE_RUN artifacts/jamtasting/research artifacts/jamtasting/ensemble
+$env:JAM2_TASTE_EXPERIMENT = (Resolve-Path artifacts/jamtasting/ensemble).Path
+& $ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^jamtaster_accuracy_corpus$'
+Remove-Item Env:JAM2_TASTE_EXPERIMENT
+```
+
+The output keeps each input prediction and adds `vote`, `context` and
+`sequence` for one, three and five research folds. Plain voting uses one
+vote per family, resolving three-way ties with the native result. Context
+favours confident native labels and measures bass and chroma support.
+Sequence decoding reduces this bias and scores neighbouring intervals
+together, reducing the cost of changes near beats. Each method chooses
+only among labels present at that instant. Inversions follow the first
+supporting label, starting with the native stream. `seconds` for a combined
+prediction measures the combination step alone. Account for all three
+inference paths when comparing runtime. No ensemble dependencies ship.
 
 ## Instrument studies
 

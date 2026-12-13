@@ -100,9 +100,16 @@ QJsonObject regionScore(const QJsonArray& reference, const QJsonArray& detected,
             check(region["pulses"].toInt() > 0 && region["bpm"].toDouble() > 0, "Invalid pulse region");
             starts.append(region["start"]);
         }
-        auto values = times(starts, duration);
-        if (!values.empty()) values.erase(values.begin());
-        return values;
+        const auto values = times(starts, duration);
+        Times changes;
+        // A new written note value can leave the performed pulse and
+        // grouping identical. Count only changes the detector reports.
+        for (qsizetype i = 1; i < list.size(); ++i) {
+            const auto a = list[i-1].toObject(), b = list[i].toObject();
+            if (a["pulses"] != b["pulses"] || a["bpm"] != b["bpm"])
+                changes.push_back(values.at(i));
+        }
+        return changes;
     };
     QJsonObject result = events(boundaries(reference), boundaries(detected), .5);
     double covered = 0, grouped = 0, exact = 0, factor = 0;
@@ -546,6 +553,12 @@ void metricTests()
           mixed["half_or_double_fraction"].toDouble() == .5 &&
           regionScore({four}, {}, 16.)["grouping_fraction"].toDouble() == 0.,
           "Measure boundaries, time-weighted grouping, tempo factors and missing regions separately");
+    auto compound = four;
+    compound["start"] = 8.;
+    compound["signature"] = "12/8";
+    const auto samePulse = regionScore({four,compound}, {four}, 16.);
+    check(samePulse["expected"].toInt(-1) == 0 && samePulse["grouping_fraction"].toDouble() == 1.,
+          "a change to compound notation alone does not require a new pulse region");
     const auto pitches = instrumentEvents({{"40",{.1,.4}}}, {{"40",{.11}}, {"52",{.4}}}, false);
     check(pitches["f1"].toDouble() == .5 && drumGroup(40) == drumGroup(QStringLiteral("Snare")) &&
           drumGroup(36) != drumGroup(38), "An octave or lane error cannot count as an onset match");
