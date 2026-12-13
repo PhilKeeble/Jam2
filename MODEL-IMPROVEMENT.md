@@ -1803,3 +1803,277 @@ section labels on commercial music. Old performances and Jam2 styles
 can be related. Compare each candidate against the same input, using
 the existing times and errors. Check actual exports and Release tests.
 No claim of an absolute model ceiling follows from these comparisons.
+
+### Baselines and experiments
+
+Use the worker at f0909aa for the two new sets. Each contains seven WAVs.
+The ordered SHA-256 digest of the development source hashes is
+6c8896af51f0f6544991a5383747775089622b49b70f0c5ac6b209a812d2d978.
+The reserved set digest is
+fd6f4e507bf2ae6ede0a8ec8f83b6237bc9ced5f8e8b0bbdf4f4ffa6abd0b8db.
+The reserved arrangements have different combinations and render seeds.
+The GuitarSet players differ but some progressions are shared. These
+are unseen files from related sources. The development reggae control
+reuses an older render. Corrected a 2.72 microsecond overlap in GuitarSet
+annotations at joins by clipping to each source frame count. The native
+scorer rejected the original overlap. No audio or tolerances changed.
+
+The 73-input replay includes 66 existing analyses and the new seven
+development recordings. This isolates postprocessing on fixed evidence.
+Archived reports have different revisions. This replay has no fresh
+inference or export. Its chroma still uses the old beat windows. Drum
+hits previously removed by repair are unavailable. Use a fresh full
+run for deciding the outcome. The separate 15-recording full comparison
+uses nine reruns of the starting pipeline and six saved revision 15
+runs. The nine include Limelight, whose earlier section estimate at
+58.88 s became 60.2 s in the starting pipeline. Preserve the historical
+replay as measured. Compare only runs with identical audio and weights.
+
+- A diagnostic comparing chord labels at beat midpoints found that a
+  pitch-only match to one occurrence lost 54 correct roots across 249
+  reassigned windows. Two votes at 0.80 pitch similarity gained two
+  exact labels across 113 proposed changes. Including bass and drum
+  patterns gained 12 across 105 windows but lost three roots. Constrain
+  the proposed change to an existing root or a supported missing chord.
+  These are exploratory beat counts, not duration-weighted scores.
+- Using the most common high-confidence quality of a root elsewhere in
+  the recording, filtered by pitch similarity, gave net changes of
+  -14, -10, -7, -1 and +6 correct beat labels at thresholds of 0.4, 0.6,
+  0.7, 0.8 and 0.9. Even the last setting hurt five spans. A separate
+  diagnostic gave the matcher the actual start times of repeated parts.
+  Copying the higher-margin label at the same offset gained only 2.32 s
+  on generated recordings and lost 13.98 s including different players.
+  Neither shortcut is enabled.
+- Counting attacks between beats alone was ambiguous. For example in
+  Genesis about 30 to 36% of detected kicks and snares landed halfway
+  between the slow pulses in several windows. Correctly timed music
+  could also reach 35 to 37%. Avoid doubling purely from offbeats.
+- The first native path pass raised beat and bar F1 from 92.09 and
+  82.39 to 92.20 and 82.98. It falsely cut a continuous blues loop
+  three times and moved a correct rock to metal return by about 2 s.
+  The next version checked for continuous repetition, extended strong
+  matches to the recording edges, weighted bar periodicity more heavily,
+  and checked contrast at sustained tempo changes. That scored 93.12
+  and 84.79, with 28 of 29 timing changes located and 29 predicted.
+  It retained a half-time intro. A symmetric bonus for agreeing with
+  another occurrence switched the half-time error to the last pass.
+  Only allow the bonus when the local grid is missing pulses.
+
+### Selected full-analysis pass
+
+The additional logic lives in SongContext.cpp and is called only by
+runPipeline. The full-analysis settings include song_context_revision 1.
+The standalone beat and chord models, model pack, separation, exporter,
+shared timing implementation and network protocol have no changes in
+this round. A cached standalone tempo read can see the full result.
+Forcing a new tempo-only analysis computes its usual independent answer.
+
+1. Measure 40 ms log RMS on drums, other and bass. Compare locally
+   centered patterns with lags up to ten minutes. Retain strong continuous
+   matches with a gap and sustained differences of instrument balance
+   and dynamics. Skip continuous loops. Audio shorter than 48 s or longer
+   than 30 minutes bypasses this extra section and timing search. A
+   sustained sequence of tempo changes can instead supply anchors,
+   checked on both sides against measured beats.
+2. On auto timing only, compare candidate pulse counts and 2, 3, 4, 5
+   and 7 pulse groupings between anchors. Score two-way beat agreement,
+   supported bar starts, repeated variation by bar position and independent
+   kick, snare and bass attacks. Require at least six complete bars per
+   span. Penalize needless changes between neighbors. Allow denser pulses
+   supported by an acoustically matching passage with an observed grid.
+   Retain measured beats within 45 ms. A substituted pulse is an estimate,
+   not another model observation. Require a complete supported path and
+   agreement with the existing region builder before committing any edit.
+   Explicit meter or tempo prevents the rewrite. Apply drum repair,
+   dynamics, beat-window chroma and chord stabilization using that result.
+   This is a review after transcription. No extra neural model runs.
+3. For each eligible weak label, match up to nine beats of centered
+   chroma, bass pitch duration and detected drum positions, up to 2,048
+   beats away. Require two distinct donors, a margin advantage and a
+   majority of the recipient span. Preserve established roots and bass
+   suffixes. Check local thirds and sevenths. A no-chord label needs
+   supporting root, fifth and bass before replacement. This pass cannot
+   infer the intended harmony of every pedal or riff. Do not score a
+   commercial tab as chord truth without verified chord annotations.
+4. Combine the proposed boundaries with the existing contrast detector,
+   keeping at least 12 seconds and eight measured bars between cuts.
+   The new pass leaves cuts on short recordings of up to 32 estimated
+   bars to the existing detector. Section names remain neutral.
+   Review counts and times are in analysis.json. Section proposals can
+   still be filtered before export.
+
+### Fixed-evidence comparison
+
+The independent variant retained the same candidate tests, selected
+local timing without the transition or density bonuses and compared
+pitch alone for the chord vote. Both new variants use the same return
+detector. The combined pass includes cross-instrument chord comparison.
+
+| 73 cached full reports | Starting | Independent | Combined |
+| --- | ---: | ---: | ---: |
+| Beat F1 | 92.09 | 92.84 | 93.23 |
+| Downbeat F1 | 82.39 | 84.55 | 84.91 |
+| Complete bars out of 2,746 | 2,023 | 2,119 | 2,147 |
+| Tempo and grouping coverage | 77.30% | 86.10% | 90.25% |
+| Section F1 on labelled rows | 61.68 | 76.27 | 76.27 |
+| Root and chord identity | 67.447% | 67.512% | 67.663% |
+| Root | 79.558% | 79.582% | 79.582% |
+| Chord change F1 | 79.03 | 79.20 | 79.23 |
+
+Beat and downbeat F1 pool matches within 70 ms. Complete bars require
+both edges and no extra bar in between. Change locations use 500 ms
+for timing and sections, 200 ms for chords. Tempo and grouping coverage
+averages each annotated recording's fraction with correct pulse count
+and tempo within 4%. Location alone can give credit to the wrong
+meter. Harmony uses labelled seconds. The combined replay took 0.85 s
+inside the review calls, excluding file reads and scoring.
+Selected the combined pass before opening reserved scores. The locked
+Windows worker SHA-256 was
+36c545c5722efa0a40fe6caeb0f18e261f9eb2441b3c7a6bd21a01ff5ed61fdd.
+
+### New full-worker comparisons
+
+All runs here used the existing installed models. The frozen worker ran
+the complete analysis and JamJar export against the original, verified
+stems. Source and model digests were checked separately. In each row
+the left number is the starting result and the right is the new result.
+
+| Measurement | Seven development | Seven reserved |
+| --- | ---: | ---: |
+| Beat F1 | 95.69 to 99.63 | 93.20 to 93.96 |
+| Downbeat F1 | 89.66 to 98.74 | 78.51 to 82.02 |
+| Musical sections and exported cuts F1 | 78.26 to 100 | 52.17 to 92.31 |
+| Timing change location F1 | 48 to 100 | 25 to 50 |
+| Tempo and grouping coverage | 91.20% to 99.97% | 78.09% to 81.12% |
+| Chord identity | 69.893% to 69.858% | 56.111% to 56.117% |
+| Chord change F1 | 80.06 to 80.66 | 75.04 to 75.04 |
+
+The earlier full development attempt scored 95.97 on beats, 90.12 on
+downbeats, 96.30 on sections and 56 on timing changes. Final development
+exports reproduced both five-part plans including all section pulse
+counts, with 4, 5, 4, 3, 4 and 4, 7, 4, 5, 4 groupings. The independent
+controls matter more. Across reserved cases the starting worker made
+nine cuts with six matches. The new worker made 12 with 12 matches out
+of 14. On each side of the split, moving between two different GuitarSet
+progressions produced two cuts, while changing players on the same
+progression produced none. Both continuous Jam2 controls stayed intact.
+
+On reserved material only six of 14 timing changes matched out of ten
+predicted, up from three. One five-part recording exported 122 x 4,
+144 x 5, 122 x 4, 126 x 3, 122 x 4. The other found all four musical
+cuts but exported 142 x 4 throughout. Only 28% of expected beats in
+the first five-pulse passage were near the observed grid using the
+snapped edges. The complete-path rule rejected a rewrite, including
+a later seven-pulse passage with much better evidence. The other two
+missed section boundaries were in the three-part Jam2 cases.
+No settings were fitted to these results.
+
+On the 14 recordings the harmony review itself made no replacements.
+The small differences come with changed beat windows. Chord identity
+actually fell by 0.016 points pooled. Changing a grid can move chord
+edges even when a meter correction is justified. Do not claim a general
+improvement in chord quality from the timing result.
+
+### Historic checks, regressions and cost
+
+The 15 selected historic inputs are enriched for changes. Do not use
+them to estimate how often the corrections will fire on new songs.
+They include seven Jam2 arrangements, Electric Cross, Reverie, Genesis,
+Limelight, Blessed Be, two Beatles songs with aligned chord labels, and
+an eight-bar GuitarSet performance. The separate riff test uses four
+eight-bar patterns repeated with different distortion for 32 bars.
+
+| Full worker | Historic baseline | Historic frozen | All 33 baseline | All 33 frozen |
+| --- | ---: | ---: | ---: | ---: |
+| Beat F1 | 86.86 | 88.02 | 88.95 | 90.50 |
+| Downbeat F1 | 70.52 | 73.08 | 74.26 | 77.99 |
+| Musical and exported cuts F1 | 50.00 | 62.16 | 56.14 | 76.56 |
+| Timing change location F1 | 63.16 | 88.89 | 43.48 | 78.87 |
+| Tempo and grouping coverage | 59.02% | 83.32% | 68.20% | 77.72% |
+| Chord identity | 70.056% | 70.680% | 67.166% | 67.426% |
+| Chord root | 83.157% | 83.231% | 82.994% | 83.026% |
+| Chord change F1 | 73.18 | 73.83 | 77.52 | 77.93 |
+
+- Electric Cross matched four of 11 markers with seven cuts. It
+  previously matched one with four cuts. Added matches were at 37.10,
+  66.66 and 144.20 s. Reverie went from five to seven cuts without
+  section truth. Limelight traded one match for another and stayed at
+  four of 14. Blessed Be stayed at four of seven. Genesis still has an
+  incorrect half-time reading and misses the annotated 180 x 4 to
+  135 x 3 change at 128.17 s. The new search needs reliable anchors.
+  It does not generally recover arbitrary phase, pickups or rubato.
+- Nine weak chord spans changed across six historic inputs. Oh! Darling
+  improved by 1.01 identity points, Maxwell's Silver Hammer by 1.74,
+  and the techno arrangement by 1.56. Reggae lost 0.01. Two changes
+  on Limelight have no verified chord truth. The riff controls stayed
+  at 99.52% root and 76.25% identity. They stayed whole. The fifths
+  case still scored zero on exact identity. Beat F1 remained 74.85 and
+  downbeat F1 49.81 on the four. Half/double time and phase remain
+  major limitations on unaccompanied riffs.
+- The new grid and harmony calls took 0.814 s total over 4,566 s of
+  audio. Median 22.7 ms per recording, maximum 93.9 ms. These are
+  internal timers. They exclude effects of changed grids on downstream
+  work. Historic worker runtimes with reused stems summed to 285.0 s
+  before and 290.1 s after. Runs shared CPU/GPU with other jobs. No
+  claim of a speedup. On four short synthetic checks Quick Chords
+  matched the previous chord arrays exactly, including timing. Cold
+  CPU worker times were 0.50 to 0.63 s and cached 20 to 27 ms.
+- All 132 stem WAV hashes matched the baselines. All bass event arrays
+  were unchanged. Eight drum outputs changed with downstream pattern
+  repair, dynamics or cymbal classification. The total number of events
+  was unchanged but individual hits differed. No paired event truth on
+  those rows supports claiming better drum or bass accuracy.
+- Native corpus scoring checked each cohort. Independently checked
+  contiguous source coverage, tempo report agreement and the frame
+  lengths of all 400 stretched WAV lanes across 100 exported sections.
+  None needed a no-stretch retry. There were no new within-bank meter
+  changes in these exports. They exercise different section clocks.
+  Existing tests cover the shared timing map and four-peer workflow.
+  Matching WAV lengths cannot establish correct musical interpretation.
+
+### One correction after the frozen comparison
+
+The fresh boom-bap to R&B conversion exposed a failure the fixed replay
+missed. The new grid changed the contrast peak to 100.54 s. The return
+was detected at 103.78 s, but a fixed 2.1 s merge radius kept the earlier
+peak. The two times were adjacent measured bar starts at 74 BPM. The
+reference is 103.784 s. Allow the return to replace a peak exactly one
+observed bar away. Added native coverage for both one and two bars.
+No model, timing or chord thresholds changed after unlocking.
+
+The final worker was
+905fbef7a27cfd088dbcec59ab6a1a3be4fd7d8fc5b114a1fb1e878b5f9dfe65.
+Reran the affected input, Electric Cross, Limelight, the slow modal
+return and all seven reserved recordings. Only the expected boom-bap
+section moved. Both of its cuts now match, compared with one of two in
+the frozen worker. All seven reserved analyses and selected sections
+were identical to the frozen run. All 160 additional lane lengths
+passed. The 73-case fixed replay also stayed identical. For clarity the
+tables above retain the frozen 33-case results. Replacing only that one
+row gives 50 of 72 labelled section cuts matched with 56 predictions
+(78.13 F1). This is a combined estimate. Eleven of the 33 recordings
+ran end to end again on the last worker.
+
+The optimized Release build and all nine focused tests passed on the
+final revision, including native postprocessing, metrics, models,
+pipeline, worker protocol, service, dialog, project support and exactly
+four peers sharing a JamJar with fake audio. The corpus test ran
+separately. No live hardware session or full repository suite was run.
+
+To inspect locally, see tools/jamtaster/README.md. Use context_results.py
+with r6-locked for replay, or the following parent/child pairs for
+worker results under artifacts/jamtasting. The directories and media
+remain local.
+
+| Baseline | Frozen comparison |
+| --- | --- |
+| r6-before | r6-after |
+| r6-base-res | r6-finalres |
+| r6-historybase | r6-history |
+| r6-riffbase | r6-riffafter |
+
+Use r6-confirm for the reserved repeat and r6-slow for the four final
+spot checks. The measurements justify the conservative context pass.
+They do not establish a universal accuracy ceiling. No new model
+weights, training, stem changes or live synchronization changes were
+part of this work.

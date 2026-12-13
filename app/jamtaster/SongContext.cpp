@@ -618,10 +618,15 @@ void applyReturnBoundaries(Analysis& a, const std::vector<double>& boundaries, d
     for (size_t k = 1; k < a.structures.size(); ++k) cuts.push_back(a.structures[k].start);
     for (double t : boundaries) {
         if (t<12 || duration-t<12) continue;
-        const auto nearby = std::find_if(cuts.begin(),cuts.end(),[&](double v){return std::abs(t-v)<=2.1;});
         const auto bar = [&](double v) {
             return std::lower_bound(a.downbeats.begin(),a.downbeats.end(),v-.07)-a.downbeats.begin();
         };
+        // At slow tempos one bar can exceed the time tolerance. A
+        // contrast peak on the adjacent measured bar is the same cut.
+        const auto nearby = std::find_if(cuts.begin(),cuts.end(),[&](double v) {
+            return std::abs(t-v)<=2.1 || (std::abs(bar(t)-bar(v))==1 &&
+                std::abs(nearest(a.downbeats,t)-t)<=.07 && std::abs(nearest(a.downbeats,v)-v)<=.07);
+        });
         if (std::any_of(cuts.begin(),cuts.end(),[&](double v){
             return (nearby==cuts.end() || v!=*nearby) && (std::abs(t-v)<12 || std::abs(bar(t)-bar(v))<8);
         })) continue;

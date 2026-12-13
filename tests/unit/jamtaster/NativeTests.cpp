@@ -296,6 +296,17 @@ void testSongReview()
         "bar groupings survive section selection without changing the pulse count");
     applyReturnBoundaries(a,{27.,30.,110.},duration);
     require(a.structures.size()==5, "no extra micro-sections");
+    Analysis slow;
+    for (int i=0; i<=192; ++i) {
+        slow.beats.push_back(.8*i);
+        if (i%4==0) slow.downbeats.push_back(.8*i);
+    }
+    slow.structures = {{0,51.2,"A"},{51.2,99.2,"B"},{99.2,153.6,"C"}};
+    applyReturnBoundaries(slow,{51.2,102.4},153.6);
+    require(slow.structures.size()==3 && slow.structures[1].end==102.4 &&
+        slow.structures[2].start==102.4,"anchor an adjacent slow bar to the observed return");
+    applyReturnBoundaries(slow,{96.0},153.6);
+    require(slow.structures[2].start==102.4,"do not move a cut across two bars");
     for (auto& [name,audio] : stems)
         for (size_t j = rate*24; j < audio.samples.size(); ++j) audio.samples[j]=audio.samples[j%(rate*24)];
     require(reviewSong(fixed,duration,stems).boundaries.empty(),"an uninterrupted loop stays together");
