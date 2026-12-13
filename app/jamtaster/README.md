@@ -102,11 +102,17 @@ under the JamJar's normal `imported/` directory.
 Section inference does not assume that the input is a complete song and does
 not use a separate song-form model. Sections use neutral names such as
 `Section A` and are grouped from sustained tonal, groove and energy changes.
+The change must stand out from the recording's usual variation. A bass
+line following the chords counts as part of the harmony. A sustained
+exchange between two instruments can mark a change even over a steady
+groove. The worker does not assign verse or chorus roles.
 Clips up to 32 detected bars stay together. Musical cuts are at least eight
 bars and twelve seconds apart. A physical bank can hold at most 512 beats.
 
 The tempo tooltip distinguishes the project grid from sustained changes in
-the source recording. Pulse grouping alone cannot establish the written note
+the source recording. A recurring five- or seven-pulse accent pattern can
+revise local bar starts without moving the detected beats. A change of
+grouping does not require a section cut or establish the written note
 value. Conversions keep a single project tempo and meter. Each bank uses a
 common timing map for notes, drums and audio. Check `complete_beat_anchors`
 and `warp_anchor_count` in `analysis.json` when assessing variable tempo.

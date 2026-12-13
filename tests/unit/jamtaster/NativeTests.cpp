@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <filesystem>
@@ -379,6 +380,32 @@ void testOfflinePulseTiming()
         }
         refineBarAccents(groove, pulse, detected);
         require(detected == expected, "periodic bass accents identify odd bars with a pickup and protect duple meter");
+    }
+    // A short odd-meter passage between two ordinary sections shares
+    // their tempo. The model has kept restarting every four beats.
+    for (int meter : {5,7}) {
+        constexpr int change = 32;
+        const int back = change + 8 * meter;
+        const int total = back + 32;
+        AudioBuffer audio{16000, 1, std::vector<float>(total * 8000)};
+        std::vector<double> pulse, localBars, expected;
+        for (int i = 0; i <= total; ++i) {
+            pulse.push_back(.5*i);
+            const bool odd = i >= change && i < back;
+            const int phase = odd ? (i-change)%meter : i%4;
+            if (!phase) expected.push_back(.5*i);
+            if (!(i%4)) localBars.push_back(.5*i);
+            if (i == total) break;
+            for (int j = 0; j < 1200; ++j)
+                audio.samples[i*8000+j] = static_cast<float>((phase == 0 ? .8 : .2) *
+                    std::sin(6.283185307 * (phase == 0 ? 80 : 4200) * j / 16000));
+        }
+        refineBarAccents(audio, pulse, localBars);
+        require(localBars == expected, "local odd accents preserve both surrounding four-beat passages");
+        const auto regions = pulseRegions(pulse, localBars);
+        require(regions.size() == 3 && regions[1].pulses == meter &&
+                regions[1].start == .5*change && regions[2].start == .5*back,
+            "stable tempo changes grouping without moving a beat");
     }
 }
 
@@ -884,12 +911,32 @@ void testSectionSplittingRequiresLongRecording()
         "long recording section split must follow measured musical change");
     require(inferSongSections(longAnalysis, longBars * barSeconds, stems, 8, 1).size() == 1,
         "a single requested section has no internal cuts");
+    auto movingTogether = longAnalysis;
+    for (auto& hit : movingTogether.drums) hit.lane = "HiHat";
+    require(inferSongSections(movingTogether, longBars*barSeconds, stems).size() == 1,
+        "a bass following a chord change is not independent evidence of a new passage");
+    auto restless = analysisWithChange(48,48);
+    for (int bar = 0; bar < 48; ++bar) {
+        restless.chords[bar].label = std::array{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B",
+            "Cm","Dm","Em","Fm","Gm","Am","Bm"}[bar%19];
+        for (int j = 0; j < 4; ++j)
+            restless.drums[bar*4+j].lane = std::to_string(bar);
+    }
+    require(inferSongSections(restless, 48*barSeconds, {}).size() == 1,
+        "continuous harmonic and rhythmic variation has no exceptional boundary");
     auto energyOnly = stems;
     for (auto& [name, stem] : energyOnly)
         for (int i = 0; i < static_cast<int>(stem.frames()); ++i)
             if (i/2000 >= 16 && i/2000 < 24) stem.samples[i] *= .05f;
     require(inferSongSections(analysisWithChange(longBars,longBars), longBars*barSeconds, energyOnly).size() == 1,
         "even simultaneous level changes require independent musical contrast");
+    auto exchange = stems;
+    for (auto& [name, stem] : exchange)
+        for (int i = 0; i < static_cast<int>(stem.frames()); ++i)
+            if ((i/2000 >= 16) == (name == "drums")) stem.samples[i] *= .05f;
+    const auto swapped = inferSongSections(analysisWithChange(longBars,longBars), longBars*barSeconds, exchange);
+    require(swapped.size() == 2 && swapped[1].start == 16*barSeconds,
+        "opposing sustained instrument changes separate otherwise identical passages");
 
     const auto withPattern = [&](auto pattern) {
         auto song = analysisWithChange(48, 48);

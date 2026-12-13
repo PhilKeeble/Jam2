@@ -3,11 +3,13 @@
 #include "Dsp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <map>
 #include <numeric>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <tuple>
@@ -311,20 +313,44 @@ int inferMeter(const std::vector<double>& beats, const std::vector<double>& down
     })->first;
 }
 
+namespace {
+// Compare the fraction of timbre variation explained by each grouping.
+// Correct for the number of phase means so more phases do not win by default.
+bool supportsOddPulse(std::span<const double> contrast, int meter)
+{
+    const int n = static_cast<int>(contrast.size());
+    const double average = std::accumulate(contrast.begin(), contrast.end(), 0.) / n;
+    double variance = 0;
+    for (double value : contrast) variance += (value - average) * (value - average);
+    if (variance < .04 * n) return false;
+    const auto periodicity = [&](int period) {
+        double residual = 0;
+        for (int phase = 0; phase < period; ++phase) {
+            double mean = 0;
+            int count = 0;
+            for (int i = phase; i < n; i += period) { mean += contrast[i]; ++count; }
+            mean /= count;
+            for (int i = phase; i < n; i += period)
+                residual += (contrast[i] - mean) * (contrast[i] - mean);
+        }
+        return 1 - residual / variance * (n - 1) / (n - period);
+    };
+    const double odd = periodicity(meter);
+    return odd >= .45 && odd >= .30 + std::max({periodicity(2), periodicity(3), periodicity(4)});
+}
+} // namespace
+
 void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats,
     std::vector<double>& downbeats)
 {
     // A run of alternating accents can fool the tracker into restarting
     // every two beats. Require an independently repeating timbre pattern
     // and a clear bass accent before overriding that interpretation.
-    if (beats.size() < 31 || audio.sampleRate < 8000 || !audio.frames() ||
-        inferMeter(beats, downbeats) != 2) return;
-    const double period = 60.0 / estimateBpm(beats);
+    if (beats.size() < 31 || audio.sampleRate < 8000 || !audio.frames()) return;
     std::vector<double> contrast, lows;
     const double lowCut = 1 - std::exp(-6.283185307 * 160 / audio.sampleRate);
     const double highCut = 1 - std::exp(-6.283185307 * 3300 / audio.sampleRate);
     for (std::size_t i = 1; i < beats.size(); ++i) {
-        if (std::abs((beats[i] - beats[i-1]) / period - 1.) > .15) return;
         const auto frame = [&](double offset) {
             return std::min(audio.frames(), static_cast<std::size_t>(
                 std::max(0., (beats[i-1] + offset) * audio.sampleRate)));
@@ -348,26 +374,16 @@ void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats
         contrast.push_back(std::log((.001 + lows.back()) / (.001 + std::sqrt(top / (last-first)))));
     }
     const int n = static_cast<int>(contrast.size());
-    const double average = std::accumulate(contrast.begin(), contrast.end(), 0.) / n;
-    double variance = 0;
-    for (double value : contrast) variance += (value - average) * (value - average);
-    if (variance < .04 * n) return;
-    // Adjust explained variance for the number of phase means. Reject
-    // double or triple groupings with similarly strong repetition.
-    const auto periodicity = [&](int meter) {
-        double residual = 0;
-        for (int phase = 0; phase < meter; ++phase) {
-            double mean = 0;
-            int count = 0;
-            for (int i = phase; i < n; i += meter) { mean += contrast[i]; ++count; }
-            mean /= count;
-            for (int i = phase; i < n; i += meter) residual += (contrast[i] - mean) * (contrast[i] - mean);
-        }
-        return 1 - residual / variance * (n - 1) / (n - meter);
+    const auto regular = [&](int start, int end) {
+        const double step = (beats[end] - beats[start]) / (end - start);
+        if (step < .2 || step > 2.) return false;
+        for (int i = start; i < end; ++i)
+            if (std::abs((beats[i+1] - beats[i]) / step - 1.) > .15) return false;
+        return true;
     };
-    const double even = std::max({periodicity(2), periodicity(3), periodicity(4)});
+    const bool duple = inferMeter(beats, downbeats) == 2;
     for (int meter : {5, 7}) {
-        if (n < 6 * meter || periodicity(meter) < std::max(.45, even + .30)) continue;
+        if (!duple || n < 6 * meter || !regular(0, n) || !supportsOddPulse(contrast, meter)) continue;
         std::vector<double> accents(meter);
         for (int i = 0; i < n / meter * meter; ++i) accents[i % meter] += lows[i];
         const auto strongest = std::max_element(accents.begin(), accents.end());
@@ -376,6 +392,46 @@ void refineBarAccents(const AudioBuffer& audio, const std::vector<double>& beats
         downbeats.clear();
         for (std::size_t j = phase; j < beats.size(); j += meter) downbeats.push_back(beats[j]);
         return;
+    }
+
+    // A stable tempo may hide a change of bar length. Look for overlapping
+    // six-bar windows with the same bass phase. Replace only downbeats
+    // between confirmed boundaries, never the measured pulse times.
+    struct Run { int start, end, meter; };
+    std::vector<Run> runs;
+    for (int meter : {5, 7}) {
+        const int length = 6 * meter;
+        for (int start = 0; start + length <= n; ++start) {
+            const int end = start + length;
+            if (!regular(start, end)) continue;
+            std::array<double, 7> energy{};
+            for (int i = start; i < end; ++i) energy[(i-start)%meter] += lows[i];
+            if (energy[0] <= *std::max_element(energy.begin()+1, energy.end()) ||
+                std::min(lows[start], lows[end-meter]) < .5*energy[0]/6 ||
+                energy[0]*meter < 1.5*std::accumulate(energy.begin(), energy.end(), 0.) ||
+                !supportsOddPulse(std::span(contrast).subspan(start,length), meter)) continue;
+            if (!runs.empty() && runs.back().meter == meter && start <= runs.back().end &&
+                (start-runs.back().start)%meter == 0) runs.back().end = end;
+            else runs.push_back({start,end,meter});
+        }
+    }
+    for (auto run : runs) {
+        const auto marked = [&](int i) {
+            return std::binary_search(downbeats.begin(), downbeats.end(), beats[i]);
+        };
+        // A window may straddle the change by a bar. Prefer the first
+        // and last corroborated bar starts on the established phase.
+        if (run.start >= run.meter && !marked(run.start)) run.start += run.meter;
+        if (run.end+run.meter <= n && !marked(run.end)) run.end -= run.meter;
+        if (run.end-run.start < 7*run.meter ||
+            (run.start >= run.meter && !marked(run.start)) ||
+            (run.end+run.meter <= n && !marked(run.end))) continue;
+        const auto first = std::lower_bound(downbeats.begin(), downbeats.end(), beats[run.start]);
+        const auto last = std::upper_bound(first, downbeats.end(), beats[run.end]);
+        std::vector<double> bars;
+        for (int j = run.start; j <= run.end; j += run.meter) bars.push_back(beats[j]);
+        const auto position = downbeats.erase(first, last);
+        downbeats.insert(position, bars.begin(), bars.end());
     }
 }
 
@@ -1168,8 +1224,9 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         }
         for (const auto& [name,audio] : stems) energy[name].push_back(barRmsDb(audio,start,end));
     }
-    struct Candidate { int bar; double score; };
+    struct Candidate { int bar; double score; bool instrumentChange; };
     std::vector<Candidate> candidates;
+    std::vector<double> contrasts;
     for (int index=contextBars; index<=static_cast<int>(bars.size())-contextBars; ++index) {
         // Compare phrases, then check that the contrast persists beyond the
         // neighbouring bars. An eight-bar cycle has similar outer and inner
@@ -1196,7 +1253,7 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         const double bassChange = contrast(bass);
         double energyChange = 0, onsetChange = 0;
         int aligned = 0;
-        bool rhythmEntry = false;
+        bool rhythmEntry = false, entry = false, exit = false;
         for (const auto& [name,values] : energy) {
             const double left = median({values.begin()+index-contextBars, values.begin()+index});
             const double right = median({values.begin()+index, values.begin()+index+contextBars});
@@ -1208,6 +1265,10 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
             // crash or a quiet bar cannot supply that evidence on its own.
             if (std::abs(delta) >= 4 && std::abs(edge) >= 4 && delta * edge > 0) {
                 ++aligned;
+                if (std::abs(edge) >= 12 && std::abs(delta) >= 12 && std::max(left,right) > -45) {
+                    entry |= delta > 0;
+                    exit |= delta < 0;
+                }
                 if ((name == "bass" || name == "drums") && std::abs(edge) >= 12)
                     rhythmEntry = true;
                 onsetChange += std::min(1., std::min(std::abs(edge), std::abs(delta))/12.);
@@ -1218,13 +1279,35 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         // four-bar phrase when the supplied recording begins or ends mid-song.
         const double contrastScore = .30*chordChange+.35*drumChange+.10*bassChange+.25*energyChange;
         const double bonus = rhythmEntry && aligned >= 2 ? .05 * std::min(2., onsetChange) : 0.;
-        const double score = contrastScore + bonus;
-        const int modalities=(chordChange>=.24)+(drumChange>=.24)+(bassChange>=.24)+(energyChange>=.24);
-        if (contrastScore >= .27 && score >= .32 && modalities >= 2) candidates.push_back({index, score});
+        // Two audible parts exchanging places is strong evidence even
+        // over one repeating groove. Overall volume changes cannot do this.
+        const bool exchange = entry && exit;
+        const double score = contrastScore + bonus + (exchange ? .22 : 0.);
+        contrasts.push_back(contrastScore);
+        // A chord progression and its moving bass line often describe
+        // the same event. Require a second independent musical change.
+        const bool harmony = std::max(chordChange,bassChange) >= .24;
+        const bool accompaniment = drumChange >= .24 || energyChange >= .24 ||
+            drumChange + energyChange >= .30;
+        const bool supported = (harmony && accompaniment) || (drumChange >= .24 && energyChange >= .24);
+        if (score >= .32 && (exchange || (contrastScore >= .27 && supported)))
+            candidates.push_back({index, score, exchange || bonus > 0});
     }
+    // In continuously changing music even an ordinary bar can cross the
+    // absolute threshold. Require a peak above this recording's usual
+    // contrast, robust to a few very pronounced entries or exits.
+    const double baseline = median(contrasts);
+    for (auto& value : contrasts) value = std::abs(value - baseline);
+    // Near the edges only three of four context windows are available.
+    // A 4/3 increase from that shorter comparison alone is insufficient.
+    const double deviation = median(std::move(contrasts));
     std::stable_sort(candidates.begin(),candidates.end(),[](const auto&a,const auto&b){return a.score>b.score;});
     std::vector<int> selected;
     for (const auto& candidate : candidates) {
+        // An abrupt entry corroborated by sustained stem levels is a
+        // stronger time anchor than a gradual change in harmony alone.
+        const double margin = (candidate.instrumentChange ? 2. : 3.) * deviation;
+        if (candidate.score < baseline + std::max({.10, .4*baseline, margin})) continue;
         if (std::any_of(selected.begin(), selected.end(), [&](int b) {
                 return std::abs(b-candidate.bar) < minimumInternalBars ||
                     std::abs(bars[b].first-bars[candidate.bar].first) < 12.;
