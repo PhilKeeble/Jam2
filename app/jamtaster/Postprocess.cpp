@@ -1433,6 +1433,16 @@ std::vector<DrumHit> classifyCymbals(const std::vector<DrumHit>& drums,
     return result;
 }
 
+namespace {
+// At the same pulse speed, alternating bar labels may simply mark
+// mid-bar accents. Use the same standard for musical cuts and export.
+bool ambiguousGrouping(const PulseRegion& prior, const PulseRegion& current)
+{
+    return (current.pulses == 2*prior.pulses || 2*current.pulses == prior.pulses) &&
+        prior.bpm > 0 && std::abs(current.bpm/prior.bpm-1) < .05;
+}
+} // namespace
+
 std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double duration,
     const std::map<std::string, AudioBuffer>& stems, int minimumInternalBars,
     int maximumSections)
@@ -1461,6 +1471,10 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
     std::vector<int> clean;
     for (const int value : downbeatIndices)
         if (clean.empty() || value - clean.back() >= std::max(2, meter - 1)) clean.push_back(value);
+    // Dividing the whole excerpt by its opening meter can overcount
+    // bars after a switch to longer measures. Require enough actual
+    // bar starts as well before splitting shorter recordings.
+    if (shortPiece && clean.size() < 24) return {{0, duration, "Section A", 0}};
     std::vector<std::pair<double,double>> bars;
     for (std::size_t i=1;i<clean.size();++i)
         if (beats[clean[i]] > beats[clean[i-1]]) bars.emplace_back(beats[clean[i-1]], std::min(duration, beats[clean[i]]));
@@ -1556,7 +1570,8 @@ std::vector<TimedLabel> inferSongSections(const Analysis& analysis, double durat
         const auto current = std::lower_bound(regions.begin(), regions.end(), startTime-.08,
             [](const auto& region, double t) { return region.start < t; });
         const bool timing = current != regions.begin() && current != regions.end() &&
-            current->supportingBars >= 4 && std::abs(current->start - startTime) < .08;
+            current->supportingBars >= 4 && std::abs(current->start - startTime) < .08 &&
+            !ambiguousGrouping(*std::prev(current), *current);
         // A phrase can return with almost the same accompaniment. Only
         // accept this weaker contrast when the speed and the actual
         // material match an earlier stable passage.
@@ -1638,7 +1653,15 @@ namespace {
 std::vector<SectionPulse> sectionPulses(const Analysis& a, double start, double end, int first, int last)
 {
     if (!a.allowTimingMap || a.pulseRegions.size() < 2 || last <= first || last-first > 512 ||
-        std::abs(a.beats[first]-start) > .075 || std::abs(a.beats[last]-end) > .075) return {};
+        std::abs(a.beats[first]-start) > .075) return {};
+    // A cleanly trimmed recording can end on the next barline without
+    // an attack there. Use EOF only for the final boundary. Never add a
+    // beat to the detector or infer an interior anchor from duration.
+    const bool atEnd = last == static_cast<int>(a.beats.size());
+    if (atEnd) {
+        const double gap = end-a.beats.back();
+        if (!(gap > 0 && std::abs(gap*a.pulseRegions.back().bpm/60. - 1.) <= .07)) return {};
+    } else if (std::abs(a.beats[last]-end) > .075) return {};
     std::vector<SectionPulse> points;
     int bar = 0, cursor = first;
     for (std::size_t i = 0; i < a.pulseRegions.size(); ++i) {
@@ -1653,11 +1676,10 @@ std::vector<SectionPulse> sectionPulses(const Analysis& a, double start, double 
         const int bpm = static_cast<int>(std::round(r.bpm));
         const double ratio = r.bpm / a.bpm;
         if (ratio < .70 || ratio > 1.40) return {}; // unresolved half/double time
-        if (i && r.pulses != a.pulseRegions[i-1].pulses &&
-            (r.pulses == 2*a.pulseRegions[i-1].pulses || 2*r.pulses == a.pulseRegions[i-1].pulses) &&
-            std::abs(r.bpm/a.pulseRegions[i-1].bpm-1) < .05) return {};
+        if (i && ambiguousGrouping(a.pulseRegions[i-1], r)) return {};
         for (int k = cursor; k < until; k += r.pulses) {
-            const double elapsed = a.beats[k+r.pulses]-a.beats[k];
+            const double boundary = k+r.pulses == last ? end : a.beats[k+r.pulses];
+            const double elapsed = boundary-a.beats[k];
             if (std::abs(elapsed * bpm / (60.*r.pulses) - 1.) > .07) return {};
         }
         points.push_back({cursor-first, bar, bpm, r.pulses});
@@ -1698,9 +1720,10 @@ std::vector<SectionChoice> chooseSections(const Analysis& analysis, double durat
         const auto label = analysis.structures.empty() ? "Full Sample" : analysis.structures[i].label;
         const int first = nearestBeat(analysis.beats, start);
         const int last = nearestBeat(analysis.beats, end);
-        auto timing = timeStretch ? sectionPulses(analysis, start, end, first, last) : std::vector<SectionPulse>{};
+        const int boundary = i+1 == size && end-analysis.beats.back() > .075 ? last+1 : last;
+        auto timing = timeStretch ? sectionPulses(analysis, start, end, first, boundary) : std::vector<SectionPulse>{};
         if (!timing.empty()) {
-            append(end, last - first, label);
+            append(end, boundary - first, label);
             result.back().timing = std::move(timing);
             continue;
         }

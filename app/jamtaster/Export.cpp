@@ -172,7 +172,9 @@ SectionGrid sectionGrid(const Analysis& analysis, const SectionChoice& section, 
     // audio renderer only warps at bar boundaries. Inside each bar timing
     // stays proportional, preserving swing and anticipations.
     if (stretch && !section.timing.empty()) {
-        if (section.firstBeat < 0 || static_cast<std::size_t>(section.firstBeat) + section.beats >= analysis.beats.size())
+        // Only internal barlines index the beat vector. The validated
+        // section endpoint can be the end of the recording itself.
+        if (section.firstBeat < 0 || static_cast<std::size_t>(section.firstBeat) + section.beats > analysis.beats.size())
             throw std::runtime_error("missing local beat anchors");
         grid.target.resize(section.beats+1);
         int bar = 0, beat = 0;

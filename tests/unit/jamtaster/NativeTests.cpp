@@ -744,6 +744,12 @@ void testPostprocessBoundaries()
     require(mixed.size() == 1 && mixed.front().beats == 40 && mixed.front().timing.size() == 2 &&
         mixed.front().timing.back().bar == 4 && mixed.front().timing.back().bpm == 96,
         "in-section pulse and tempo change stays in a single bank");
+    auto truncated = local;
+    truncated.beats.pop_back();
+    require(chooseSections(truncated,23.,true).front().timing.size() == 2 &&
+            chooseSections(truncated,22.88,true).front().timing.empty() &&
+            chooseSections(truncated,23.25,true).front().timing.empty() &&
+            truncated.beats.size() == 40, "only a full final pulse may end a measured map at EOF");
     local.allowTimingMap = false;
     require(chooseSections(local,23.,true).front().timing.empty(), "explicit overrides keep the requested fixed grid");
     local.allowTimingMap = true;
@@ -901,6 +907,12 @@ void testNativeAnalysisAndJamJarExport()
         mappedJar.assets.items().front().get("frames").integerValue() == 128000 &&
         mixedSong.get("sections").items().front().get("beats").integerValue() == 36,
         "mixed-meter export keeps a sixteen-second WAV and thirty-six beat grid");
+    mapped.beats.pop_back();
+    const auto atEnd = chooseSections(mapped,16,true);
+    const auto endJar = exportJamJar(root, "Trimmed", "trimmed", longStems, mapped, atEnd, false, true);
+    require(atEnd.front().timing.size() == 2 && atEnd.front().beats == 36 &&
+        endJar.assets.items().front().get("frames").integerValue() == 128000,
+        "a clean cut after the last five-pulse bar keeps the mapped WAV length without a trailing attack");
     const auto large = exportJamJar(root, "Long Song", "long", longStems, fast,
         {{"first", "First", 0, 112, 0, 448}, {"middle", "Middle", 112, 224, 448, 448},
          {"last", "Last", 224, 336, 896, 448}}, false, false);
@@ -1074,10 +1086,20 @@ void testSectionSplittingRequiresLongRecording()
         analysisWithChange(32, 16), 32 * barSeconds, {});
     require(thresholdSections.size() == 1,
         "thirty-two-bar recording must remain one section");
+    auto shorterMixed = analysisWithChange(25, 10);
+    shorterMixed.downbeats.resize(11);
+    for (int bar = 1; bar <= 12; ++bar) shorterMixed.downbeats.push_back(20.+bar*2.5);
+    shorterMixed.pulseRegions = {{0.,120.,4,10},{20.,120.,5,12}};
+    require(inferSongSections(shorterMixed,50.,{}).size() == 1,
+        "ten bars of four and twelve of five stay together even though the opening meter suggests 25 bars");
     auto shortContrast = analysisWithChange(32, 16);
     shortContrast.pulseRegions = {{0.,120.,4,16},{32.,96.,4,16}};
     require(inferSongSections(shortContrast,32*barSeconds,{}).size() == 2,
         "a sustained change of pulse with clear new harmony and rhythm can split shorter material");
+    shortContrast.pulseRegions.back() = {32.,120.,2,32};
+    require(inferSongSections(shortContrast,32*barSeconds,{}).size() == 1,
+        "ambiguous half-bar accents cannot corroborate a split in a shorter groove");
+    shortContrast.pulseRegions.back() = {32.,96.,4,16};
     for (auto& hit : shortContrast.drums) hit.lane = "HiHat";
     require(inferSongSections(shortContrast,32*barSeconds,{}).size() == 1,
         "a short repeated groove stays intact through tempo and chord movement");

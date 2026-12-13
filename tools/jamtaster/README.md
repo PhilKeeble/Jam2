@@ -311,3 +311,14 @@ with an explicit extended chord dictionary and compare it with
 Both represent chord components. Check the decoder vocabulary, inversion
 handling, size, latency, weight redistribution terms and ONNX compatibility
 separately before considering integration. The baseline uses neither model.
+
+## Export audit
+
+After the native scoring run, pass one or more full analysis directories
+to `python tools/jamtaster/audit_exports.py`. This independent read-only
+check compares selected intervals against source duration and each WAV
+header against its JamJar. For stretched banks it also calculates the
+expected endpoint from the saved bar map. Unstretched banks are reported
+separately. Frame counts cannot establish whether a musical beat was
+detected at the right instant. Use the native corpus and callback tests
+for beat matching and click phase.

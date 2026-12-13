@@ -1271,7 +1271,7 @@ repeats passed unchanged. The cause of the intermittent failure is unknown.
 
 Worker SHA-256 `4a123c0f92b57a2058c4752e9e3982d5307de44b51b8647dbde3d9cbec8ec5a6`,
 tempo revision 12, harmony revision 3. Freeze these settings before reading
-round-four evaluation scores. Full runs use four DirectML threads with
+round-four evaluation scores. Full runs use DirectML with four worker threads and
 verified separation outputs reused. Isolated comparisons use four CPU
 threads and quick runs use application defaults.
 
@@ -1314,3 +1314,113 @@ cancellation, stop or commit. The deterministic workflow test covers the
 listening and recording peers, including rejection before submission
 completes. The four-peer empty-loop start test then passed three consecutive
 runs with its original bounds and timeouts.
+
+### Evaluation and regression results
+
+The 27 development and 27 reserved WAV hashes are disjoint. Each side
+includes 11 mixes, six GuitarSet excerpts, six instrument studies and four
+controlled riffs. Some performances and backing material are related.
+The isolated MDB drums and their mixes describe the same performances.
+The old commercial and study recordings are separate regression checks.
+These figures do not indicate model training independence.
+
+The frozen comparison uses micro F1 from matched event counts at 70 ms
+for beats and downbeats, 50 ms for instruments and 500 ms for musical cuts
+and region onsets. Chord percentages are weighted by reference duration.
+The first two columns below are development results, the last two are
+reserved. There are only two changing arrangements in each new mix set.
+
+| Measurement | Before | Locked | Reserved before | Reserved locked |
+|---|---:|---:|---:|---:|
+| Mix beats | 88.82% | 99.46% | 89.33% | 89.33% |
+| Mix downbeats | 74.73% | 88.21% | 82.91% | 82.91% |
+| Single BPM within 1 | 6/7 | 7/7 | 7/8 | 7/8 |
+| Correct pulse count on fixed examples | 5/7 | 6/7 | 5/8 | 5/8 |
+| Musical cuts matched / proposed / expected | 3/3/4 | 4/4/4 | 1/2/4 | 1/2/4 |
+| Local changes matched / proposed / expected | 1/2/4 | 4/4/4 | 0/0/2 | 0/0/2 |
+| Full mix strict chord | 47.97% | 47.96% | 76.07% | 76.07% |
+| Guitar full strict | 66.19% | 66.19% | 56.65% | 56.65% |
+| Guitar quick strict | 64.44% | 64.44% | 56.49% | 56.49% |
+| Controlled riff strict | 74.89% | 95.43% | 77.77% | 84.58% |
+| Isolated bass pitch and onset, CPU | 72.20% | 74.69% | 69.83% | 70.69% |
+| Isolated Groove drums, CPU | 77.85% | 81.47% | 89.91% | 89.91% |
+
+The strong development rhythm gain is concentrated in a few examples.
+The 60 BPM piece now counts in five, the fast bebop grid loses excess
+subdivisions, and the bossa transition lands at 17.46 s instead of 31.10 s.
+Finding a change says nothing about its correct grouping. The bossa middle
+still counts four against two. On the reserved set, the modal change
+is missed and the 172 BPM jazz blues is heard at 85.94. The house to
+country arrangement has two cuts with only one on target. Both repeated
+controls and all twelve short guitar performances remain intact.
+
+On reserved guitar, quick identity and root agreement were 59.34% and
+86.62%, compared with 59.45% and 85.35% full. The controlled fifths
+exercise alone rose from 0 to 36.4% strict on the reserved variation.
+Five of seven same-root quality changes were found. The overall 84.58%
+on the four exercises would overstate fifth recognition in isolation.
+
+### Instrument error review
+
+- Bass predictions within 50 ms but exactly an octave away, without an
+  exact pitch match in the same window, fell from five to two on development
+  and five to four on evaluation. No adjacent notes overlapped by more
+  than 1 ms on these four performances. Retain current overlap handling.
+- On the reserved Groove pair, 20/59 snare or rim notes below MIDI velocity
+  50 matched, compared with 56/56 at or above 50. Hats matched 292/298
+  with 328 predictions. Snare velocity mean absolute error was 10.24 on
+  111 development matches and 5.28 on 76 reserved matches. A linear
+  energy conversion gave 16.46 and 13.93. Interpolating between existing
+  quiet and loud thresholds gave 12.48 and 5.38. Keep the current dynamics.
+- DirectML reruns of isolated MDB drums measured 98.02/85.04% kick/snare
+  on development and 97.81/81.70% reserved. The corresponding separated
+  mixes scored 98.01/81.28% and 77.67/74.87%. The gap is substantial on
+  the latter pair even using the same provider. No separator change.
+  Isolated DirectML bass scored 75.21% and 70.69%. The raw CPU baselines
+  in the scorer should only be compared with CPU post-processing.
+
+### Post-lock checks and export corrections
+
+The frozen figures above remain the comparison. The older three-song
+regression suite (Octopus's Garden, Oh! Darling and Maxwell's Silver
+Hammer) retained 78.15% strict chord and 94.14% root. The reserved round-four
+scores were opened only after the recognition settings were locked.
+
+The older repeated blues control exposed one false boundary. Two and four
+pulses at the same speed are already ambiguous for timing export. Revision
+13 applies that rule to section evidence too. Reran the seven cases that
+had such a transition. The blues cut disappeared and Limelight matched four
+of fourteen markers with six proposals. Across the older eight arrangement
+tests there are 11/12 matching musical cuts with no extras. Only 2/8 timing
+changes match there. The commercial marker lists are a different target to
+a player's judgement of significant musical changes.
+
+| Legacy regression recording | Beat F1 | Downbeat F1 |
+|---|---:|---:|
+| Playing God, first 104 bars | 99.4% | 98.1% |
+| Reverie, first 120 bars | 98.6% | 94.0% |
+| Electric Cross | 63.2% | 45.6% |
+| Blessed Be | 99.0% | 99.5% |
+| Genesis, first 128 bars | 72.4% | 58.1% |
+| Limelight | 95.5% | 1.2% |
+
+Reverie previously scored 92.8/85.0%. Its enclosed half-speed passages
+fit the surrounding 150 BPM grid. Electric Cross matched 1/11 tab markers
+with four proposals, previously 2/11 with five. Blessed Be retained four
+matches with five proposals. The old commercial runs used ChordMini and
+these runs used Jiang, so section differences cannot be attributed solely
+to this round. Genesis still counts the opening at 90 instead of 180 and
+the Limelight reference phase is uncertain. No tab-derived chord scoring.
+
+Five additional cropped development checks use the J-pop arrangement
+at beat offsets 32, 0 and 16 for 80, 92 and 88 beats respectively, and the
+rock to fusion arrangement at offsets 16 and 0 for 72 and 98 beats.
+Revision 14 accepts a file boundary one measured pulse after the final
+attack within 7%, only with complete supported bars and consistent lengths.
+It leaves detector events unchanged. A short excerpt also needs sufficient
+actual bar starts to qualify for a cut. All five remained one bank.
+The 72 and 98 beat examples switched to 5/4 at bars 9 and 13. The longer
+two J-pop clips switched to 175 and 176 BPM against 176 expected. The
+80-beat crop retained the fixed grid. All 20 WAV lengths matched their
+saved grids exactly. These five deliberately selected checks exercise
+export logic and cannot estimate recognition rates on arbitrary songs.

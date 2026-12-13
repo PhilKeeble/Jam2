@@ -110,19 +110,40 @@ The change must stand out from the recording's usual variation. A bass
 line following the chords counts as part of the harmony. A sustained
 exchange between two instruments can mark a change even over a steady
 groove. The worker does not assign verse or chorus roles.
-Clips up to 32 detected bars stay together. Musical cuts are at least eight
-bars and twelve seconds apart. A physical bank can hold at most 512 beats.
+Clips under 24 estimated bars stay together. For 24 to 32 bars only a
+sustained timing change with strong rhythmic and harmonic contrast can
+qualify. Musical cuts are at least eight bars and twelve seconds apart.
+The 512-beat capacity of a bank can require extra physical splits.
 
 The tempo tooltip distinguishes the project grid from sustained changes in
 the source recording. A recurring five- or seven-pulse accent pattern can
 revise local bar starts without moving the detected beats. A change of
 grouping does not require a section cut or establish the written note
-value. Conversions keep a single project tempo and meter. Each bank uses a
+value. When stretching is enabled without an explicit tempo or meter
+override, the worker can use a local tempo and pulse count for complete,
+well-supported bars. Ambiguous changes retain the base grid. The worker
+counts pulses using the quarter-note convention. Check the written
+denominator and accent grouping against the music. Each bank uses a
 common timing map for notes, drums and audio. Check `complete_beat_anchors`
 and `warp_anchor_count` in `analysis.json` when assessing variable tempo.
 Incomplete beat coverage falls back to the interval endpoints for stretching.
 For large JamJars the exporter removes JSON indentation if needed to fit the
 existing 4 MiB limit. It never drops steps to meet the byte limit.
+
+## Editing timing within a section
+
+Stop playback and recording, select the active section, then open
+**Timing map** in the metronome. Bar 1 uses the main controls. Choose
+**Add change** to specify a later bar, BPM, beats, unit, units per pulse
+and grouping. Each row applies until the next change. A passage in 7/8
+can use 7 beats, unit 8, one unit per pulse and grouping `2+2+3`. In 6/8
+at dotted-quarter BPM, use 3 units per pulse and grouping `3+3`. Add
+another row to return to the opening meter. Use **Remove row** to clear a
+change. Manual edits leave recorded samples in place.
+
+Maps travel with the JamJar and the shared track. Use updated builds on
+all peers for mapped songs. Projects without changes keep the existing
+single-pattern format.
 
 ## Source layout
 
