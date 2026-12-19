@@ -46,7 +46,7 @@ Result run(const QString& program, const QStringList& arguments)
 }
 
 // Replace external signing/notary services, while running the actual packager,
-// generated release hook, filesystem checks, manifest generation and ditto ZIP.
+// generated release hook, filesystem checks and manifest generation.
 constexpr auto backend = R"cmake(
 cmake_minimum_required(VERSION 3.24)
 set(root "${JAM2_RELEASE_WORK}/release")
@@ -89,13 +89,19 @@ function(execute_process)
                     message(FATAL_ERROR "Foreign-library loading entitlement missing")
                 endif()
             elseif(target STREQUAL app)
-                if(NOT invocation MATCHES "--entitlements .*audio-input.plist")
+                list(FIND ARGV "--entitlements" plist_index)
+                if(plist_index EQUAL -1)
                     message(FATAL_ERROR "Main app entitlement missing")
                 endif()
-                file(READ "${JAM2_RELEASE_WORK}/audio-input.plist" entitlements)
-                if(NOT entitlements MATCHES "com.apple.security.device.audio-input")
-                    message(FATAL_ERROR "Audio input entitlement missing")
-                endif()
+                math(EXPR plist_index "${plist_index} + 1")
+                list(GET ARGV ${plist_index} plist)
+                file(READ "${plist}" entitlements)
+                foreach(device IN ITEMS audio-input camera)
+                    string(FIND "${entitlements}" "<key>com.apple.security.device.${device}</key><true/>" enabled)
+                    if(enabled EQUAL -1)
+                        message(FATAL_ERROR "Main app must enable the ${device} entitlement")
+                    endif()
+                endforeach()
             endif()
         endif()
         file(APPEND "${JAM2_RELEASE_WORK}/signatures" "${target}\n")
@@ -122,6 +128,8 @@ function(execute_process)
         # Universal portable dependency fixtures.
     elseif(invocation MATCHES "Contents/MacOS/jam2 --version")
         set(output "Jam2 1.2.3")
+    elseif(WIN32 AND invocation MATCHES "/usr/bin/ditto ")
+        # Only macOS provides ditto. The signing fixtures use simulated Apple services.
     elseif(invocation MATCHES "/pkgbuild")
         if(case STREQUAL "pkg-build-failure")
             message(FATAL_ERROR "Fixture PKG build failure")
@@ -254,7 +262,7 @@ int main(int argc, char** argv)
                 QStringLiteral("-P"), driver});
             if ((result.code == 0) != success) std::cerr << result.output.constData();
             require((result.code == 0) == success, "release success follows signing/notarization result");
-            const auto signatures = read(work + QStringLiteral("/signatures")).trimmed().split('\n');
+            const auto signatures = read(work + QStringLiteral("/signatures")).replace("\r\n", "\n").trimmed().split('\n');
             const QSet<QByteArray> unique(signatures.begin(), signatures.end());
             const int signedCount = scenario == QStringLiteral("sign-failure") ? 1 : 5;
             require(signatures.size() == signedCount && unique.size() == signedCount,

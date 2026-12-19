@@ -258,6 +258,22 @@ if(WIN32)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 
+add_executable(jam2_mac_release_signing_tests EXCLUDE_FROM_ALL
+    unit/build/MacReleaseSigningTests.cpp)
+jam2_configure_test_target(jam2_mac_release_signing_tests)
+target_link_libraries(jam2_mac_release_signing_tests PRIVATE Qt6::Core)
+add_test(NAME jam2_mac_release_signing_units
+    COMMAND $<TARGET_FILE:jam2_mac_release_signing_tests>
+        "${CMAKE_COMMAND}" "${CMAKE_SOURCE_DIR}/build-release.sh"
+        "${CMAKE_SOURCE_DIR}/tools/release/PackageRelease.cmake"
+        "${CMAKE_BINARY_DIR}/test-artifacts")
+set_tests_properties(jam2_mac_release_signing_units PROPERTIES
+    LABELS "unit;build;release" TIMEOUT 90)
+if(WIN32)
+    set_tests_properties(jam2_mac_release_signing_units PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
+
 if(APPLE)
     add_executable(jam2_release_publication_tests EXCLUDE_FROM_ALL unit/build/ReleasePublicationTests.cpp)
     jam2_configure_test_target(jam2_release_publication_tests)
@@ -299,18 +315,6 @@ if(APPLE)
     set_tests_properties(jam2_mac_qt_tls_runtime_units jam2_mac_qt_tls_missing_units PROPERTIES
         LABELS "unit;build;updater" TIMEOUT 15)
     set_tests_properties(jam2_mac_qt_tls_missing_units PROPERTIES WILL_FAIL TRUE)
-
-    add_executable(jam2_mac_release_signing_tests EXCLUDE_FROM_ALL
-        unit/build/MacReleaseSigningTests.cpp)
-    jam2_configure_test_target(jam2_mac_release_signing_tests)
-    target_link_libraries(jam2_mac_release_signing_tests PRIVATE Qt6::Core)
-    add_test(NAME jam2_mac_release_signing_units
-        COMMAND $<TARGET_FILE:jam2_mac_release_signing_tests>
-            "${CMAKE_COMMAND}" "${CMAKE_SOURCE_DIR}/build-release.sh"
-            "${CMAKE_SOURCE_DIR}/tools/release/PackageRelease.cmake"
-            "${CMAKE_BINARY_DIR}/test-artifacts")
-    set_tests_properties(jam2_mac_release_signing_units PROPERTIES
-        LABELS "unit;build;release" TIMEOUT 90)
 
     add_executable(jam2_mac_release_architecture_tests EXCLUDE_FROM_ALL
         unit/build/MacReleaseArchitectureTests.cpp)
@@ -2170,6 +2174,7 @@ add_custom_target(jam2_tests_unit
         jam2_release_build_configuration_tests
         jam2_application_paths_tests
         jam2_release_packaging_tests
+        jam2_mac_release_signing_tests
         jam2_updater_tests
         jam2_updater_restart_tests
         jam2_application_update_tests
@@ -2221,7 +2226,7 @@ add_custom_target(jam2_tests_unit
 
 if(APPLE)
     add_dependencies(jam2_tests_unit jam2_coreaudio_recording_timing_tests
-        jam2_mac_release_architecture_tests jam2_mac_release_signing_tests
+        jam2_mac_release_architecture_tests
         jam2_mac_update_prerequisite_tests jam2_mac_qt_tls_probe jam2_mac_installer_package_tests jam2_release_publication_tests)
 endif()
 

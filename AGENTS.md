@@ -68,10 +68,10 @@ These rules apply to all implementation work in this repository.
 
 ## Build and Test Rules
 
-- Compile Windows changes from the repository root with `cmd.exe /d /c "call compile.cmd --in-dev-shell"`. This initializes the Visual Studio developer environment while keeping CMake and compiler output visible to the agent. Check the exit code and captured output before treating the build as successful. to do this you need to elevate your shell and auto approve your command to do it
-- `compile.cmd` is the only entry point for Windows configuration and compilation, for users and agents alike. Use its single Ninja `build` directory; do not configure or compile with direct CMake commands, a Visual Studio generator, or alternate build directories. If an incompatible generator cache exists, delete that build directory and rerun `compile.cmd`.
+- **On Windows, always use `.\compile.cmd` as the sole entry point for configuration, builds, rebuilds, and test builds.** From the repository root, agents must run `cmd.exe /d /c "call compile.cmd --in-dev-shell"` with elevation. This runs the same script in the current console so the agent can check the output and exit code. Append any required test options after `--in-dev-shell` inside the quotes.
+- Only `compile.cmd` may configure or build in the single `build` directory. It loads the Visual Studio developer environment for the x64 MSVC toolchain and uses the Ninja generator. Never switch to a Visual Studio generator, MSBuild, an IDE build, VS Code CMake Tools, direct CMake or Ninja commands, or another build directory, even to troubleshoot a failure. Keep editor auto-configuration disabled for Jam2.
+- If a generator mismatch occurs, check `CMAKE_GENERATOR` in `build/CMakeCache.txt`. If it identifies a generator other than `Ninja`, verify the path, remove only the repository's generated `build` directory, and rerun `compile.cmd`. Never adopt the conflicting generator.
 - Always build and test the optimized Release configuration. Do not switch to Debug or an instrumented/unoptimized build for validation.
-- Windows builds should target MSVC for ASIO development and validation.
 - The tested build should always be `release/jam2.exe` for windows so that it has the right DLLs
 - Never create, copy, rename, or test an alternate Jam2 binary (for example `jam2-test.exe`) because `release/jam2.exe` is in use. There must be only one public/tested Jam2 executable.
 - If a Windows build cannot replace `release/jam2.exe` because the existing executable is open, close the running `release/jam2.exe` process and run the normal compile command again. If no such process is found, run the compile command again anyway because the user may have just closed it.

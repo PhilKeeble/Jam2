@@ -97,11 +97,12 @@ file(WRITE "${entitlements}" [=[<?xml version="1.0" encoding="UTF-8"?>
 <key>com.apple.security.cs.disable-library-validation</key><true/>
 </dict></plist>
 ]=])
-set(audio_entitlements "${JAM2_RELEASE_WORK}/audio-input.plist")
-file(WRITE "${audio_entitlements}" [=[<?xml version="1.0" encoding="UTF-8"?>
+set(app_entitlements "${JAM2_RELEASE_WORK}/app.plist")
+file(WRITE "${app_entitlements}" [=[<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>com.apple.security.device.audio-input</key><true/>
+<key>com.apple.security.device.camera</key><true/>
 </dict></plist>
 ]=])
 # Nested code first; grant foreign-library loading only to the VST host worker.
@@ -114,7 +115,7 @@ foreach(target IN LISTS sign_targets)
         ${options} "${target}" COMMAND_ERROR_IS_FATAL ANY)
 endforeach()
 execute_process(COMMAND /usr/bin/codesign --force --sign "${JAM2_SIGN_IDENTITY}"
-    --timestamp --options runtime --entitlements "${audio_entitlements}" "${bundle}" COMMAND_ERROR_IS_FATAL ANY)
+    --timestamp --options runtime --entitlements "${app_entitlements}" "${bundle}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND /usr/bin/codesign --verify --deep --strict "${bundle}"
     COMMAND_ERROR_IS_FATAL ANY)
 
