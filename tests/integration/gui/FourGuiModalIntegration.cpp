@@ -1891,6 +1891,110 @@ bool exerciseLocalFakeAudioWorkflow(AutomationProcess& peer)
     return failures == 0;
 }
 
+bool checkPersonalInvite(
+    FourPeerCoordinator& peers, const QString& executable, const QStringList& hostArguments,
+    const std::array<quint16, FourPeerCoordinator::kPeerCount>& ports, const QString& originalUrl)
+{
+    auto& host = peers.peer(0);
+    const QString name = QStringLiteral("session.dialog.name");
+    const QString mode = QStringLiteral("session.dialog.key-mode");
+    const auto field = [](AutomationProcess& peer, const QString& id) {
+        return controlState(snapshotControl(peer, "read-" + id, id), id);
+    };
+    const auto currentUrl = [](AutomationProcess& peer, const QString& id) {
+        const auto snapshot = runtimeSnapshot(peer, id);
+        return snapshot ? snapshot->value("jam").toObject().value("invite_url").toString() : QString{};
+    };
+    const auto original = jam2::parse_jam_url(originalUrl.toStdString());
+    const auto isFresh = [&](const QString& url) {
+        if (url.isEmpty()) return false;
+        const auto next = jam2::parse_jam_url(url.toStdString());
+        return next.session_id != original.session_id && next.key != original.key;
+    };
+    openModal(host, "personal-join-open", "session.join");
+    if (field(host, name).value("text").toString() != "Alice")
+        fail("Start Jam Save Defaults did not prefill Join Jam");
+    (void)invokeAndReceive(host, "personal-join-name", name, "set-text", "Dana");
+    (void)invokeAndReceive(host, "personal-join-save", "session.join-dialog.save-defaults", "click");
+    closeModal(host, "personal-join-close", "session.join-dialog.cancel");
+
+    openModal(host, "personal-random-open", "session.start");
+    if (field(host, name).value("text").toString() != "Dana" || field(host, mode).value("index").toInt(-1) != 0)
+        fail("Join Jam Save Defaults did not share the name or an unsaved Static choice changed the default");
+    closeModal(host, "personal-random-start", "session.start-dialog.accept");
+    if (!isFresh(currentUrl(host, "personal-random-url"))) {
+        fail("Random start reused personal credentials");
+        return false;
+    }
+    (void)invokeAndReceive(host, "personal-random-leave", "session.leave", "click");
+    openModal(host, "personal-save-open", "session.start");
+    (void)invokeAndReceive(host, "personal-mode", mode, "set-index", 1);
+    (void)invokeAndReceive(host, "personal-save", "session.start-dialog.save-defaults", "click");
+    closeModal(host, "personal-save-close", "session.start-dialog.cancel");
+
+    QJsonObject event;
+    int exitCode = -1;
+    QString error;
+    if (!send(host, {{"type", "shutdown"}, {"id", "personal-restart"}}) ||
+        !receiveApplied(host, "personal-restart") || !receive(host, "shutdown", event) ||
+        !host.waitForExit(60s, exitCode, error) || exitCode != 0 ||
+        !peers.launchPeer(0, executable, hostArguments, error)) {
+        fail("could not reopen the creator with the same preferences: " + error);
+        return false;
+    }
+    auto& reopened = peers.peer(0);
+    if (!receive(reopened, "hello", event)) return false;
+    const QString cancel = QStringLiteral("application.local-engine.cancel");
+    (void)waitForControl(reopened, "personal-local-ready", cancel);
+    closeModal(reopened, "personal-local-cancel", cancel);
+    (void)waitForControlAbsent(reopened, "personal-local-closed", cancel);
+    if (!send(reopened, {{"type", "jam.dialog-runtime.prepare"}, {"id", "personal-prepare"},
+            {"test_input", "tone-440"}}) || !receiveApplied(reopened, "personal-prepare")) return false;
+
+    const QString savedInvite = QStringLiteral("application.settings-dialog.create-connection.static-invite");
+    openModal(reopened, "personal-settings-open", "application.settings");
+    if (field(reopened, "application.settings-dialog.identity.peer-name").value("text").toString() != "Dana" ||
+        field(reopened, "application.settings-dialog.create-connection.key-mode").value("index").toInt(-1) != 1 ||
+        field(reopened, savedInvite).value("text").toString() != originalUrl)
+        fail("Settings did not retain the shared name, Static default and original URL across restart");
+    closeModal(reopened, "personal-settings-close", "application.settings-dialog.cancel");
+    openModal(reopened, "personal-reuse-open", "session.start");
+    if (field(reopened, name).value("text").toString() != "Dana" || field(reopened, mode).value("index").toInt(-1) != 1)
+        fail("Start Jam did not prefill the saved name and Static mode after restart");
+    closeModal(reopened, "personal-reuse-start", "session.start-dialog.accept");
+    if (currentUrl(reopened, "personal-reuse-url") != originalUrl) {
+        fail("Static start after Random and restart changed the saved URL");
+        return false;
+    }
+    for (std::size_t peer = 1; peer < FourPeerCoordinator::kPeerCount; ++peer) {
+        const QString id = QStringLiteral("personal-rejoin-%1").arg(peer);
+        if (!send(peers.peer(peer), {{"type","jam.join"}, {"id", id}, {"name","Alex"},
+                {"port",ports[peer]}, {"invite_url",originalUrl}}) || !receiveApplied(peers.peer(peer), id))
+            return false;
+    }
+    std::array<QJsonObject, FourPeerCoordinator::kPeerCount> states;
+    if (!waitForAll(peers, "four peers reconnected with the original personal invite",
+            [](std::size_t, const QJsonObject& state) {
+                const auto jam = state.value("jam").toObject();
+                return jam.value("active_remote_peer_count").toInt() == 3 && jam.value("network_running").toBool();
+            }, states)) return false;
+    for (std::size_t peer = FourPeerCoordinator::kPeerCount; peer-- > 0;)
+        (void)invokeAndReceive(peers.peer(peer), QStringLiteral("personal-leave-%1").arg(peer), "session.leave", "click");
+
+    openModal(reopened, "personal-rotate-open", "session.start");
+    (void)invokeAndReceive(reopened, "personal-rotate", "session.start-dialog.new-session", "click");
+    closeModal(reopened, "personal-rotate-cancel", "session.start-dialog.cancel");
+    openModal(reopened, "personal-check-open", "application.settings");
+    const auto rotated = field(reopened, savedInvite).value("text").toString();
+    closeModal(reopened, "personal-check-close", "application.settings-dialog.cancel");
+    openModal(reopened, "personal-rotated-open", "session.start");
+    closeModal(reopened, "personal-rotated-start", "session.start-dialog.accept");
+    if (!isFresh(rotated) || currentUrl(reopened, "personal-rotated-url") != rotated)
+        fail("New Session did not replace and retain both parts of the Static identity");
+    (void)invokeAndReceive(reopened, "personal-rotated-leave", "session.leave", "click");
+    return failures == 0;
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -4422,6 +4526,8 @@ int main(int argc, char* argv[])
     (void)invokeAndReceive(creator, QStringLiteral("real-create-diagnostics"),
         QStringLiteral("session.dialog.diagnostics"),
         QStringLiteral("set-checked"), false);
+    (void)invokeAndReceive(creator, "real-save-random-defaults", "session.start-dialog.save-defaults", "click");
+    (void)invokeAndReceive(creator, "real-create-static", "session.dialog.key-mode", "set-index", 1);
     closeModal(creator, QStringLiteral("real-create-accept"),
         QStringLiteral("session.start-dialog.accept"));
 
@@ -5435,6 +5541,8 @@ int main(int argc, char* argv[])
         for (const std::size_t peer : {3U, 2U, 0U, 1U})
             (void)invokeAndReceive(coordinator.peer(peer), QStringLiteral("role-swap-leave-%1").arg(peer),
                 "session.leave", "click");
+        if (!checkPersonalInvite(coordinator, QString::fromLocal8Bit(argv[1]), arguments[0], ports, priorJoinedInvite))
+            return 1;
     }
 
     for (std::size_t index = 0; index < FourPeerCoordinator::kPeerCount; ++index) {

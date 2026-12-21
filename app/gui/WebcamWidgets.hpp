@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QMap>
 #include <functional>
+#include <optional>
 
 class QVideoWidget;
 class QCheckBox;
@@ -17,12 +18,14 @@ namespace jam2::gui {
 class WebcamImage final : public QWidget {
     Q_OBJECT
 public:
-    explicit WebcamImage(QWidget* parent=nullptr);
+    enum class Source { LocalPreview, Remote };
+    explicit WebcamImage(Source source,QWidget* parent=nullptr);
     void setImage(QVideoFrame image);
     const QVideoFrame& image() const { return image_; }
 protected:
     void paintEvent(QPaintEvent*) override;
 private:
+    const Source source_;
     QVideoFrame image_;
     QVideoWidget* surface_=nullptr;
 };
@@ -60,15 +63,15 @@ public:
     ~WebcamViews() override;
     QWidget* embeddedHost() const { return host_; }
     QWidget* floatingWindow() const;
-    void setPerformanceVisible(bool visible);
     void setVideos(bool localEnabled,const QList<WebcamPeerView>& peers);
     void popOut();
     void dock();
-    bool manuallyDetached() const { return manual_; }
     bool hasVideo() const { return any_; }
     std::function<void()> onSettings;
     std::function<void()> onRefresh;
 private:
+    bool eventFilter(QObject* watched,QEvent* event) override;
+    void updateDockSpace();
     void updatePlacement();
     QWidget& window_;
     QWidget* host_;
@@ -83,6 +86,7 @@ private:
     QLabel* empty_;
     struct PeerTile { QWidget* container; WebcamImage* image; QLabel* label; };
     QMap<quint64,PeerTile> peers_;
-    bool performance_=true, any_=false, manual_=false, suppressed_=false;
+    bool any_=false, detached_=false;
+    std::optional<QMargins> dockSpace_;
 };
 } // namespace jam2::gui

@@ -20,6 +20,7 @@ public:
         const QString& executable,
         const std::array<QStringList, kPeerCount>& arguments,
         QString& error);
+    bool launchPeer(std::size_t index, const QString& executable, QStringList arguments, QString& error);
 
     AutomationProcess& peer(std::size_t index);
     const AutomationProcess& peer(std::size_t index) const;

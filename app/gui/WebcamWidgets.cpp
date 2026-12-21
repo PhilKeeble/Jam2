@@ -9,12 +9,16 @@
 #include <QPainter>
 #include <QVideoWidget>
 #include <QVideoSink>
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+#include <QAbstractVideoBuffer>
+#endif
 #include <QGuiApplication>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QSettings>
 #include <QScreen>
+#include <QWindowStateChangeEvent>
 
 namespace jam2::gui {
 namespace {
@@ -27,9 +31,40 @@ public:
     std::function<void()> onClose;
     void closeEvent(QCloseEvent* event) override { event->ignore(); if (onClose) onClose(); }
 };
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+// QVideoFrame copies share presentation flags with the encoder. Give the preview
+// its own flags while reading the same camera planes without a pixel copy.
+class PreviewBuffer final : public QAbstractVideoBuffer {
+public:
+    explicit PreviewBuffer(const QVideoFrame& frame) : frame_(frame) {}
+    ~PreviewBuffer() override { unmap(); }
+    QVideoFrameFormat format() const override { return frame_.surfaceFormat(); }
+    MapData map(QVideoFrame::MapMode mode) override {
+        if (mode!=QVideoFrame::ReadOnly || mapped_ || !frame_.map(mode)) return {};
+        mapped_=true;
+        MapData data;
+        data.planeCount=frame_.planeCount();
+        for (int i=0;i<data.planeCount;++i) {
+            data.data[i]=frame_.bits(i);
+            data.bytesPerLine[i]=frame_.bytesPerLine(i);
+            data.dataSize[i]=frame_.mappedBytes(i);
+        }
+        return data;
+    }
+    void unmap() override {
+        if (mapped_) { frame_.unmap(); mapped_=false; }
+    }
+private:
+    QVideoFrame frame_;
+    bool mapped_=false;
+};
+#endif
 }
-WebcamImage::WebcamImage(QWidget* parent) : QWidget(parent) {
+WebcamImage::WebcamImage(Source source,QWidget* parent) : QWidget(parent),source_(source) {
     setMinimumSize(160,90); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+#if QT_VERSION < QT_VERSION_CHECK(6,8,0)
+    if (source_==Source::LocalPreview) return; // Mirror with the painter on older Qt.
+#endif
     if (QGuiApplication::platformName()!=QStringLiteral("offscreen") &&
         QGuiApplication::platformName()!=QStringLiteral("minimal")) {
         auto* layout=new QVBoxLayout(this); layout->setContentsMargins(0,0,0,0);
@@ -41,7 +76,15 @@ void WebcamImage::setImage(QVideoFrame image) {
     if (image==image_) return;
     image_=std::move(image);
     if (surface_) {
-        surface_->videoSink()->setVideoFrame(image_);
+        QVideoFrame display=image_;
+#if QT_VERSION >= QT_VERSION_CHECK(6,8,0)
+        if (source_==Source::LocalPreview && image_.isValid() && !image_.mirrored()) {
+            display=QVideoFrame(std::make_unique<PreviewBuffer>(image_));
+            display.setRotation(image_.rotation());
+            display.setMirrored(true);
+        }
+#endif
+        surface_->videoSink()->setVideoFrame(display);
         surface_->setVisible(image_.isValid());
     }
     update();
@@ -49,7 +92,12 @@ void WebcamImage::setImage(QVideoFrame image) {
 void WebcamImage::paintEvent(QPaintEvent*) {
     QPainter painter(this); painter.fillRect(rect(),QColor(10,14,17));
     if (!image_.isValid()) { painter.setPen(QColor(160,170,175)); painter.drawText(rect(),Qt::AlignCenter,QStringLiteral("No video")); return; }
-    if (!surface_) image_.paint(&painter,rect(),{});
+    if (surface_) return;
+    if (source_==Source::LocalPreview && !image_.mirrored()) {
+        painter.translate(width(),0);
+        painter.scale(-1,1);
+    }
+    image_.paint(&painter,rect(),{});
 }
 WebcamSettingsWidget::WebcamSettingsWidget(video::Settings initial,QWidget* parent,video::Capture* sharedCapture)
     : QWidget(parent),capture_(sharedCapture ? sharedCapture : new video::Capture(this)),ownsCapture_(!sharedCapture) {
@@ -66,7 +114,7 @@ WebcamSettingsWidget::WebcamSettingsWidget(video::Settings initial,QWidget* pare
     quality_->setCurrentIndex(quality_->findData(static_cast<int>(initial.quality))); form->addRow(QStringLiteral("Send quality"),quality_); layout->addLayout(form);
     auto* note=new QLabel(QStringLiteral("30 fps maximum. Limits apply per recipient. Audio timing stays independent. Quality may step down if sustained congestion is measured."),this);
     note->setWordWrap(true); layout->addWidget(note);
-    preview_=new WebcamImage(this); preview_->setObjectName(QStringLiteral("WebcamPreview")); preview_->setMinimumSize(280,158); preview_->setMaximumHeight(240); layout->addWidget(preview_);
+    preview_=new WebcamImage(WebcamImage::Source::LocalPreview,this); preview_->setObjectName(QStringLiteral("WebcamPreview")); preview_->setMinimumSize(280,158); preview_->setMaximumHeight(240); layout->addWidget(preview_);
     status_=new QLabel(this); status_->setWordWrap(true); status_->setObjectName(QStringLiteral("WebcamStatus")); layout->addWidget(status_);
     auto* refresh=new QPushButton(QStringLiteral("Refresh camera"),this); refresh->setObjectName(QStringLiteral("WebcamRefresh")); control(*refresh,"webcam.camera-refresh"); layout->addWidget(refresh);
     refreshDevices();
@@ -128,26 +176,61 @@ WebcamViews::WebcamViews(QWidget& window) : QObject(&window),window_(window) {
     connect(settings,&QPushButton::clicked,this,[this] { if (onSettings) onSettings(); });
     connect(refresh,&QPushButton::clicked,this,[this] { if (onRefresh) onRefresh(); });
     host_->hide();
+    window_.installEventFilter(this);
 }
 WebcamViews::~WebcamViews() { delete floating_; delete host_; }
 QWidget* WebcamViews::floatingWindow() const { return floating_; }
-void WebcamViews::setPerformanceVisible(bool value) {
-    if (performance_!=value) suppressed_=false;
-    performance_=value; updatePlacement();
+bool WebcamViews::eventFilter(QObject* watched,QEvent* event) {
+    // A maximized window can report its old size until the restore resize arrives.
+    // Restoring from minimized need not send a resize at all.
+    const bool restoredFromMinimized=event->type()==QEvent::WindowStateChange &&
+        static_cast<QWindowStateChangeEvent*>(event)->oldState().testFlag(Qt::WindowMinimized);
+    if (watched==&window_ && (event->type()==QEvent::Resize || restoredFromMinimized) &&
+        (any_ && !detached_)!=dockSpace_.has_value()) {
+        QMetaObject::invokeMethod(this,[this] { updateDockSpace(); },Qt::QueuedConnection);
+    }
+    return QObject::eventFilter(watched,event);
 }
-void WebcamViews::popOut() { manual_=true; suppressed_=false; updatePlacement(); }
-void WebcamViews::dock() { manual_=false; suppressed_=!performance_; updatePlacement(); }
+void WebcamViews::updateDockSpace() {
+    const bool docked=any_ && !detached_;
+    if (docked==dockSpace_.has_value() || window_.isMaximized() || window_.isFullScreen() || window_.isMinimized()) return;
+    if (!docked) {
+        // Remove only the space we added, retaining any manual resize.
+        const auto space=*dockSpace_;
+        dockSpace_.reset();
+        if (!space.isNull()) {
+            const QRect current=window_.geometry();
+            QRect restored=current.marginsRemoved(space);
+            restored.setWidth(qMax(window_.minimumWidth(),restored.width()));
+            if (restored.right()>current.right()) restored.moveRight(current.right());
+            window_.setGeometry(restored);
+        }
+        return;
+    }
+    const auto* row=host_->parentWidget()->layout();
+    const int panelWidth=qBound(host_->minimumWidth(),host_->sizeHint().width(),host_->maximumWidth());
+    const int requested=panelWidth+(row ? row->spacing() : 0);
+    const QRect frame=window_.frameGeometry();
+    const auto* screen=window_.screen();
+    const QRect available=screen ? screen->availableGeometry() : frame;
+    const int extra=qBound(0,available.width()-frame.width(),requested);
+    const int left=qBound(0,frame.right()+extra-available.right(),extra);
+    dockSpace_.emplace(left,0,extra-left,0);
+    if (extra) window_.setGeometry(window_.geometry().marginsAdded(*dockSpace_));
+}
+void WebcamViews::popOut() { detached_=true; updatePlacement(); }
+void WebcamViews::dock() { detached_=false; updatePlacement(); }
 void WebcamViews::setVideos(bool localEnabled,const QList<WebcamPeerView>& peers) {
     lastPeers_=peers; localEnabled_=localEnabled;
-    const bool had=any_; any_=localEnabled || !peers.isEmpty();
-    if (!had && any_) suppressed_=false;
+    any_=localEnabled || !peers.isEmpty();
     QList<quint64> ids;
     for (const auto& peer : peers) {
         if (!peer.id && !selfPreview_->isChecked()) continue;
         ids.push_back(peer.id);
         if (!peers_.contains(peer.id)) {
             auto* container=new QWidget(panel_); auto* tileLayout=new QVBoxLayout(container); tileLayout->setContentsMargins(0,0,0,0);
-            auto* image=new WebcamImage(container); image->setObjectName(QStringLiteral("WebcamPeerImage"));
+            const auto source=peer.id ? WebcamImage::Source::Remote : WebcamImage::Source::LocalPreview;
+            auto* image=new WebcamImage(source,container); image->setObjectName(QStringLiteral("WebcamPeerImage"));
             auto* name=new QLabel(container); name->setWordWrap(true); tileLayout->addWidget(image,1); tileLayout->addWidget(name);
             tiles_->addWidget(container,static_cast<int>(peers_.size()),0);
             peers_[peer.id]={container,image,name}; tilesDirty_=true;
@@ -163,7 +246,7 @@ void WebcamViews::setVideos(bool localEnabled,const QList<WebcamPeerView>& peers
     updatePlacement();
 }
 void WebcamViews::updatePlacement() {
-    const bool detached=any_ && !suppressed_ && (manual_ || !performance_);
+    const bool detached=any_ && detached_;
     auto* target=detached ? static_cast<QWidget*>(floating_) : host_;
     if (panel_->parentWidget()!=target) { panel_->setParent(target); target->layout()->addWidget(panel_); panel_->show(); }
     const int columns=detached && peers_.size()>1 ? 2 : 1;
@@ -178,7 +261,11 @@ void WebcamViews::updatePlacement() {
         columns_=columns; tilesDirty_=false;
     }
     pop_->setText(detached ? QStringLiteral("Dock") : QStringLiteral("Pop out"));
-    host_->setVisible(any_ && !detached && performance_);
+    const bool hideDock=!any_ || detached;
+    if (host_->isHidden()!=hideDock) {
+        host_->setHidden(hideDock);
+        updateDockSpace();
+    }
     floating_->setVisible(detached);
 }
 } // namespace jam2::gui

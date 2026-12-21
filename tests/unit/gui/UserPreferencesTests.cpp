@@ -66,6 +66,59 @@ int main(int argc, char** argv)
                 moved.recording.loopback.outputFolder == QStringLiteral("/user/support/Jam2/captures"),
             "old and translocated defaults migrate while custom recording/log destinations remain intact");
         const auto defaults = UserPreferencesStore::load();
+        require(defaults.create.keyMode == JamKeyMode::Random && !defaults.staticInvite,
+            "new and legacy preferences start with random invites");
+        const jam2::SessionInfo personal{defaults.create.inviteEndpoint(), jam2::random_u64(),
+            jam2::random_key(), jam2::ConnectionStrategy::Jam2Server};
+        auto host = defaults;
+        require(UserPreferencesStore::saveStaticInvite(host, personal),
+            "first static invite saves without saving defaults");
+        const auto saved = UserPreferencesStore::load();
+        require(saved.create.keyMode == JamKeyMode::Random && saved.staticInvite &&
+                jam2::make_jam_url(*saved.staticInvite) == jam2::make_jam_url(personal),
+            "static URL including key persists independently of the default mode");
+        auto invalid = personal;
+        invalid.session_id = 0;
+        require(!UserPreferencesStore::saveStaticInvite(host, invalid) && host.staticInvite &&
+                host.staticInvite->session_id == personal.session_id,
+            "invalid replacements preserve the current personal invite");
+        host.create.keyMode = JamKeyMode::Static;
+        host.setPeerName(QStringLiteral("Alice"));
+        UserPreferencesStore::save(host);
+        host = UserPreferencesStore::load();
+        require(host.create.keyMode == JamKeyMode::Static && host.staticInvite &&
+                host.create.name == QStringLiteral("Alice") && host.join.name == host.create.name,
+            "static mode and the shared peer name survive saving defaults");
+        host.create.keyMode = JamKeyMode::Random;
+        UserPreferencesStore::save(host);
+        host = UserPreferencesStore::load();
+        require(host.create.keyMode == JamKeyMode::Random && host.staticInvite &&
+                jam2::make_jam_url(*host.staticInvite) == jam2::make_jam_url(personal),
+            "saving Random as the default preserves the personal invite");
+        auto draft = host.create;
+        draft.keyMode = JamKeyMode::Static;
+        require(UserPreferencesStore::rotateStaticInvite(host, draft), "New Session saves a new personal invite");
+        host = UserPreferencesStore::load();
+        require(host.staticInvite && host.staticInvite->session_id != personal.session_id &&
+                host.staticInvite->key != personal.key && host.create.keyMode == JamKeyMode::Random &&
+                host.staticInvite->endpoint.host == draft.rendezvousServer.host,
+            "rotation replaces the ID and key on disk without saving the draft mode");
+        draft.strategy = jam2::ConnectionStrategy::Stun;
+        const auto discovered = draft.inviteEndpoint(QStringLiteral("192.0.2.1:53020"));
+        const jam2::SessionInfo stunInvite{discovered, host.staticInvite->session_id, host.staticInvite->key, draft.strategy};
+        require(UserPreferencesStore::saveStaticInvite(host, stunInvite) &&
+                UserPreferencesStore::rotateStaticInvite(host, draft) && host.staticInvite &&
+                host.staticInvite->endpoint.host == "192.0.2.1" && host.staticInvite->endpoint.port == 53020,
+            "rotating STUN credentials retains the discovered endpoint until the next start");
+        {
+            QSettings malformed(UserPreferencesStore::filePath(), QSettings::IniFormat);
+            malformed.setValue("create/key_mode", QStringLiteral("unknown"));
+            malformed.setValue("create/static_invite_url", QStringLiteral("jam2://v1?endpoint=broken"));
+            malformed.sync();
+        }
+        host = UserPreferencesStore::load();
+        require(host.create.keyMode == JamKeyMode::Random && !host.staticInvite,
+            "invalid key modes and malformed saved invites are ignored");
         require(defaults.recording.input.recordUntilStopped && defaults.recording.input.countIn &&
                 defaults.recording.input.countInBars == 1 && defaults.recording.input.countInMetronome &&
                 defaults.recording.input.keepMetronome && defaults.views.trackGridLock,

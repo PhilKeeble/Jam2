@@ -276,6 +276,7 @@ private:
     void updateJamRecordingControls();
     void showJamRecordingFinished(const QString& folder);
     void showJamRecordingImportDialog(const QString& folder);
+    jam2::SessionInfo meshInvite() const;
     QString meshInviteUrl() const;
     void showPendingMeshInviteUrl();
     void updateTrackControls();
@@ -552,7 +553,7 @@ private:
     bool recordingTargetSampleRate(int& sampleRate, QString& error) const;
     QString sessionHex() const;
     QString keyHex() const;
-    void generateSession();
+    void generateSession(JamKeyMode mode = JamKeyMode::Random);
     void showAudioInputSources();
     void showMidiInputSources();
     void showInputPlugins();

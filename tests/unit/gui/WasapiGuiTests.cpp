@@ -332,6 +332,8 @@ void settings_and_persistence() {
     initial.localAudio.secondaryInput.device_id = "asio-id";
     initial.preferences.localAudio = initial.localAudio;
     initial.preferences.networkAudio = initial.localAudio;
+    initial.preferences.staticInvite = jam2::SessionInfo{initial.preferences.create.inviteEndpoint(),
+        jam2::random_u64(), jam2::random_key(), jam2::ConnectionStrategy::Jam2Server};
     auto savedInput = initial;
     int applied = 0, tested = 0;
     SettingsDialogCallbacks callbacks;
@@ -356,6 +358,12 @@ void settings_and_persistence() {
         try {
             auto* input = control<QComboBox>(dialog, QStringLiteral("application.settings-dialog.audio.local.input-device"));
             auto* output = control<QComboBox>(dialog, QStringLiteral("application.settings-dialog.audio.local.device"));
+            auto* keyMode = control<QComboBox>(dialog, QStringLiteral("application.settings-dialog.create-connection.key-mode"));
+            auto* url = control<QLineEdit>(dialog, QStringLiteral("application.settings-dialog.create-connection.static-invite"));
+            require(keyMode->currentText() == QStringLiteral("Random") && url->isReadOnly() &&
+                    url->text().toStdString() == jam2::make_jam_url(*initial.preferences.staticInvite),
+                "Settings shows the reusable invite even with Random as the default");
+            keyMode->setCurrentIndex(keyMode->findData(static_cast<int>(JamKeyMode::Static)));
             require(input->currentData() == QStringLiteral("usb-microphone-id"), "Settings must restore saved capture endpoint");
             require(control<QComboBox>(dialog, QStringLiteral("application.settings-dialog.audio.local.buffer-size"))->isHidden() &&
                 control<QComboBox>(dialog, QStringLiteral("application.settings-dialog.create.tuning.buffer-size"))->isHidden() &&
@@ -379,6 +387,9 @@ void settings_and_persistence() {
         "Settings must preserve independent local and network WASAPI preferences");
     require(UserPreferencesStore::saveChecked(result->preferences), "WASAPI preferences must save");
     const auto loaded = UserPreferencesStore::load();
+    require(loaded.create.keyMode == JamKeyMode::Static && loaded.staticInvite &&
+            jam2::make_jam_url(*loaded.staticInvite) == jam2::make_jam_url(*initial.preferences.staticInvite),
+        "Settings saves the selected key mode without replacing the personal invite");
     require(loaded.localAudio.backend == QStringLiteral("WASAPI") && loaded.localAudio.wasapiInputId.isEmpty() &&
         loaded.localAudio.stableId == QStringLiteral("surround-id") &&
         loaded.networkAudio.wasapiInputId == QStringLiteral("usb-microphone-id"), "WASAPI endpoint IDs must survive persistence");
@@ -429,23 +440,66 @@ void settings_and_persistence() {
         "GUI device diagnostics must present escaped endpoint names and measured queue/correction data");
 }
 
-class SettingsWindowObserver final : public QObject {
+class DialogWindowObserver final : public QObject {
 public:
-    SettingsWindowObserver() { qApp->installEventFilter(this); }
-    ~SettingsWindowObserver() override { qApp->removeEventFilter(this); }
+    DialogWindowObserver() { qApp->installEventFilter(this); }
+    ~DialogWindowObserver() override { qApp->removeEventFilter(this); }
     QStringList shownWindows;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if (event->type() == QEvent::Show) {
             if (auto* widget = qobject_cast<QWidget*>(watched); widget && widget->isWindow()) {
+                const auto* label = qobject_cast<QLabel*>(widget);
                 shownWindows.push_back(QString::fromLatin1(widget->metaObject()->className()) +
-                    QLatin1Char(':') + widget->windowTitle());
+                    QLatin1Char(':') + (label ? label->text() : widget->windowTitle()));
             }
         }
         return QObject::eventFilter(watched, event);
     }
 };
+
+void jam_dialogs_open_one_window() {
+    QWidget owner;
+    owner.show();
+    for (const bool wasapi : {false, true}) {
+        AudioDevicePreference audio = wasapi ? wasapiPreference() : AudioDevicePreference{};
+        if (!wasapi) {
+            audio.backend = QStringLiteral("ASIO");
+            audio.stableId = QStringLiteral("asio-id");
+        }
+        const SessionAudioDeviceList list{audioDeviceChoices(devices()), wasapi ? QStringLiteral("1") : QStringLiteral("0")};
+        StartJamDialogState start; start.audio = audio;
+        JoinJamDialogState join; join.audio = audio;
+        DialogWindowObserver observer;
+        const auto cancel = [&](auto& dialog, const QString& id) {
+            auto* button = control<QPushButton>(&dialog, id);
+            bool active = false;
+            QTimer::singleShot(0, &dialog, [&] {
+                active = QApplication::activeModalWidget() == &dialog && button->isVisible();
+                button->click();
+            });
+            require(dialog.exec() == QDialog::Rejected && active && dialog.state().audio.backend == audio.backend,
+                "jam dialog must preserve the selected driver and close through its real Cancel button");
+        };
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            observer.shownWindows.clear();
+            {
+                StartJamDialog dialog(start, list, {}, &owner);
+                cancel(dialog, QStringLiteral("session.start-dialog.cancel"));
+            }
+            {
+                JoinJamDialog dialog(join, list, {}, &owner);
+                cancel(dialog, QStringLiteral("session.join-dialog.cancel"));
+            }
+            const QStringList expected{QStringLiteral("QDialog:Start Jam"), QStringLiteral("QDialog:Join Jam")};
+            if (observer.shownWindows != expected)
+                std::cerr << "Jam dialogs showed: " << observer.shownWindows.join(QStringLiteral(", ")).toStdString() << '\n';
+            require(observer.shownWindows == expected && owner.findChildren<QDialog*>().isEmpty(),
+                "opening or reopening Start Jam and Join Jam must show only the requested dialogs");
+        }
+    }
+}
 
 void settings_opens_one_window() {
     // Observe synchronous Show events as well as the final modal state: a
@@ -466,7 +520,7 @@ void settings_opens_one_window() {
             initial.preferences.splitNetworkAudioByRole = split;
             QWidget owner;
             bool cancelled = false;
-            SettingsWindowObserver observer;
+            DialogWindowObserver observer;
             QTimer::singleShot(0, [&] {
                 auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 if (!dialog) return;
@@ -556,7 +610,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--settings-window"))) {
         installCompactDialogPolicy(application);
-        try { settings_opens_one_window(); }
+        try { settings_opens_one_window(); jam_dialogs_open_one_window(); }
         catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
         std::cout << "Settings window lifecycle passed\n";
         return 0;

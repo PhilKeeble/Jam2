@@ -130,6 +130,17 @@ void styleEditors(std::initializer_list<QWidget*> editors)
     for (QWidget* editor : editors) applyMutedEditorStyle(editor);
 }
 
+void bindPeerNameValidation(QLineEdit* name, QPushButton* accept, QPushButton* saveDefaults)
+{
+    const auto validate = [name, accept, saveDefaults] {
+        const bool valid = jam2::application::PeerName::fromInput(name->text()).has_value();
+        accept->setEnabled(valid);
+        saveDefaults->setEnabled(valid || name->text().isEmpty());
+    };
+    QObject::connect(name, &QLineEdit::textChanged, accept, validate);
+    validate();
+}
+
 void applyJoinTuning(
     const jam2::JoinProfile& profile,
     QComboBox* bufferSize,
@@ -327,6 +338,16 @@ LocalEngineDialogState LocalEngineDialog::state() const
     };
 }
 
+QComboBox* createJamKeyModeSelector(JamKeyMode mode, QWidget* parent)
+{
+    auto* selector = new QComboBox(parent);
+    selector->addItem(QStringLiteral("Random"), static_cast<int>(JamKeyMode::Random));
+    selector->addItem(QStringLiteral("Static"), static_cast<int>(JamKeyMode::Static));
+    selector->setCurrentIndex(selector->findData(static_cast<int>(mode)));
+    selector->setToolTip(QStringLiteral("Random creates a fresh invite every time. Static reuses your personal invite."));
+    return selector;
+}
+
 StartJamDialog::StartJamDialog(
     StartJamDialogState initial,
     SessionAudioDeviceList devices,
@@ -358,12 +379,17 @@ StartJamDialog::StartJamDialog(
     strategy_->addItem(QStringLiteral("STUN"), static_cast<int>(jam2::ConnectionStrategy::Stun));
     strategy_->addItem(QStringLiteral("Direct"), static_cast<int>(jam2::ConnectionStrategy::Direct));
     strategy_->setCurrentIndex(strategy_->findData(static_cast<int>(initial.create.strategy)));
+    keyMode_ = createJamKeyModeSelector(initial.create.keyMode, content);
     maximumPeers_ = spin(content, 0, 1000000, initial.create.maxPeers);
 
     auto* connectionForm = new QFormLayout();
     connectionForm_ = connectionForm;
     connectionForm->addRow(QStringLiteral("Your name"), name_);
     connectionForm->addRow(QStringLiteral("Connection strategy"), strategy_);
+    connectionForm->addRow(QStringLiteral("Key"), keyMode_);
+    auto* staticHint = new QLabel(content);
+    staticHint->setWordWrap(true);
+    connectionForm->addRow(staticHint);
     connectionForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     connectionForm->addRow(QStringLiteral("Bind"), bindHost_);
     connectionForm->addRow(QStringLiteral("Port"), port_);
@@ -404,7 +430,9 @@ StartJamDialog::StartJamDialog(
         content, 1, 1048576, initial.create.tuning.playbackRingFrames);
     auto* testDevice = new QPushButton(QStringLiteral("Test Device"), content);
 
-    auto* audioForm = new QFormLayout();
+    // AudioDeviceControls shows rows during construction. Their labels need a parent first.
+    auto* audioBox = new QGroupBox(QStringLiteral("Local Audio"), content);
+    auto* audioForm = new QFormLayout(audioBox);
     audioForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     audioForm->addRow(QStringLiteral("Profile"), profile_);
     audioForm->addRow(QStringLiteral("Audio device"), device_);
@@ -421,8 +449,6 @@ StartJamDialog::StartJamDialog(
     audioForm->addRow(QStringLiteral("Playback max frames"), playbackMaximum_);
     audioForm->addRow(QStringLiteral("Capture ring frames"), captureRing_);
     audioForm->addRow(QStringLiteral("Playback ring frames"), playbackRing_);
-    auto* audioBox = new QGroupBox(QStringLiteral("Local Audio"), content);
-    audioBox->setLayout(audioForm);
     contentLayout->addWidget(audioBox);
     auto* webcamBox=new QGroupBox(QStringLiteral("Webcam"),content);
     auto* webcamLayout=new QVBoxLayout(webcamBox);
@@ -526,6 +552,7 @@ StartJamDialog::StartJamDialog(
     registerDialogField(*stunTimeout_, "stun-timeout", "session.connection-settings");
     registerDialogField(*stunRetries_, "stun-retries", "session.connection-settings");
     registerDialogField(*strategy_, "connection-strategy", "session.connection-settings");
+    registerDialogField(*keyMode_, "key-mode", "session.create-credentials");
     registerDialogField(*maximumPeers_, "maximum-peers", "session.connection-settings");
     registerDialogField(*profile_, "create-profile", "session.audio-settings");
     registerDialogField(
@@ -606,8 +633,21 @@ StartJamDialog::StartJamDialog(
                 device_->currentData().toString()));
         }
     });
-    connect(regenerate, &QPushButton::clicked, this, [this] {
-        if (callbacks_.generateSession) callbacks_.generateSession();
+    const auto updateKeyMode = [this, staticHint] {
+        staticHint->setText(QStringLiteral("Static reuses your saved invite. New Session replaces it immediately."));
+        connectionForm_->setRowVisible(staticHint, keyMode() == JamKeyMode::Static);
+    };
+    connect(keyMode_, &QComboBox::currentIndexChanged, this, updateKeyMode);
+    updateKeyMode();
+    connect(regenerate, &QPushButton::clicked, this, [this, staticHint] {
+        if (keyMode() == JamKeyMode::Static) {
+            const bool saved = callbacks_.rotateStaticInvite && callbacks_.rotateStaticInvite(state().create);
+            staticHint->setText(saved
+                ? QStringLiteral("New static invite saved. Share the new link when you start the jam.")
+                : QStringLiteral("Could not save a new invite. Your previous invite is unchanged."));
+        } else if (callbacks_.generateSession) {
+            callbacks_.generateSession(JamKeyMode::Random);
+        }
     });
     connect(testDevice, &QPushButton::clicked, this, [this, testDevice] {
         if (callbacks_.testDevice) callbacks_.testDevice(audioControls_->testRequest(), testDevice, this);
@@ -616,9 +656,7 @@ StartJamDialog::StartJamDialog(
         if (callbacks_.saveDefaults) callbacks_.saveDefaults(state());
     });
     connect(buttons, &QDialogButtonBox::accepted, this, [this] {
-        // Acceptance creates a new jam, including after leaving a joined jam.
-        // Merely opening, saving defaults or cancelling keeps the current identity.
-        if (callbacks_.generateSession) callbacks_.generateSession();
+        if (callbacks_.generateSession) callbacks_.generateSession(keyMode());
         accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -627,11 +665,14 @@ StartJamDialog::StartJamDialog(
     outer->addWidget(scroll, 1);
     outer->addWidget(buttons);
     start->setDefault(true);
-    const auto validateName = [this,start] { start->setEnabled(jam2::application::PeerName::fromInput(name_->text()).has_value()); };
-    connect(name_, &QLineEdit::textChanged, this, validateName);
-    validateName();
+    bindPeerNameValidation(name_, start, saveDefaults);
     updateConnectionStrategy();
     audioControls_->setDialogResizeCallback([this, scroll] { fitAudioDialogToContent(*this, *scroll, 760); });
+}
+
+JamKeyMode StartJamDialog::keyMode() const
+{
+    return static_cast<JamKeyMode>(keyMode_->currentData().toInt());
 }
 
 StartJamDialogState StartJamDialog::state() const
@@ -648,6 +689,7 @@ StartJamDialogState StartJamDialog::state() const
     result.create.stunTimeoutMs = stunTimeout_->value();
     result.create.stunRetries = stunRetries_->value();
     result.create.strategy = static_cast<jam2::ConnectionStrategy>(strategy_->currentData().toInt());
+    result.create.keyMode = keyMode();
     result.create.noStun = result.create.strategy != jam2::ConnectionStrategy::Stun;
     result.create.maxPeers = maximumPeers_->value();
     result.create.sampleRate = sampleRate_->currentData().toInt();
@@ -784,7 +826,8 @@ JoinJamDialog::JoinJamDialog(
         content, 1, 1048576, initial.join.tuning.captureRingFrames);
     playbackRing_ = spin(
         content, 1, 1048576, initial.join.tuning.playbackRingFrames);
-    auto* audioForm = new QFormLayout();
+    auto* audioBox = new QGroupBox(QStringLiteral("Local Audio"), content);
+    auto* audioForm = new QFormLayout(audioBox);
     audioForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     audioForm->addRow(QStringLiteral("Join profile"), profile_);
     audioForm->addRow(QStringLiteral("Audio device"), device_);
@@ -801,8 +844,6 @@ JoinJamDialog::JoinJamDialog(
     audioForm->addRow(QStringLiteral("Playback max frames"), playbackMaximum_);
     audioForm->addRow(QStringLiteral("Capture ring frames"), captureRing_);
     audioForm->addRow(QStringLiteral("Playback ring frames"), playbackRing_);
-    auto* audioBox = new QGroupBox(QStringLiteral("Local Audio"), content);
-    audioBox->setLayout(audioForm);
     contentLayout->addWidget(audioBox);
     auto* webcamBox=new QGroupBox(QStringLiteral("Webcam"),content);
     auto* webcamLayout=new QVBoxLayout(webcamBox);
@@ -969,9 +1010,7 @@ JoinJamDialog::JoinJamDialog(
     outer->addWidget(scroll, 1);
     outer->addWidget(buttons);
     join->setDefault(true);
-    const auto validateName = [this,join] { join->setEnabled(jam2::application::PeerName::fromInput(name_->text()).has_value()); };
-    connect(name_, &QLineEdit::textChanged, this, validateName);
-    validateName();
+    bindPeerNameValidation(name_, join, saveDefaults);
     audioControls_->setDialogResizeCallback([this, scroll] { fitAudioDialogToContent(*this, *scroll, 680); });
 }
 

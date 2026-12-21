@@ -32,14 +32,23 @@ bool FourPeerCoordinator::launch(
                 .arg(index + 1);
             return false;
         }
-        QStringList isolatedArguments = arguments[index];
-        isolatedArguments << QStringLiteral("--storage-root")
-            << storageRoots_[index]->path();
-        peers_[index] = AutomationProcess::launch(executable, isolatedArguments, error);
-        if (!peers_[index]) {
-            error = QStringLiteral("peer %1: ").arg(index + 1) + error;
-            return false;
-        }
+        if (!launchPeer(index, executable, arguments[index], error)) return false;
+    }
+    return true;
+}
+
+bool FourPeerCoordinator::launchPeer(
+    std::size_t index, const QString& executable, QStringList arguments, QString& error)
+{
+    if (index >= kPeerCount || !storageRoots_[index] || (peers_[index] && peers_[index]->isRunning())) {
+        error = QStringLiteral("peer cannot be launched in this storage root");
+        return false;
+    }
+    arguments << QStringLiteral("--storage-root") << storageRoot(index);
+    peers_[index] = AutomationProcess::launch(executable, arguments, error);
+    if (!peers_[index]) {
+        error = QStringLiteral("peer %1: ").arg(index + 1) + error;
+        return false;
     }
     return true;
 }

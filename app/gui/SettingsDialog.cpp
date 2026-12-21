@@ -1,4 +1,5 @@
 #include "SettingsDialog.hpp"
+#include "SessionStartupDialogs.hpp"
 
 #include "AudioDeviceUiSupport.hpp"
 #include "PeerName.hpp"
@@ -294,6 +295,17 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     connectionForm->addRow(QStringLiteral("Bind host"), createBind);
     connectionForm->addRow(QStringLiteral("Port"), createPort);
     connectionForm->addRow(QStringLiteral("Connection strategy"), createStrategy);
+    auto* createKeyMode = jam2::gui::createJamKeyModeSelector(preferences_.create.keyMode, connectionContent);
+    connectionForm->addRow(QStringLiteral("Key"), createKeyMode);
+    QLineEdit* staticInvite = nullptr;
+    if (preferences_.staticInvite) {
+        staticInvite = new QLineEdit(QString::fromStdString(
+            jam2::make_jam_url(*preferences_.staticInvite)), connectionContent);
+        staticInvite->setReadOnly(true);
+        staticInvite->setCursorPosition(0);
+        staticInvite->setToolTip(QStringLiteral("This link includes the key. Anyone with it can join your static jams."));
+        connectionForm->addRow(QStringLiteral("Static invite URL"), staticInvite);
+    }
     connectionForm->addRow(QStringLiteral("Your Public IPv4 Address"), createPublicHost);
     connectionForm->addRow(QStringLiteral("STUN server"), createStun);
     connectionForm->addRow(QStringLiteral("STUN timeout ms"), createStunTimeout);
@@ -1337,6 +1349,7 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
         "application.settings-create-connection", {
             {createBind, "bind-host"}, {createPort, "port"},
             {createStrategy, "connection-strategy"},
+            {createKeyMode, "key-mode"}, {staticInvite, "static-invite"},
             {createPublicHost, "public-host"}, {createStun, "stun-server"},
             {createStunTimeout, "stun-timeout"},
             {createStunRetries, "stun-retries"},
@@ -1525,8 +1538,7 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     UserPreferences updated = preferences_;
     const auto savedPeerName = jam2::application::PeerName::fromInput(peerName->text());
     if (!peerName->text().isEmpty() && !savedPeerName) return std::nullopt;
-    updated.create.name = savedPeerName ? savedPeerName->text() : QString{};
-    updated.join.name = updated.create.name;
+    updated.setPeerName(savedPeerName ? savedPeerName->text() : QString{});
     updated.localAudio = localControls->preference(updated.localAudio);
     updated.localAudio.sampleRate = localSampleRate->currentData().toInt();
     updated.localAudio.bufferSize = localBufferSize->currentData().toInt();
@@ -1545,6 +1557,7 @@ std::optional<SettingsDialogResult> SettingsDialog::run(
     }
     updated.create.bindHost = createBind->text().trimmed(); updated.create.port = createPort->value();
     updated.create.strategy = static_cast<jam2::ConnectionStrategy>(createStrategy->currentData().toInt());
+    updated.create.keyMode = static_cast<JamKeyMode>(createKeyMode->currentData().toInt());
     updated.create.noStun = updated.create.strategy != jam2::ConnectionStrategy::Stun; updated.create.publicHost = createPublicHost->text().trimmed();
     updated.create.stunServer = createStun->text().trimmed(); updated.create.stunTimeoutMs = createStunTimeout->value();
     updated.create.stunRetries = createStunRetries->value(); updated.create.maxPeers = createMaxPeers->value();

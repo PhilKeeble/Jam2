@@ -36,7 +36,6 @@ Look into improving the models for accuracy around beats / sections / signature 
 
 # TEST
 
-save defaults on join jam doesnt save name to general
 
 # DAW mode
 

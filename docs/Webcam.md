@@ -10,17 +10,22 @@ Receiving another person's video does not require enabling your own webcam.
 
 ## Display
 
-Performance Jam shows a compact camera panel alongside the performance stage.
-**Show my preview** starts checked and stays at the top of the camera panel whether the local picture is shown or hidden. Detached group views use a two-column grid in a normal window that can be freely moved, resized and maximised. Tiles fill the available grid space while pictures retain their aspect ratio.
-**Pop out** moves it into a resizable window that can be positioned on another
-monitor. Moving or resizing the window does not change stream quality or open a
-second stream.
+Your own preview is always mirrored in setup, webcam settings and the camera panel, including the pop-out window. This only affects your view. Other musicians see your video in its original orientation.
 
-Leaving Performance for Track or another detail view automatically opens the
-video window if a camera is enabled. Returning to Performance docks an automatic
-pop-out. A manually detached window stays detached across navigation. Closing the
-window docks it on Performance, or hides it until the next view change when a
-detail page is open. If every camera is off, neither view is shown. Start Jam and Join Jam remain disabled while a jam is active, including when its creator is waiting for the first peer; Leave Jam restores them.
+The camera panel stays on the right as you switch between Performance, Track,
+Chords, Beats, Lyrics and Metronome. The main window widens to make room when
+screen space allows. Maximised windows keep their size. **Show my preview**
+starts checked and stays available even when you hide your picture.
+
+**Pop out** moves the panel into a separate window that stays open across
+views. You can move it to another monitor, resize it or maximise it. Group
+views use two columns and keep each picture's aspect ratio. Click **Dock** or
+close the camera window to return the panel to the current view. Popping out
+or switching off the last camera removes the extra width. Moving the panel
+does not change stream quality or open a second stream.
+
+Start Jam and Join Jam remain disabled while a jam is active, including when
+its creator is waiting for the first peer. Leave Jam restores them.
 
 ## Quality and audio priority
 

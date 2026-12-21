@@ -1922,33 +1922,15 @@ void MainWindow::showJamRecordingImportDialog(const QString& folder)
     }
 }
 
+jam2::SessionInfo MainWindow::meshInvite() const
+{
+    const CreatePreference& configuration = sessionRuntimeDraft_.configuration;
+    return {configuration.inviteEndpoint(activePublicEndpoint_), sessionId_, sessionKey_, configuration.strategy};
+}
+
 QString MainWindow::meshInviteUrl() const
 {
-    if (sessionRuntimeDraft_.configuration.strategy == jam2::ConnectionStrategy::Jam2Server) {
-        jam2::SessionInfo info{sessionRuntimeDraft_.configuration.rendezvousServer, sessionId_, sessionKey_, jam2::ConnectionStrategy::Jam2Server};
-        return QString::fromStdString(jam2::make_jam_url(info));
-    }
-    if (!activePublicEndpoint_.isEmpty()) {
-        jam2::SessionInfo info;
-        info.endpoint = jam2::parse_endpoint(activePublicEndpoint_.toStdString());
-        info.strategy = sessionRuntimeDraft_.configuration.strategy;
-        info.session_id = sessionId_;
-        info.key = sessionKey_;
-        return QString::fromStdString(jam2::make_jam_url(info));
-    }
-    const CreatePreference& configuration = sessionRuntimeDraft_.configuration;
-    const QString host = !configuration.publicHost.trimmed().isEmpty()
-        ? configuration.publicHost.trimmed()
-        : (!configuration.bindHost.trimmed().isEmpty()
-            ? configuration.bindHost.trimmed()
-            : QStringLiteral("127.0.0.1"));
-    jam2::SessionInfo info;
-    info.strategy = sessionRuntimeDraft_.configuration.strategy;
-    info.endpoint = {
-        host.toStdString(), static_cast<std::uint16_t>(configuration.port)};
-    info.session_id = sessionId_;
-    info.key = sessionKey_;
-    return QString::fromStdString(jam2::make_jam_url(info));
+    return QString::fromStdString(jam2::make_jam_url(meshInvite()));
 }
 
 void MainWindow::showPendingMeshInviteUrl()
@@ -1959,7 +1941,14 @@ void MainWindow::showPendingMeshInviteUrl()
     if (sessionRuntimeDraft_.configuration.strategy != jam2::ConnectionStrategy::Jam2Server &&
         !sessionController_.multiplexSnapshot().registered) return;
     pendingMeshInvitePopup_ = false;
-    const QString inviteUrl = meshInviteUrl();
+    const auto invite = meshInvite();
+    const QString inviteUrl = QString::fromStdString(jam2::make_jam_url(invite));
+    if (sessionRuntimeDraft_.configuration.keyMode == JamKeyMode::Static &&
+        !UserPreferencesStore::saveStaticInvite(preferences_, invite)) {
+        const QString message = QStringLiteral("Jam2 could not save this static invite. It may change next time.");
+        appendLog(message);
+        if (!automationSuppressDialogs_) QMessageBox::warning(this, QStringLiteral("Static invite"), message);
+    }
     appendLog(QStringLiteral("jam ready; invite URL copied to clipboard"));
     if (automationSuppressDialogs_) {
         return;
@@ -2457,6 +2446,8 @@ bool MainWindow::startAutomationJam(
     configuration.publicHost = QStringLiteral("127.0.0.1");
     configuration.port = localPort;
     configuration.noStun = true;
+    configuration.keyMode = JamKeyMode::Random;
+    if (createSession) generateSession();
     configuration.strategy = strategy;
     configuration.rendezvousServer = std::move(rendezvousServer);
     configuration.maxPeers = 4;
@@ -4170,7 +4161,10 @@ void MainWindow::showStartJamDialog()
         applyStartJamDialogState(state);
         saveCreateDefaults();
     };
-    callbacks.generateSession = [this] { generateSession(); };
+    callbacks.generateSession = [this](JamKeyMode mode) { generateSession(mode); };
+    callbacks.rotateStaticInvite = [this](const CreatePreference& draft) {
+        return UserPreferencesStore::rotateStaticInvite(preferences_, draft);
+    };
 
     activePublicEndpoint_.clear();
     jam2::gui::StartJamDialog dialog(
@@ -4785,7 +4779,6 @@ void MainWindow::openWorkspace(const QString& page)
             detailIdentityPanel_->setVisible(false);
         }
         performanceStageStack_->setCurrentIndex(0);
-        if (webcam_) webcam_->views().setPerformanceVisible(true);
         return;
     }
     const auto found = workspacePages_.constFind(page);
@@ -4827,7 +4820,6 @@ void MainWindow::openWorkspace(const QString& page)
         }
         workspaceStack_->setCurrentIndex(found.value());
         performanceStageStack_->setCurrentIndex(1);
-        if (webcam_) webcam_->views().setPerformanceVisible(false);
         const QList<QPushButton*> buttons =
             findChildren<QPushButton*>(QStringLiteral("DetailTab"));
         for (QPushButton* button : buttons) {
@@ -5643,6 +5635,7 @@ void MainWindow::initializeStartupWorkflow()
 void MainWindow::saveCreateDefaults()
 {
     preferences_.create = sessionRuntimeDraft_.configuration;
+    preferences_.setPeerName(sessionRuntimeDraft_.configuration.name);
     AudioDevicePreference& audio = preferences_.createAudio();
     audio = sessionRuntimeDraft_.audio;
     jam2::gui::storeSelectedDevicePreference(
@@ -5661,6 +5654,7 @@ void MainWindow::saveJoinDefaults()
 {
     const CreatePreference& configuration = sessionRuntimeDraft_.configuration;
     JoinPreference& preference = preferences_.join;
+    preferences_.setPeerName(configuration.name);
     preference.webcam=configuration.webcam;
     preference.bindHost = configuration.bindHost;
     preference.port = configuration.port;
@@ -17648,8 +17642,13 @@ QString MainWindow::keyHex() const
     return keyToHex(sessionKey_);
 }
 
-void MainWindow::generateSession()
+void MainWindow::generateSession(JamKeyMode mode)
 {
+    if (mode == JamKeyMode::Static && preferences_.staticInvite) {
+        sessionId_ = preferences_.staticInvite->session_id;
+        sessionKey_ = preferences_.staticInvite->key;
+        return;
+    }
     sessionId_ = jam2::random_u64();
     sessionKey_ = jam2::random_key();
 }

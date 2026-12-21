@@ -22,6 +22,8 @@ class QWidget;
 namespace jam2::gui {
 class WebcamSettingsWidget;
 
+QComboBox* createJamKeyModeSelector(JamKeyMode mode, QWidget* parent);
+
 using SessionAudioDeviceChoice = AudioDeviceChoice;
 
 struct SessionAudioDeviceList {
@@ -76,7 +78,8 @@ struct StartJamDialogCallbacks {
     SessionDeviceRefresh refreshDevices;
     SessionDeviceTest testDevice;
     std::function<void(const StartJamDialogState&)> saveDefaults;
-    std::function<void()> generateSession;
+    std::function<void(JamKeyMode)> generateSession;
+    std::function<bool(const CreatePreference&)> rotateStaticInvite;
 };
 
 struct JoinJamDialogCallbacks {
@@ -130,6 +133,7 @@ private:
     void applyCreateProfile(const QString& name);
     void setDeviceList(SessionAudioDeviceList devices);
     void updateConnectionStrategy();
+    JamKeyMode keyMode() const;
 
     WebcamSettingsWidget* webcam_ = nullptr;
     StartJamDialogCallbacks callbacks_;
@@ -143,6 +147,7 @@ private:
     QSpinBox* stunTimeout_ = nullptr;
     QSpinBox* stunRetries_ = nullptr;
     QComboBox* strategy_ = nullptr;
+    QComboBox* keyMode_ = nullptr;
     QFormLayout* connectionForm_ = nullptr;
     QSpinBox* maximumPeers_ = nullptr;
     QComboBox* profile_ = nullptr;

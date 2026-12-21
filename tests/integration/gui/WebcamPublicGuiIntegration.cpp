@@ -88,6 +88,7 @@ int main(int argc,char** argv) {
         }
         { QSettings saved(preferences,QSettings::IniFormat);
           require(saved.value("create/webcam_device").toByteArray()==missingCamera && saved.value("join/webcam_device").toByteArray()==missingCamera,"role-specific webcam device defaults did not persist"); }
+        const auto original=request(*process,{{"type","window.resize"},{"width",1280},{"height",800}});
         LoopbackPortReservations ports; require(ports.reserve(1,error),qPrintable(error)); const int port=ports.port(0); ports.release();
         request(*process,{{"type","jam.create"},{"port",port},{"name","Alice"},{"strategy","direct"},{"test_input","tone-440"}});
         require(!state(snapshot(*process,"session.start")).value("enabled").toBool() && !state(snapshot(*process,"session.join")).value("enabled").toBool(),"creator waiting for its first peer still enables Start/Join");
@@ -150,7 +151,46 @@ int main(int argc,char** argv) {
                 "live quality change did not apply its video fallback thresholds");
         }
         invoke(*process,"webcam.settings.close");
+        const auto docked=snapshot(*process,"webcam.pop-out");
+        const auto dockWidth=docked.value("window").toObject().value("width").toInt();
+        const auto checkDock=[&] {
+            const auto current=snapshot(*process,"webcam.pop-out");
+            const auto button=state(current);
+            require(button.value("unobscured").toBool() && button.value("text")=="Pop out",
+                "workspace navigation hid or detached the camera panel");
+            require(button.value("bounds")==state(docked).value("bounds") &&
+                current.value("window").toObject().value("width").toInt()==dockWidth,
+                "workspace navigation moved the dock or resized the main window");
+        };
+        checkDock();
+        invoke(*process,"performance.home.open.looper");
+        checkDock();
+        request(*process,{{"type","window.resize"},{"width",1280},{"height",720}});
+        require(state(snapshot(*process,"workspace.close")).value("unobscured").toBool() &&
+            state(snapshot(*process,"webcam.pop-out")).value("unobscured").toBool(),
+            "camera dock or Track controls were clipped at minimum window size");
+        request(*process,{{"type","window.resize"},{"width",dockWidth},{"height",800}});
+        for (const auto* page : {"chords","beats","lyrics","metronome"}) {
+            invoke(*process,QStringLiteral("workspace.open.")+page);
+            checkDock();
+        }
+        invoke(*process,"application.data");
+        checkDock();
+        invoke(*process,"application.data.close");
+        invoke(*process,"webcam.pop-out");
+        invoke(*process,"workspace.close");
+        const auto detached=snapshot(*process,"webcam.pop-out");
+        require(state(detached).value("text")=="Dock" && state(detached).value("visible").toBool() &&
+            detached.value("window").toObject().value("width")==original.value("width"),
+            "returning to Performance lost the pop-out or retained the extra width");
+        invoke(*process,"performance.home.open.looper");
+        invoke(*process,"webcam.pop-out");
+        checkDock();
+        invoke(*process,"workspace.close");
+        checkDock();
         invoke(*process,"performance.home.webcam");
+        require(snapshot(*process,"webcam.pop-out").value("window").toObject().value("width")==original.value("width"),
+            "turning off the last webcam retained the extra width");
         require(state(snapshot(*process,"performance.home.webcam")).value("text")=="Enable Webcam","disabling webcam did not update its painted label");
         invoke(*process,"performance.home.open.looper");
         require(!state(snapshot(*process,"webcam.pop-out")).value("visible").toBool(),"Track navigation opened a video overlay with every camera off");

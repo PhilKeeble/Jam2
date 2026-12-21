@@ -494,12 +494,7 @@ void MainWindowPages::build(MainWindow& w)
     detailLayout->addWidget(w.workspaceStack_, 1);
 
     w.performanceStageStack_ = new QStackedWidget(&w);
-    auto* performanceContainer=new QWidget(&w);
-    auto* performanceLayout=new QHBoxLayout(performanceContainer);
-    performanceLayout->setContentsMargins(0,0,0,0);
-    performanceLayout->addWidget(w.performanceHome_,1);
-    performanceLayout->addWidget(w.webcam_->views().embeddedHost());
-    w.performanceStageStack_->addWidget(performanceContainer);
+    w.performanceStageStack_->addWidget(w.performanceHome_);
     w.performanceStageStack_->addWidget(detailPanel);
     w.performanceStageStack_->setCurrentIndex(0);
 
@@ -752,6 +747,12 @@ void MainWindowPages::build(MainWindow& w)
     centralLayout->addWidget(w.performanceStageStack_);
     centralLayout->addWidget(w.dataOverlay_);
 
+    auto* stage = new QWidget(&w);
+    auto* stageLayout = new QHBoxLayout(stage);
+    stageLayout->setContentsMargins(0, 0, 0, 0);
+    stageLayout->addWidget(central, 1);
+    stageLayout->addWidget(w.webcam_->views().embeddedHost());
+
     auto* transport = new QFrame(&w);
     transport->setObjectName(QStringLiteral("PerformanceTransport"));
     auto* transportLayout = new QHBoxLayout(transport);
@@ -995,7 +996,7 @@ void MainWindowPages::build(MainWindow& w)
     layout->setContentsMargins(12, 8, 12, 10);
     layout->setSpacing(7);
     layout->addLayout(header);
-    layout->addWidget(central, 1);
+    layout->addWidget(stage, 1);
     layout->addWidget(transport);
     w.updateMixControls();
     w.openWorkspace(QStringLiteral("performance"));

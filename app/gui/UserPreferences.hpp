@@ -5,6 +5,7 @@
 #include "../application/WebcamTypes.hpp"
 #include "RecordingCalibrationProfile.hpp"
 #include "audio_device.hpp"
+#include <optional>
 
 struct AudioDevicePreference {
     QString backend;
@@ -57,8 +58,11 @@ struct RuntimePreference {
     int streamLingerMs = 100;
 };
 
+enum class JamKeyMode { Random, Static };
+
 struct CreatePreference {
     jam2::video::Settings webcam;
+    JamKeyMode keyMode = JamKeyMode::Random;
     jam2::ConnectionStrategy strategy = jam2::ConnectionStrategy::Jam2Server;
     jam2::Endpoint rendezvousServer{"jam2gether.com", 40440}; // In-memory test/CLI override; the GUI uses the default.
     QString bindHost = QStringLiteral("0.0.0.0");
@@ -76,6 +80,8 @@ struct CreatePreference {
     LocalTuningPreference tuning;
     RuntimePreference runtime;
     QString name;
+
+    jam2::Endpoint inviteEndpoint(const QString& activePublicEndpoint = {}) const;
 };
 
 struct JoinPreference {
@@ -222,6 +228,7 @@ struct UserPreferences {
     AudioDevicePreference createJamAudio;
     AudioDevicePreference joinJamAudio;
     CreatePreference create;
+    std::optional<jam2::SessionInfo> staticInvite;
     JoinPreference join;
     LoggingPreference logging;
     RecordingPreference recording;
@@ -232,6 +239,12 @@ struct UserPreferences {
     MetronomePreference metronome;
     ViewPreference views;
     SyncPreference sync;
+
+    void setPeerName(const QString& name)
+    {
+        create.name = name;
+        join.name = name;
+    }
 
     const AudioDevicePreference& createAudio() const noexcept
     {
@@ -259,6 +272,8 @@ public:
     static UserPreferences load();
     static void save(const UserPreferences& preferences);
     static bool saveChecked(const UserPreferences& preferences);
+    static bool saveStaticInvite(UserPreferences& preferences, const jam2::SessionInfo& invite);
+    static bool rotateStaticInvite(UserPreferences& preferences, const CreatePreference& draft);
     static QString filePath();
     static bool setFilePathForTesting(const QString& path, QString& error);
     static void relocateDefaultFolders(UserPreferences& preferences,

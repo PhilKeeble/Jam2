@@ -9,11 +9,16 @@ Names are mandatory: 1 to 8 Unicode letters after NFC normalization, with no dig
 On the creator's machine:
 
 1. Open `jam2`.
-2. In **Start Jam**, enter your name and choose the bind host and UDP port. `0.0.0.0:40440` is the usual starting point.
-3. Choose Jam2 Server for external rendezvous, STUN for creator endpoint discovery, or Direct for a supplied creator endpoint. Direct/STUN require the creator UDP port to be reachable; the creator introduces the other peers for hole punching.
-4. Choose the local audio device and input/output channels.
-5. Choose a tuning profile. `standard` is the default, `fast` enforces tighter limits, and `safe` is the current Wi-Fi profile.
-6. Start the jam and send the generated `jam2://...` URL to the other player.
+2. In **Start Jam**, enter your name. **Save Defaults** in either Start Jam or Join Jam updates your name in Settings and fills it in for both dialogs.
+3. Choose Jam2 Server for external rendezvous, STUN for creator endpoint discovery, or Direct for a supplied creator endpoint. Direct and STUN require a reachable creator UDP port. The usual bind address is `0.0.0.0:40440`.
+4. Choose **Random** or **Static** under **Key**. **Save Defaults** remembers your choice for future jams.
+5. Choose the local audio device and input/output channels.
+6. Choose a tuning profile. `standard` is the default, `fast` enforces tighter limits, and `safe` is the current Wi-Fi profile.
+7. Start the jam and send the generated `jam2://...` URL to the other player.
+
+**Random** is the default. Each start generates a new session ID and key. **Static** automatically saves the first ready invite under **Settings → Create Connection**. Later Static jams reuse it, even after restarting Jam2 or saving Random as the default. Jam2 Server keeps the same invite across host address changes. With Direct or STUN, share the updated link if the public address or port changes. Changing connection strategy also changes the URL.
+
+The URL includes the key. Anyone with the link can join future Static jams while you host them. To replace it, choose **Static** and click **New Session**. This saves a new ID and key immediately, even if you cancel the dialog. Share the new link from **Jam Ready**.
 
 If session startup fails, Jam2 shows one modal **Start Jam failed** dialog with the detailed in-process network error instead of relying on console output.
 On success, the **Jam Ready** invite window is non-modal: logging and session startup continue while it remains open, and closing it does not affect the jam.
@@ -123,7 +128,7 @@ are entered as bars and use the current BPM and beats-per-bar setting.
 
 ## Webcams
 
-Start Jam and Join Jam include optional camera selection, a preview and 480p/720p/1080p send quality. The Enable/Disable Webcam button beside Record Jam toggles the camera live; Settings in the video panel changes the device and quality. Performance Jam shows the camera panel; navigating to Track or another page automatically pops it into a separate window when video is enabled. A manually popped-out window keeps its placement across navigation. See [Webcams](Webcam.md) for quality limits, recovery and diagnostics.
+Start Jam and Join Jam include optional camera selection, a mirrored preview and 480p/720p/1080p send quality. The Enable/Disable Webcam button beside Record Jam toggles the camera live. Settings in the video panel changes the device and quality. The panel stays docked on the right across all views, widening the window when space allows. **Pop out** opens a separate window that stays in place across navigation. Click **Dock** or close that window to return the panel to the current view. See [Webcams](Webcam.md) for quality limits, recovery and diagnostics.
 
 ## Stats
 

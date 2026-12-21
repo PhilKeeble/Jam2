@@ -13,6 +13,19 @@
 
 namespace {
 
+std::optional<jam2::SessionInfo> readStaticInvite(const std::string& url)
+{
+    if (url.empty()) return std::nullopt;
+    try {
+        const auto invite = jam2::parse_jam_url(url);
+        if (invite.session_id && invite.key != std::array<std::uint8_t, 16>{} &&
+            jam2::make_jam_url(invite) == url) return invite;
+    } catch (const std::exception&) {
+        // A damaged entry is replaced on the next Static start.
+    }
+    return std::nullopt;
+}
+
 QString& preferencesFilePathOverride()
 {
     static QString path;
@@ -481,6 +494,16 @@ bool UserPreferencesStore::setFilePathForTesting(const QString& path, QString& e
     return true;
 }
 
+jam2::Endpoint CreatePreference::inviteEndpoint(const QString& activePublicEndpoint) const
+{
+    if (strategy == jam2::ConnectionStrategy::Jam2Server) return rendezvousServer;
+    if (!activePublicEndpoint.isEmpty()) return jam2::parse_endpoint(activePublicEndpoint.toStdString());
+    QString host = publicHost.trimmed();
+    if (host.isEmpty()) host = bindHost.trimmed();
+    if (host.isEmpty()) host = QStringLiteral("127.0.0.1");
+    return {host.toStdString(), static_cast<std::uint16_t>(port)};
+}
+
 UserPreferences UserPreferencesStore::load()
 {
     UserPreferences out;
@@ -556,6 +579,10 @@ UserPreferences UserPreferencesStore::load()
     }
     settings.beginGroup(QStringLiteral("create"));
     out.create.name = settings.value(QStringLiteral("name"),out.create.name).toString();
+    if (settings.value(QStringLiteral("key_mode")).toString() == QStringLiteral("static"))
+        out.create.keyMode = JamKeyMode::Static;
+    out.staticInvite = readStaticInvite(
+        settings.value(QStringLiteral("static_invite_url")).toString().toStdString());
     out.create.webcam.enabled=settings.value(QStringLiteral("webcam_enabled"),false).toBool();
     out.create.webcam.deviceId=settings.value(QStringLiteral("webcam_device")).toByteArray();
     { bool valid=false; const int quality=settings.value(QStringLiteral("webcam_quality"),1).toInt(&valid);
@@ -862,6 +889,12 @@ bool UserPreferencesStore::saveChecked(const UserPreferences& p)
     settings.beginGroup(QStringLiteral("join_jam_audio")); saveAudio(settings, p.joinJamAudio); settings.endGroup();
     settings.beginGroup(QStringLiteral("create"));
     settings.setValue(QStringLiteral("name"),p.create.name);
+    settings.setValue(QStringLiteral("key_mode"), p.create.keyMode == JamKeyMode::Static
+        ? QStringLiteral("static") : QStringLiteral("random"));
+    if (p.staticInvite) {
+        settings.setValue(QStringLiteral("static_invite_url"),
+            QString::fromStdString(jam2::make_jam_url(*p.staticInvite)));
+    }
     settings.setValue(QStringLiteral("webcam_enabled"),p.create.webcam.enabled);
     settings.setValue(QStringLiteral("webcam_device"),p.create.webcam.deviceId);
     settings.setValue(QStringLiteral("webcam_quality"),static_cast<int>(p.create.webcam.quality));
@@ -990,6 +1023,31 @@ bool UserPreferencesStore::saveChecked(const UserPreferences& p)
     settings.endGroup();
     settings.sync();
     return settings.status() == QSettings::NoError;
+}
+
+bool UserPreferencesStore::saveStaticInvite(UserPreferences& preferences, const jam2::SessionInfo& invite)
+{
+    const auto url = jam2::make_jam_url(invite);
+    if (preferences.staticInvite && jam2::make_jam_url(*preferences.staticInvite) == url) return true;
+    if (!readStaticInvite(url)) return false;
+    auto updated = preferences;
+    updated.staticInvite = invite;
+    if (!saveChecked(updated)) return false;
+    preferences.staticInvite = invite;
+    return true;
+}
+
+bool UserPreferencesStore::rotateStaticInvite(UserPreferences& preferences, const CreatePreference& draft)
+{
+    // Keep the last discovered address until STUN supplies the current one.
+    const auto& saved = preferences.staticInvite;
+    const auto endpoint = draft.strategy == jam2::ConnectionStrategy::Stun && saved && saved->strategy == draft.strategy
+        ? saved->endpoint : draft.inviteEndpoint();
+    try {
+        return saveStaticInvite(preferences, {endpoint, jam2::random_u64(), jam2::random_key(), draft.strategy});
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 void UserPreferencesStore::save(const UserPreferences& preferences)

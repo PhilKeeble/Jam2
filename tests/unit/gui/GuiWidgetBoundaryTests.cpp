@@ -723,20 +723,32 @@ void testCreateDialogCommitsFreshIdentity()
     jam2::gui::StartJamDialogState initial;
     initial.create.name = QStringLiteral("Alice");
     jam2::gui::StartJamDialogCallbacks callbacks;
-    callbacks.generateSession = [&] {
+    JamKeyMode preparedMode = JamKeyMode::Random;
+    callbacks.generateSession = [&](JamKeyMode mode) {
+        preparedMode = mode;
+        if (mode == JamKeyMode::Static) return;
         ++generations;
         identity.session_id = jam2::random_u64();
         identity.key = jam2::random_key();
     };
+    JamKeyMode savedMode = JamKeyMode::Random;
+    callbacks.saveDefaults = [&](const jam2::gui::StartJamDialogState& state) {
+        savedMode = state.create.keyMode;
+    };
     jam2::gui::StartJamDialog cancelled(initial, {}, callbacks);
     QTimer::singleShot(0, &cancelled, [&] {
+        auto* mode = qobject_cast<QComboBox*>(findControl(cancelled, QStringLiteral("session.dialog.key-mode")));
+        expect(mode && mode->count() == 2 && mode->currentText() == QStringLiteral("Random") &&
+                mode->itemText(1) == QStringLiteral("Static") && cancelled.state().create.keyMode == JamKeyMode::Random,
+            "Start Jam defaults to Random and offers Static");
+        if (mode) mode->setCurrentIndex(1);
         auto* save = qobject_cast<QPushButton*>(findControl(cancelled, QStringLiteral("session.start-dialog.save-defaults")));
         auto* cancel = qobject_cast<QPushButton*>(findControl(cancelled, QStringLiteral("session.start-dialog.cancel")));
         expect(save && cancel, "create dialog exposes its real save and cancel actions");
         if (save) save->click();
         if (cancel) cancel->click(); else cancelled.reject();
     });
-    expect(cancelled.exec() == QDialog::Rejected && generations == 0 &&
+    expect(cancelled.exec() == QDialog::Rejected && generations == 0 && savedMode == JamKeyMode::Static &&
             identity.session_id == joined.session_id && identity.key == joined.key,
         "opening, saving defaults and cancelling Create do not change the joined identity");
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -747,10 +759,31 @@ void testCreateDialogCommitsFreshIdentity()
             expect(start && start->isEnabled(), "valid Create exposes an enabled Start action");
             if (start) start->click(); else accepted.reject();
         });
-        expect(accepted.exec() == QDialog::Accepted && generations == attempt + 1 &&
+        expect(accepted.exec() == QDialog::Accepted && preparedMode == JamKeyMode::Random && generations == attempt + 1 &&
                 identity.session_id != previous.session_id && identity.key != previous.key,
-            "every accepted Create commits a fresh ID and key before returning to session startup");
+            "every accepted Random start commits a fresh ID and key before returning to session startup");
     }
+    initial.create.keyMode = savedMode;
+    int rotations = 0;
+    callbacks.rotateStaticInvite = [&](const CreatePreference& draft) {
+        expect(draft.keyMode == JamKeyMode::Static, "rotation receives the selected Static mode");
+        return ++rotations > 1;
+    };
+    jam2::gui::StartJamDialog personal(initial, {}, callbacks);
+    QTimer::singleShot(0, &personal, [&] {
+        auto* rotate = qobject_cast<QPushButton*>(findControl(personal, QStringLiteral("session.start-dialog.new-session")));
+        auto* start = qobject_cast<QPushButton*>(findControl(personal, QStringLiteral("session.start-dialog.accept")));
+        expect(personal.state().create.keyMode == JamKeyMode::Static && rotate && start,
+            "saved Static mode offers New Session and Start");
+        if (rotate) {
+            rotate->click();
+            expect(rotations == 1 && personal.isVisible(), "a failed rotation keeps the dialog open for retry");
+            rotate->click();
+        }
+        if (start) start->click(); else personal.reject();
+    });
+    expect(personal.exec() == QDialog::Accepted && rotations == 2 && preparedMode == JamKeyMode::Static &&
+            generations == 2, "Static Start requests the saved identity without rotating it again");
 }
 
 void testSessionDefaultsAndPriorityControls()
