@@ -365,11 +365,24 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         QStringLiteral("background:transparent;color:#66d4cf;font:12px 'Bahnschrift';"));
     punchRangeHint_->setAttribute(Qt::WA_TransparentForMouseEvents);
     punchRangeHint_->hide();
-    toolbar_ = new QWidget(this);
+    toolbar_ = new QScrollArea(this);
+    toolbar_->setFrameShape(QFrame::NoFrame);
+    toolbar_->setFocusPolicy(Qt::NoFocus);
+    toolbar_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    toolbar_->horizontalScrollBar()->setStyleSheet(QStringLiteral(
+        "QScrollBar:horizontal{background:#0b1011;height:10px;margin:0;}"
+        "QScrollBar::handle:horizontal{background:#526368;min-width:28px;border-radius:5px;}"
+        "QScrollBar::handle:horizontal:hover{background:#66d4cf;}"
+        "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0;}"
+        "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{background:transparent;}"));
+    toolbar_->setWidget(new QWidget);
+    toolbar_->widget()->setAutoFillBackground(false);
+    toolbar_->viewport()->setAutoFillBackground(false);
+    auto* toolbarRow = new QHBoxLayout(toolbar_->widget());
     QHBoxLayout* groupLayout = nullptr;
-    const auto group = [&](const QString& caption)
+    const auto group = [&](const QString& caption, const QString& compactCaption = {})
     {
-        auto* container = new QWidget(toolbar_);
+        auto* container = new QWidget(toolbar_->widget());
         auto* column = new QVBoxLayout(container);
         column->setContentsMargins(0, 0, 0, 0);
         column->setSpacing(3);
@@ -380,11 +393,12 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         label->setAlignment(Qt::AlignCenter);
         label->setStyleSheet(QStringLiteral("color:#9ca9ab;font:12px 'Bahnschrift';"));
         column->addWidget(label);
-        toolbarGroups_.append(container);
+        toolbarRow->addWidget(container);
+        toolbarGroups_.append({container, groupLayout, label, caption, compactCaption});
     };
     const auto add = [&](const QString& text, const QString& tip, const QString& id, bool check = false)
     {
-        auto* button = new QToolButton(toolbarGroups_.back());
+        auto* button = new QToolButton(toolbarGroups_.back().panel);
         button->setText(text);
         button->setIcon(editIcon(id));
         button->setIconSize({40, 40});
@@ -459,7 +473,7 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     };
     const auto barsControl = [&](const QString& id, const QString& tip, int max, int value)
     {
-        auto* spin = new QSpinBox(toolbarGroups_.back());
+        auto* spin = new QSpinBox(toolbarGroups_.back().panel);
         spin->setRange(1, max);
         spin->setValue(value);
         const auto updateUnit = [spin](int bars)
@@ -502,9 +516,9 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
     for (auto* toggle : {recordingControls_.countIn, recordingControls_.untilStopped})
         connect(toggle, &QToolButton::toggled, this, [this] { syncRecordingControls(); });
     syncRecordingControls();
-    recordingSummary_ = toolbarGroups_.back()->findChild<QLabel*>();
+    recordingSummary_ = toolbarGroups_.back().label;
     recordingSummary_->setText(QStringLiteral("SETTINGS \u00b7 NEW TAKE"));
-    group(QStringLiteral("RECORDING ACTIONS"));
+    group(QStringLiteral("RECORDING ACTIONS"), QStringLiteral("RECORD"));
     punchButton_ =
         add("Punch",
             QStringLiteral(
@@ -522,7 +536,8 @@ TrackTimelineWidget::TrackTimelineWidget(QWidget* parent) : LooperLaneStackWidge
         "13px "
         "'Bahnschrift';padding:2px;}QToolButton:hover{background:#542738;}QToolButton:pressed{background:#"
         "733046;}QToolButton:disabled{color:#81767b;border-color:#4a3841;background:#201b20;}"));
-    group(QStringLiteral("SHARE / EXPORT"));
+    toolbarRow->addStretch();
+    group(QStringLiteral("SHARE / EXPORT"), QStringLiteral("OUTPUT"));
     auto* exportButton = add("Export", QStringLiteral("Export track audio"), "export");
     jam2::gui::registerGuiControl(*exportButton, QStringLiteral("looper.export"),
                                   QStringLiteral("looper.export"), jam2::gui::GuiControlAvailability::Modal,
@@ -980,33 +995,38 @@ void TrackTimelineWidget::syncHeaderVisibility()
     toolbar_->raise();
     punchRangeHint_->raise();
 }
-void TrackTimelineWidget::layoutToolbar()
+void TrackTimelineWidget::fitToolbar(int available)
 {
-    auto* scroll = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
-    const int available = scroll ? scroll->viewport()->width() : width();
-    const int offset = scroll ? scroll->horizontalScrollBar()->value() : 0;
-    struct Sizing { int icon = 40, width = 48, height = 48, spacing = 4, gap = 16, record = 116; };
+    struct Sizing { int icon = 40, width = 48, height = 48, spacing = 4, gap = 16, margin = 8, record = 116; };
     Sizing sizing;
-    struct GroupSize { int buttons = 0, fields = 0, caption = 0; bool record = false; };
+    struct GroupSize { int buttons, fields, caption, compactCaption; bool record; };
     QVector<GroupSize> groups;
-    for (auto* group : toolbarGroups_) {
-        GroupSize size;
-        size.buttons = group->findChildren<QToolButton*>(QString{}, Qt::FindDirectChildrenOnly).size();
-        size.fields = group->findChildren<QSpinBox*>(QString{}, Qt::FindDirectChildrenOnly).size();
-        size.record = recordButton_->parentWidget() == group;
-        if (auto* caption = group->findChild<QLabel*>()) {
-            caption->ensurePolished();
-            size.caption = caption->fontMetrics().horizontalAdvance(caption->text()) + 2;
-        }
-        groups.append(size);
+    for (const auto& group : toolbarGroups_) {
+        group.label->ensurePolished();
+        const auto font = group.label->fontMetrics();
+        const bool recordingSettings = group.label == recordingSummary_;
+        const int caption = font.horizontalAdvance(recordingSettings ? group.label->text() : group.title) + 2;
+        const int shortCaption = group.compactTitle.isEmpty() ? caption : font.horizontalAdvance(group.compactTitle) + 2;
+        const int fields = recordingSettings ? 2 : 0;
+        groups.append({group.controls->count() - fields, fields, caption, shortCaption,
+                       group.panel == recordButton_->parentWidget()});
     }
+    const auto compactFieldWidth = [](QSpinBox* spin) {
+        spin->ensurePolished();
+        const auto widest = QString::number(spin->maximum()) + QStringLiteral(" bars");
+        return spin->fontMetrics().horizontalAdvance(widest) + 32;
+    };
+    const int countWidth = compactFieldWidth(recordingControls_.countInBars);
+    const int durationWidth = compactFieldWidth(recordingControls_.durationBars);
+    const auto compact = [&] { return sizing.width <= 30; };
     const auto fits = [&] {
-        int needed = 16 + qMax(0, static_cast<int>(groups.size()) - 1) * sizing.gap;
+        int needed = 2 * sizing.margin + qMax(0, static_cast<int>(groups.size()) - 1) * sizing.gap;
         for (const auto& group : groups) {
             const int controls = group.buttons + group.fields;
-            const int row = group.buttons * sizing.width + group.fields * 80 +
+            const int fields = group.fields && compact() ? countWidth + durationWidth : group.fields * 80;
+            const int row = group.buttons * sizing.width + fields +
                 (group.record ? sizing.record - sizing.width : 0) + qMax(0, controls - 1) * sizing.spacing;
-            needed += qMax(row, group.caption);
+            needed += qMax(row, compact() ? group.compactCaption : group.caption);
         }
         return needed <= available;
     };
@@ -1022,59 +1042,51 @@ void TrackTimelineWidget::layoutToolbar()
         --sizing.width;
         sizing.record = qMax(recordMinimum, sizing.record - 2);
     }
-    while (!fits() && sizing.icon > 28) {
+    while (!fits() && sizing.icon > 23) {
         --sizing.icon;
         sizing.width = sizing.icon + 2;
-        sizing.height = sizing.icon + 8;
+        sizing.height = qMax(36, sizing.icon + 8);
         sizing.record = qMax(88, recordMinimum - (40 - sizing.icon));
     }
+    if (!fits()) {
+        sizing.margin = 4;
+        sizing.gap = 3;
+        sizing.record = recordMinimum - (40 - sizing.icon);
+    }
+    recordingControls_.countInBars->setFixedWidth(compact() ? countWidth : 80);
+    recordingControls_.durationBars->setFixedWidth(compact() ? durationWidth : 80);
+    toolbar_->widget()->layout()->setSpacing(sizing.gap);
+    toolbar_->widget()->layout()->setContentsMargins(sizing.margin, 6, sizing.margin, 8);
+    const int horizontalPadding = qMax(0, (sizing.width - 26) / 2);
+    const int verticalPadding = 2 + qRound(qMax(0, sizing.width - 30) * 5.0 / 18.0);
+    for (auto* button : toolbar_->findChildren<QToolButton*>()) {
+        button->setIconSize({sizing.icon, sizing.icon});
+        button->setFixedSize(button == recordButton_ ? sizing.record : sizing.width, sizing.height);
+        if (button != recordButton_) button->setStyleSheet(toolbarButtonStyle(horizontalPadding, verticalPadding));
+    }
+    for (const auto& group : toolbarGroups_) {
+        if (!group.compactTitle.isEmpty())
+            group.label->setText(compact() ? group.compactTitle : group.title);
+        group.controls->setSpacing(sizing.spacing);
+        group.panel->layout()->activate();
+    }
+    toolbar_->widget()->layout()->invalidate();
+}
+
+void TrackTimelineWidget::layoutToolbar()
+{
+    auto* scroll = qobject_cast<QScrollArea*>(parentWidget() ? parentWidget()->parentWidget() : nullptr);
+    const int available = scroll ? scroll->viewport()->width() : width();
+    const int offset = scroll ? scroll->horizontalScrollBar()->value() : 0;
     if (toolbarAvailableWidth_ != available) {
         toolbarAvailableWidth_ = available;
-        const int horizontalPadding = qMax(2, (sizing.width - 26) / 2);
-        const int verticalPadding = 2 + qRound((sizing.width - 30) * 5.0 / 18.0);
-        for (auto* button : toolbar_->findChildren<QToolButton*>()) {
-            button->setIconSize({sizing.icon, sizing.icon});
-            button->setFixedSize(button == recordButton_ ? sizing.record : sizing.width, sizing.height);
-            if (button != recordButton_) button->setStyleSheet(toolbarButtonStyle(horizontalPadding, verticalPadding));
-        }
-        for (auto* group : toolbarGroups_) {
-            auto* column = qobject_cast<QVBoxLayout*>(group->layout());
-            if (column && column->itemAt(0)->layout()) {
-                column->itemAt(0)->layout()->setSpacing(sizing.spacing);
-                column->invalidate();
-                column->activate();
-            }
-        }
+        fitToolbar(available);
     }
-    const int rowGap = sizing.gap == 16 ? 10 : 6;
-    int x = 8, y = 6, rowHeight = 0;
-    for (auto* group : toolbarGroups_)
-    {
-        const QSize size = group->sizeHint();
-        if (x > 8 && x + size.width() > available - 8)
-        {
-            x = 8;
-            y += rowHeight + rowGap;
-            rowHeight = 0;
-        }
-        if (group == toolbarGroups_[toolbarGroups_.size() - 2])
-        {
-            const int clusterWidth = size.width() + sizing.gap + toolbarGroups_.back()->sizeHint().width();
-            if (x > 8 && x + clusterWidth > available - 8)
-            {
-                x = 8;
-                y += rowHeight + rowGap;
-                rowHeight = 0;
-            }
-            x = qMax(x, available - clusterWidth - 8);
-        }
-        else if (group == toolbarGroups_.back())
-            x = qMax(x, available - size.width() - 8);
-        group->setGeometry(x, y, size.width(), size.height());
-        x += size.width() + sizing.gap;
-        rowHeight = qMax(rowHeight, size.height());
-    }
-    toolbarHeight_ = y + rowHeight + 8;
+    // Keep all groups on the same baseline. Below the smallest usable button
+    // size only the toolbar scrolls, independently of the zoomed timeline.
+    const auto content = toolbar_->widget()->sizeHint();
+    toolbar_->widget()->resize(qMax(available, content.width()), content.height());
+    toolbarHeight_ = content.height() + (content.width() > available ? toolbar_->horizontalScrollBar()->sizeHint().height() : 0);
     toolbar_->setGeometry(offset, headerOffset(), available, toolbarHeight_);
     toolbar_->raise();
     punchRangeHint_->setGeometry(18, loopGeometry().top() + 16, header - 30, 16);

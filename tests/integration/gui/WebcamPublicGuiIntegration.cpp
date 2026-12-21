@@ -169,6 +169,17 @@ int main(int argc,char** argv) {
         require(state(snapshot(*process,"workspace.close")).value("unobscured").toBool() &&
             state(snapshot(*process,"webcam.pop-out")).value("unobscured").toBool(),
             "camera dock or Track controls were clipped at minimum window size");
+        const auto iconTop=state(snapshot(*process,"looper.edit.undo")).value("bounds").toObject().value("y").toInt();
+        for (const auto* id : {"looper.edit.undo","looper.edit.comp","looper.edit.copy",
+                "looper.edit.record-settings","looper.edit.record","looper.export","looper.share-now",
+                "looper.grid-lock","looper.timeline.zoom-in"}) {
+            const auto icon=state(snapshot(*process,id));
+            const auto bounds=icon.value("bounds").toObject();
+            if (!icon.value("unobscured").toBool() || bounds.value("y").toInt()!=iconTop)
+                throw std::runtime_error(QStringLiteral("Docked Track toolbar wrapped or clipped %1 at x=%2 y=%3 width=%4, expected y=%5")
+                    .arg(id).arg(bounds.value("x").toInt()).arg(bounds.value("y").toInt())
+                    .arg(bounds.value("width").toInt()).arg(iconTop).toStdString());
+        }
         request(*process,{{"type","window.resize"},{"width",dockWidth},{"height",800}});
         for (const auto* page : {"chords","beats","lyrics","metronome"}) {
             invoke(*process,QStringLiteral("workspace.open.")+page);

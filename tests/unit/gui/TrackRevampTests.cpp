@@ -974,22 +974,33 @@ void widgetPresentation()
             "native ruler retains the visible playback head after removing the metronome dot");
     bool sawSpacing = false, sawWidth = false, sawIcon = false;
     int fullEditX = 0;
-    for (const int width : {1920, 1800, 1760, 1720, 1680, 1640, 1600, 1560, 1520, 1480, 1440, 1400, 1360, 1280, 1100, 800, 640, 1920})
+    auto* toolbar = widget.findChild<QScrollArea*>();
+    require(toolbar && toolbar->widget(), "Track has a single scrollable toolbar");
+    for (const int width : {1920, 1800, 1760, 1720, 1680, 1640, 1600, 1560, 1520, 1480, 1440, 1400, 1360, 1280, 1100, 1040, 1000, 960, 920, 900, 800, 640, 1920})
     {
         widget.resize(width, widget.height());
         QApplication::processEvents();
+        const auto first = button(widget, "undo")->mapTo(&widget, QPoint());
+        const auto* viewport = toolbar->viewport();
+        auto* scroll = toolbar->horizontalScrollBar();
+        require(toolbar->geometry().bottom() < widget.loopGeometry().top() && !toolbar->verticalScrollBar()->isVisible(),
+            "the single toolbar row stays above the loop strip");
+        if (width >= 920)
+            require(scroll->maximum() == 0, "a compact laptop viewport shows all toolbar groups without scrolling");
         QVector<QRect> hitTargets;
         for (auto* tool : widget.findChildren<QToolButton*>())
         {
-            require(tool->width() >= 30 && tool->height() >= 36 && tool->iconSize().width() >= 28,
+            require(tool->width() >= 25 && tool->height() >= 36 && tool->iconSize().width() >= 23,
                     "compact toolbar keeps usable buttons and readable artwork");
             if (width == 1920) require(tool->height() == 48 && tool->iconSize().width() == 40,
                     "wide layouts restore original icon size");
             const QRect bounds(tool->mapTo(&widget, QPoint()), tool->size());
             for (const auto& other : hitTargets) require(!bounds.intersects(other), "responsive toolbar hit targets never overlap");
             hitTargets.append(bounds);
-            require(widget.rect().contains(bounds) && bounds.bottom() < widget.loopGeometry().top(),
-                    "wrapped toolbar groups remain above the loop strip without clipping");
+            require(bounds.top() == first.y() && toolbar->widget()->rect().contains(
+                        QRect(tool->mapTo(toolbar->widget(), QPoint()), tool->size())),
+                    "every Track icon is on the same row and inside the toolbar");
+            if (!scroll->maximum()) require(widget.rect().contains(bounds), "all icons fit without clipping");
             const auto pixels = tool->icon().pixmap(tool->iconSize(), QIcon::Normal).toImage();
             QRect ink;
             for (int y = 0; y < pixels.height(); ++y)
@@ -1011,7 +1022,7 @@ void widgetPresentation()
                 require(paintedSize >= 20,
                         "compact toolbar strokes fill the padded interior under the inherited application theme");
                 if (tool->width() == 30) require(tool->styleSheet().contains("padding:2px 2px"),
-                        "smallest boxes retain two pixels of padding around their artwork");
+                        "30-pixel buttons retain two pixels of padding around their artwork");
                 if (tool->width() == 48) require(strokes.width() / rendered.devicePixelRatio() <= 26 &&
                         strokes.height() / rendered.devicePixelRatio() <= 34,
                         "full-size toolbar retains its original breathing room around the icons");
@@ -1022,8 +1033,7 @@ void widgetPresentation()
         {
             const auto* group = button(widget, id)->parentWidget();
             const auto position = group->mapTo(&widget, QPoint());
-            require(position.y() > previous.y() ||
-                        (position.y() == previous.y() && position.x() > previous.x()),
+            require((previous.y() < 0 || position.y() == previous.y()) && position.x() > previous.x(),
                     "toolbar order is history, edit, clips, settings, actions, then timeline at every width");
             previous = position;
         }
@@ -1034,7 +1044,17 @@ void widgetPresentation()
         else if (undo->width() == 48) sawSpacing |= editX < fullEditX && undo->iconSize().width() == 40;
         else if (undo->iconSize().width() == 40) sawWidth |= undo->height() == 48;
         else sawIcon = true;
-        if (width == 640) require(widget.rulerGeometry().top() <= 270, "compact rows leave space for tracks");
+        if (width <= 800) {
+            require(scroll->isVisible() && scroll->maximum() > 0, "very narrow views can reach the remaining controls");
+            const auto beforeScroll = widget.rulerGeometry();
+            scroll->setValue(scroll->maximum());
+            const auto* last = button(widget, "zoom-in");
+            require(viewport->rect().contains(QRect(last->mapTo(viewport, QPoint()), last->size())) &&
+                        widget.rulerGeometry() == beforeScroll,
+                    "scrolling to the final icon leaves the timeline in place");
+            scroll->setValue(0);
+            require(button(widget, "undo")->mapTo(&widget, QPoint()) == first, "toolbar can scroll back to history");
+        }
         if (!artifactFolder.isEmpty())
         {
             require(QDir().mkpath(artifactFolder), "create native layout artifact folder");
@@ -1384,20 +1404,25 @@ void recordingControls()
     widget.setStyleSheet(QStringLiteral(
         "QAbstractSpinBox[jam2MutedEditor=\"true\"]{padding:2px 28px 2px 6px;}"
         "QLineEdit{padding:6px;font-size:14px;}"));
-    for (auto* spin : {controls.countInBars, controls.durationBars})
+    for (int width : {960, 1100, 1440})
     {
-        for (int value : {1, 8, spin->maximum()})
+        widget.resize(width, widget.height());
+        for (auto* spin : {controls.countInBars, controls.durationBars})
         {
-            spin->setValue(value);
-            QApplication::processEvents();
-            const auto* editor = spin->findChild<QLineEdit*>();
-            const auto margins = editor ? editor->textMargins() : QMargins{};
-            const int available = editor ? editor->contentsRect().width() - margins.left() - margins.right() : 0;
-            require(editor && editor->text() == QString::number(value) + (value == 1 ? " bar" : " bars") &&
-                        editor->fontMetrics().horizontalAdvance(editor->text()) + 2 <= available,
-                    "bar-length editor displays its entire value and unit, including disabled fields");
+            for (int value : {1, 8, spin->maximum()})
+            {
+                spin->setValue(value);
+                QApplication::processEvents();
+                const auto* editor = spin->findChild<QLineEdit*>();
+                const auto margins = editor ? editor->textMargins() : QMargins{};
+                const int available = editor ? editor->contentsRect().width() - margins.left() - margins.right() : 0;
+                require(editor && editor->text() == QString::number(value) + (value == 1 ? " bar" : " bars") &&
+                            editor->fontMetrics().horizontalAdvance(editor->text()) + 2 <= available,
+                        "bar-length editor displays its entire value and unit, including disabled fields");
+            }
         }
     }
+    widget.resize(1100, widget.height());
     widget.setStyleSheet(QString());
     controls.countInBars->setValue(3);
     controls.durationBars->setValue(12);

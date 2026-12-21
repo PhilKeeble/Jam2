@@ -400,7 +400,11 @@ and **Fade durations** in the clip context menu accepts exact milliseconds.
 Source WAVs remain intact. **Remove WAV only** (or Delete) removes the selected
 audio while keeping its track; **Remove track** is a separate confirmation.
 
-The square toolbar has tooltips and these shortcuts: Select (V), Split (S),
+The Track toolbar keeps its icons on one row, including when the webcam is
+docked. If the compact controls still need more space, scroll the toolbar
+horizontally to reach the remaining icons without moving the timeline.
+
+The toolbar has tooltips and keyboard shortcuts for Select (V), Split (S),
 Range (R), Comp (C), Copy/Paste (Ctrl+C / Ctrl+V), Duplicate (Ctrl+D),
 Undo (Ctrl+Z), Redo (Ctrl+Shift+Z or Ctrl+Y), and Follow playhead (F).
 Range copying includes intersecting clips across tracks and preserves gaps.

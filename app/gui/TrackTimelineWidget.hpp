@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QScrollArea>
 class QComboBox;
+class QHBoxLayout;
 class QSpinBox;
 class QPushButton;
 
@@ -219,8 +220,14 @@ private:
         qint64 currentFrame = 0;
     };
     TrackEditController* editor_ = nullptr;
-    QWidget* toolbar_ = nullptr;
-    QVector<QWidget*> toolbarGroups_;
+    QScrollArea* toolbar_ = nullptr;
+    struct ToolbarGroup {
+        QWidget* panel;
+        QHBoxLayout* controls;
+        QLabel* label;
+        QString title, compactTitle;
+    };
+    QVector<ToolbarGroup> toolbarGroups_;
     int toolbarHeight_ = 80;
     int toolbarAvailableWidth_ = -1;
     int zoomViewportWidth_ = 0;
@@ -303,6 +310,7 @@ private:
     QString takeListText(int root) const;
     void rebuildRows();
     void layoutToolbar();
+    void fitToolbar(int available);
     int headerOffset() const;
     void syncHeaderVisibility();
     void drawPinnedHeader(QPainter&);
